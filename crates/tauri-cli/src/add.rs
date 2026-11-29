@@ -158,8 +158,15 @@ pub fn run(options: Options, dirs: &Dirs) -> Result<()> {
     "init()"
   };
   let plugin_init = format!(".plugin(tauri_plugin_{plugin_snake_case}::{plugin_init_fn})");
+  // the crate is only a dependency on these targets, so the init code must be gated the same way
+  let platform_cfg = if metadata.desktop_only {
+    Some("desktop")
+  } else if metadata.mobile_only {
+    Some("mobile")
+  } else {
+    None
+  };
 
-  let re = Regex::new(r"(tauri\s*::\s*Builder\s*::\s*default\(\))(\s*)").unwrap();
   for file in [
     dirs.tauri.join("src/main.rs"),
     dirs.tauri.join("src/lib.rs"),
@@ -175,9 +182,7 @@ pub fn run(options: Options, dirs: &Dirs) -> Result<()> {
       return Ok(());
     }
 
-    if re.is_match(&contents) {
-      let out = re.replace(&contents, format!("$1$2{plugin_init}$2"));
-
+    if let Some(out) = insert_plugin_init(&contents, &plugin_init, platform_cfg) {
       log::info!("Adding plugin to {}", file.display());
       std::fs::write(&file, out.as_bytes()).fs_context("failed to write plugin init code", file)?;
 
@@ -194,23 +199,37 @@ pub fn run(options: Options, dirs: &Dirs) -> Result<()> {
     }
   }
 
-  let builder_code = if metadata.builder {
-    format!(r#"+    .plugin(tauri_plugin_{plugin_snake_case}::Builder::new().build())"#,)
-  } else {
-    format!(r#"+    .plugin(tauri_plugin_{plugin_snake_case}::init())"#)
-  };
-
-  let rust_code = format!(
-    r#" {}
+  let rust_code = if let Some(cfg) = platform_cfg {
+    format!(
+      r#" {}
 {}
+{}
+ {}
      {}"#,
-    "tauri::Builder::default()".dimmed(),
-    builder_code.normal().green(),
-    r#".invoke_handler(tauri::generate_handler![])
+      "let builder = tauri::Builder::default();".dimmed(),
+      format!("+#[cfg({cfg})]").normal().green(),
+      format!("+let builder = builder{plugin_init};")
+        .normal()
+        .green(),
+      "builder".dimmed(),
+      r#".invoke_handler(tauri::generate_handler![])
      .run(tauri::generate_context!())
      .expect("error while running tauri application");"#
-      .dimmed(),
-  );
+        .dimmed(),
+    )
+  } else {
+    format!(
+      r#" {}
+{}
+     {}"#,
+      "tauri::Builder::default()".dimmed(),
+      format!("+    {plugin_init}").normal().green(),
+      r#".invoke_handler(tauri::generate_handler![])
+     .run(tauri::generate_context!())
+     .expect("error while running tauri application");"#
+        .dimmed(),
+    )
+  };
 
   log::warn!(
     "Couldn't find `{}` in `{}` or `{}`, you must enable the plugin in your Rust code manually:\n\n{}",
@@ -221,6 +240,52 @@ pub fn run(options: Options, dirs: &Dirs) -> Result<()> {
   );
 
   Ok(())
+}
+
+/// Adds `plugin_init` to the `tauri::Builder` chain in `contents`, or returns `None` when there is
+/// no place it can safely go.
+///
+/// A plugin that is only a dependency on desktop or on mobile cannot sit in the chain itself: an
+/// attribute cannot gate a method call, so the builder is split into `let builder` statements and
+/// the plugin gets one of its own behind `#[cfg(desktop)]` or `#[cfg(mobile)]`.
+fn insert_plugin_init(
+  contents: &str,
+  plugin_init: &str,
+  platform_cfg: Option<&str>,
+) -> Option<String> {
+  let Some(cfg) = platform_cfg else {
+    let re = Regex::new(r"(tauri\s*::\s*Builder\s*::\s*default\(\))(\s*)").unwrap();
+    return re.is_match(contents).then(|| {
+      re.replace(contents, format!("$1$2{plugin_init}$2"))
+        .into_owned()
+    });
+  };
+
+  // a gated plugin added before already split the builder, so add this one after it
+  let split = Regex::new(
+    r"(?m)^([ \t]*)let builder = tauri\s*::\s*Builder\s*::\s*default\(\)[^;]*;(\s*#\[cfg\((?:desktop|mobile)\)\]\s*let builder = builder\.plugin\([^;]*;)*",
+  )
+  .unwrap();
+  if let Some(found) = split.captures(contents) {
+    let indent = &found[1];
+    let end = found.get(0).unwrap().end();
+    return Some(format!(
+      "{}\n{indent}#[cfg({cfg})]\n{indent}let builder = builder{plugin_init};{}",
+      &contents[..end],
+      &contents[end..]
+    ));
+  }
+
+  // only a builder that starts its own statement can be split
+  let start = Regex::new(r"(?m)^([ \t]*)(tauri\s*::\s*Builder\s*::\s*default\(\))").unwrap();
+  start.is_match(contents).then(|| {
+    start
+      .replace(
+        contents,
+        format!("${{1}}let builder = $2;\n${{1}}#[cfg({cfg})]\n${{1}}let builder = builder{plugin_init};\n${{1}}builder"),
+      )
+      .into_owned()
+  })
 }
 
 /// Returns the single git ref given with `--tag`, `--rev` or `--branch`, if any.
@@ -303,7 +368,7 @@ fn set_require_signed_version(config: &mut JsonValue) -> bool {
 
 #[cfg(test)]
 mod tests {
-  use super::{git_ref, set_require_signed_version};
+  use super::{git_ref, insert_plugin_init, set_require_signed_version};
   use serde_json::json;
 
   #[test]
@@ -355,5 +420,76 @@ mod tests {
     assert!(git_ref(Some("v2"), Some("abc"), None).is_err());
     assert!(git_ref(Some("v2"), None, Some("dev")).is_err());
     assert!(git_ref(None, Some("abc"), Some("dev")).is_err());
+  }
+
+  const TEMPLATE: &str = r#"pub fn run() {
+  tauri::Builder::default()
+    .setup(|app| Ok(()))
+    .run(tauri::generate_context!())
+    .expect("error while running tauri application");
+}
+"#;
+
+  #[test]
+  fn adds_a_plugin_for_every_platform_to_the_chain() {
+    let out = insert_plugin_init(TEMPLATE, ".plugin(tauri_plugin_fs::init())", None).unwrap();
+    assert!(
+      out.contains("tauri::Builder::default()\n    .plugin(tauri_plugin_fs::init())\n    .setup(")
+    );
+  }
+
+  #[test]
+  fn gates_a_desktop_only_plugin() {
+    let init = ".plugin(tauri_plugin_updater::Builder::new().build())";
+    let out = insert_plugin_init(TEMPLATE, init, Some("desktop")).unwrap();
+    assert!(out.contains(
+      "  let builder = tauri::Builder::default();\n  #[cfg(desktop)]\n  let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());\n  builder\n    .setup("
+    ));
+  }
+
+  #[test]
+  fn adds_a_second_gated_plugin_after_the_first() {
+    let first = insert_plugin_init(
+      TEMPLATE,
+      ".plugin(tauri_plugin_updater::Builder::new().build())",
+      Some("desktop"),
+    )
+    .unwrap();
+    let out = insert_plugin_init(
+      &first,
+      ".plugin(tauri_plugin_haptics::init())",
+      Some("mobile"),
+    )
+    .unwrap();
+    assert!(out.contains(
+      "  #[cfg(desktop)]\n  let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());\n  #[cfg(mobile)]\n  let builder = builder.plugin(tauri_plugin_haptics::init());\n  builder\n"
+    ));
+  }
+
+  #[test]
+  fn adds_an_ungated_plugin_to_a_split_builder() {
+    let first = insert_plugin_init(
+      TEMPLATE,
+      ".plugin(tauri_plugin_updater::Builder::new().build())",
+      Some("desktop"),
+    )
+    .unwrap();
+    let out = insert_plugin_init(&first, ".plugin(tauri_plugin_fs::init())", None).unwrap();
+    assert!(out.contains(
+      "let builder = tauri::Builder::default().plugin(tauri_plugin_fs::init());\n  #[cfg(desktop)]"
+    ));
+  }
+
+  #[test]
+  fn leaves_a_builder_inside_an_expression_to_the_developer() {
+    let contents = "pub fn run() {\n  let mut app = tauri::Builder::default().build(ctx);\n}\n";
+    assert_eq!(
+      insert_plugin_init(
+        contents,
+        ".plugin(tauri_plugin_updater::Builder::new().build())",
+        Some("desktop")
+      ),
+      None
+    );
   }
 }

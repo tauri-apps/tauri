@@ -85,4 +85,4 @@ platform-certs = ["ureq/platform-verifier"]
 workspace = true
 
 [dev-dependencies]
-serial_test = "3.5"
+serial_test = "4.0.1"

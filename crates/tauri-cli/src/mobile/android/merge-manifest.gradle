@@ -1,0 +1,46 @@
+// Copyright 2019-2024 Tauri Programme within The Commons Conservancy
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
+
+import com.android.manifmerger.ManifestMerger2
+import com.android.manifmerger.MergingReport
+import com.android.utils.StdLogger
+
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        // Keep this in step with the Android Gradle plugin in the project template.
+        classpath 'com.android.tools.build:manifest-merger:32.5.2'
+    }
+}
+
+tasks.register('mergeTauriManifest') {
+    doLast {
+        def logger = new StdLogger(StdLogger.Level.WARNING)
+        def namespace = System.getenv('TAURI_MANIFEST_NAMESPACE')
+        def report = ManifestMerger2.newMerger(
+            new File(System.getenv('TAURI_MANIFEST_MAIN')),
+            logger,
+            ManifestMerger2.MergeType.APPLICATION
+        )
+            .setNamespace(namespace)
+            .setPlaceHolderValue('packageName', namespace)
+            .addFlavorAndBuildTypeManifest(new File(System.getenv('TAURI_MANIFEST_OVERLAY')))
+            // Gradle still needs the placeholders and tools markers for the variant and libraries.
+            .withFeatures(ManifestMerger2.Invoker.Feature.NO_PLACEHOLDER_REPLACEMENT)
+            .merge()
+
+        report.log(logger)
+        if (!report.result.isSuccess()) {
+            throw new GradleException('Failed to merge the Tauri Android manifest overlay')
+        }
+
+        def document = report.getMergedXmlDocument(MergingReport.MergedManifestKind.MERGED)
+        // The app's namespace and application ID are supplied by its Gradle configuration.
+        document.xml.documentElement.removeAttribute('package')
+        new File(System.getenv('TAURI_MANIFEST_OUTPUT')).setText(document.prettyPrint(), 'UTF-8')
+    }
+}

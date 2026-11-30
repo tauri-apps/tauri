@@ -10,7 +10,7 @@ use cargo_mobile2::{
 use clap::{ArgAction, Parser};
 use std::path::PathBuf;
 
-use super::{configure_cargo, device_prompt, env, sync_debug_application_id_suffix};
+use super::{configure_cargo, device_prompt, env, manifest, sync_debug_application_id_suffix};
 use crate::{
   ConfigValue, Result,
   error::Context,
@@ -131,6 +131,7 @@ pub fn command(options: Options, noise_level: NoiseLevel) -> Result<()> {
 
     let runner = move |tauri_config: &ConfigMetadata| {
       sync_debug_application_id_suffix(&config, tauri_config)?;
+      manifest::prepare(&config)?;
 
       let application_id_suffix = if !release {
         tauri_config

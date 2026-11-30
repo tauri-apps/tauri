@@ -43,13 +43,43 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
     settings.target().split('-').next().unwrap()
   };
 
-  let output_path = settings.project_out_directory().join("bundle/appimage");
-  if output_path.exists() {
-    fs::remove_dir_all(&output_path)?;
+  // Scope every directory this bundler cleans up or writes into to the app
+  // being bundled, so bundling one app in a Cargo workspace never deletes
+  // the AppImage, AppDir or staging files of another app, and two apps can
+  // bundle at the same time (fix #16658). The shared `bundle/appimage`
+  // parent directory itself is never removed.
+  let product_name = settings.product_name().to_string();
+  let appimage_filename = format!(
+    "{}_{}_{}.AppImage",
+    product_name,
+    settings.version_string(),
+    appimage_arch
+  );
+  let paths = appimage_paths(
+    settings.project_out_directory(),
+    &product_name,
+    settings.version_string(),
+    appimage_arch,
+  );
+  let output_path = paths.output_path.clone();
+  let intermediate_tools_path = paths.intermediate_tools_path.clone();
+  let package_dir = paths.package_dir.clone();
+
+  fs::create_dir_all(&output_path)?;
+  for dir in [
+    &paths.app_dir_path,
+    &paths.intermediate_tools_path,
+    &paths.package_dir,
+  ] {
+    if dir.exists() {
+      fs::remove_dir_all(dir)?;
+    }
+  }
+  if paths.appimage_path.exists() {
+    fs::remove_file(&paths.appimage_path)?;
   }
 
   let tools_cache_path = tools_directory(settings.local_tools_directory(), &output_path);
-  let intermediate_tools_path = output_path.join("tools");
 
   fs::create_dir_all(&tools_cache_path)?;
   fs::create_dir_all(&intermediate_tools_path)?;
@@ -61,10 +91,7 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
     settings.log_level() != log::Level::Error,
   )?;
 
-  let package_dir = settings.project_out_directory().join("bundle/appimage_deb");
-
   let main_binary = settings.main_binary()?;
-  let product_name = settings.product_name();
 
   let mut settings = settings.clone();
   if main_binary.name().contains(' ') {
@@ -103,14 +130,8 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
   }
 
   fs::create_dir_all(&output_path)?;
-  let app_dir_path = output_path.join(format!("{}.AppDir", settings.product_name()));
-  let appimage_filename = format!(
-    "{}_{}_{}.AppImage",
-    settings.product_name(),
-    settings.version_string(),
-    appimage_arch
-  );
-  let appimage_path = output_path.join(&appimage_filename);
+  let app_dir_path = paths.app_dir_path.clone();
+  let appimage_path = paths.appimage_path.clone();
   fs_utils::create_dir(&app_dir_path, true)?;
 
   fs::create_dir_all(&intermediate_tools_path)?;
@@ -318,4 +339,97 @@ fn prepare_tools(
     .output();
 
   Ok(intermediate_linuxdeploy)
+}
+
+/// Paths used while bundling one app as an AppImage.
+///
+/// Every path the bundler cleans up or writes into while building is scoped
+/// to the app being bundled, so bundling one app in a Cargo workspace never
+/// deletes the AppImage, AppDir or staging files of another app, and two
+/// apps can bundle at the same time. The shared parent `bundle/appimage`
+/// directory itself is never removed.
+///
+/// This mirrors the deb bundler, which scopes its staging directory to
+/// `{product}_{version}_{arch}` inside `bundle/deb`.
+struct AppImagePaths {
+  output_path: PathBuf,
+  app_dir_path: PathBuf,
+  appimage_path: PathBuf,
+  intermediate_tools_path: PathBuf,
+  package_dir: PathBuf,
+}
+
+fn appimage_paths(
+  project_out_directory: &Path,
+  product_name: &str,
+  version: &str,
+  appimage_arch: &str,
+) -> AppImagePaths {
+  let output_path = project_out_directory.join("bundle/appimage");
+  let package_base_name = format!("{product_name}_{version}_{appimage_arch}");
+  AppImagePaths {
+    app_dir_path: output_path.join(format!("{product_name}.AppDir")),
+    appimage_path: output_path.join(format!("{package_base_name}.AppImage")),
+    intermediate_tools_path: output_path.join(format!("tools-{product_name}")),
+    package_dir: project_out_directory
+      .join("bundle/appimage_deb")
+      .join(&package_base_name),
+    output_path,
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn appimage_paths_are_scoped_per_app() {
+    let out = Path::new("/work/target/release");
+    let a = appimage_paths(out, "A", "0.1.0", "amd64");
+    let b = appimage_paths(out, "B", "0.1.0", "amd64");
+
+    // The shared parent is the same, but nothing cleaned up or written
+    // during a build is shared between apps.
+    assert_eq!(a.output_path, b.output_path);
+    assert_ne!(a.app_dir_path, b.app_dir_path);
+    assert_ne!(a.appimage_path, b.appimage_path);
+    assert_ne!(a.intermediate_tools_path, b.intermediate_tools_path);
+    assert_ne!(a.package_dir, b.package_dir);
+
+    // Cleanup targets are strictly below the shared output directory, so
+    // removing them can never delete another app's output.
+    for path in [
+      &a.app_dir_path,
+      &a.appimage_path,
+      &a.intermediate_tools_path,
+    ] {
+      assert!(path.starts_with(&a.output_path));
+      assert_ne!(path, &a.output_path);
+    }
+    assert!(a.package_dir.starts_with(out.join("bundle/appimage_deb")));
+
+    assert_eq!(a.app_dir_path, out.join("bundle/appimage/A.AppDir"));
+    assert_eq!(
+      a.appimage_path,
+      out.join("bundle/appimage/A_0.1.0_amd64.AppImage")
+    );
+    assert_eq!(
+      a.intermediate_tools_path,
+      out.join("bundle/appimage/tools-A")
+    );
+    assert_eq!(a.package_dir, out.join("bundle/appimage_deb/A_0.1.0_amd64"));
+  }
+
+  #[test]
+  fn appimage_paths_differ_across_versions() {
+    let out = Path::new("/work/target/release");
+    let v1 = appimage_paths(out, "A", "0.1.0", "amd64");
+    let v2 = appimage_paths(out, "A", "0.2.0", "amd64");
+
+    assert_ne!(v1.appimage_path, v2.appimage_path);
+    assert_ne!(v1.package_dir, v2.package_dir);
+    // The AppDir and tools directory are per product, not per version.
+    assert_eq!(v1.app_dir_path, v2.app_dir_path);
+    assert_eq!(v1.intermediate_tools_path, v2.intermediate_tools_path);
+  }
 }

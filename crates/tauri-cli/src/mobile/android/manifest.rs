@@ -13,6 +13,8 @@ use tauri_utils::write_if_changed;
 
 const MANIFEST: &str = "AndroidManifest.xml";
 const MERGE_SCRIPT: &str = include_str!("merge-manifest.gradle");
+const SOURCE_SCRIPT: &str = "tauri.manifest.gradle";
+const SOURCE_SCRIPT_MARKER: &str = "// This script is installed by the Tauri CLI.";
 const APPLY_SCRIPT: &str = r#"apply(from = file("tauri.manifest.gradle"))"#;
 
 /// Prepare the application manifest before running the Android project's Gradle build.
@@ -119,10 +121,63 @@ fn remove_merged_manifest(path: &Path) -> Result<()> {
   }
 }
 
+fn install_merge_script(app_dir: &Path) -> Result<()> {
+  let script = app_dir.join(SOURCE_SCRIPT);
+  let permissions = match fs::symlink_metadata(&script) {
+    Ok(metadata) => {
+      let original = if metadata.is_file() {
+        fs::read_to_string(&script)
+          .fs_context("failed to read Android manifest source script", &script)?
+      } else {
+        String::new()
+      };
+      if original == MERGE_SCRIPT {
+        return Ok(());
+      }
+      if !original
+        .lines()
+        .take_while(|line| line.is_empty() || line.starts_with("//"))
+        .any(|line| line == SOURCE_SCRIPT_MARKER)
+      {
+        crate::error::bail!(
+          "cannot install the Tauri Android manifest hook because {} is already in use",
+          script.display()
+        );
+      }
+      Some(metadata.permissions())
+    }
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+    Err(error) => {
+      return Err(error).fs_context("failed to inspect Android manifest source script", &script);
+    }
+  };
+
+  let mut temporary = tempfile::NamedTempFile::new_in(app_dir)
+    .fs_context("failed to stage Android manifest source script", &script)?;
+  temporary
+    .write_all(MERGE_SCRIPT.as_bytes())
+    .and_then(|()| match &permissions {
+      Some(permissions) => temporary.as_file().set_permissions(permissions.clone()),
+      None => Ok(()),
+    })
+    .and_then(|()| temporary.as_file().sync_all())
+    .fs_context("failed to stage Android manifest source script", &script)?;
+  let result = if permissions.is_some() {
+    temporary.persist(&script)
+  } else {
+    temporary.persist_noclobber(&script)
+  };
+  result.with_context(|| {
+    format!(
+      "failed to install Android manifest source script {}",
+      script.display()
+    )
+  })?;
+  Ok(())
+}
+
 fn install_source_script(app_dir: &Path) -> Result<()> {
-  let script = app_dir.join("tauri.manifest.gradle");
-  write_if_changed(&script, MERGE_SCRIPT)
-    .fs_context("failed to write Android manifest source script", &script)?;
+  install_merge_script(app_dir)?;
 
   let app_build = app_dir.join("build.gradle.kts");
   let app_build = dunce::canonicalize(&app_build)
@@ -199,7 +254,7 @@ mod tests {
       format!("{original}\r\n{APPLY_SCRIPT}\r\n")
     );
     assert_eq!(
-      fs::read_to_string(app_dir.path().join("tauri.manifest.gradle")).unwrap(),
+      fs::read_to_string(app_dir.path().join(SOURCE_SCRIPT)).unwrap(),
       MERGE_SCRIPT
     );
     #[cfg(unix)]
@@ -207,6 +262,51 @@ mod tests {
       fs::metadata(app_build).unwrap().permissions().mode() & 0o777,
       0o640
     );
+  }
+
+  #[test]
+  fn preserves_an_existing_user_script() {
+    let app_dir = tempfile::tempdir().unwrap();
+    let script = app_dir.path().join(SOURCE_SCRIPT);
+    let app_build = app_dir.path().join("build.gradle.kts");
+    let user_script = "tasks.register('customManifestTask')\n";
+    fs::write(&script, user_script).unwrap();
+    fs::write(&app_build, "").unwrap();
+
+    let error = install_source_script(app_dir.path()).unwrap_err();
+    assert!(error.to_string().contains("is already in use"));
+    assert_eq!(fs::read_to_string(script).unwrap(), user_script);
+    assert_eq!(fs::read_to_string(app_build).unwrap(), "");
+  }
+
+  #[test]
+  #[cfg(unix)]
+  fn refuses_to_follow_a_source_script_symlink() {
+    let app_dir = tempfile::tempdir().unwrap();
+    let script = app_dir.path().join(SOURCE_SCRIPT);
+    let target = app_dir.path().join("custom.gradle");
+    let previous = format!("{MERGE_SCRIPT}\n// Previous script version\n");
+    fs::write(&target, &previous).unwrap();
+    std::os::unix::fs::symlink(&target, &script).unwrap();
+
+    let error = install_source_script(app_dir.path()).unwrap_err();
+    assert!(error.to_string().contains("is already in use"));
+    assert_eq!(fs::read_link(script).unwrap(), target);
+    assert_eq!(fs::read_to_string(target).unwrap(), previous);
+  }
+
+  #[test]
+  fn replaces_a_previous_generated_script_without_rewriting_it() {
+    let app_dir = tempfile::tempdir().unwrap();
+    let script = app_dir.path().join(SOURCE_SCRIPT);
+    let previous_link = app_dir.path().join("previous.gradle");
+    let previous = format!("{MERGE_SCRIPT}\n// Previous script version\n");
+    fs::write(&script, &previous).unwrap();
+    fs::hard_link(&script, &previous_link).unwrap();
+
+    install_merge_script(app_dir.path()).unwrap();
+    assert_eq!(fs::read_to_string(script).unwrap(), MERGE_SCRIPT);
+    assert_eq!(fs::read_to_string(previous_link).unwrap(), previous);
   }
 
   fn write_gradle_wrapper(project_dir: &Path) {
@@ -437,6 +537,7 @@ tasks.register("packageManifestTest") {
 
     write_config("pdf", "application/pdf");
     prepare_manifest(tauri_dir.path(), &project_dir, NAMESPACE).unwrap();
+    fs::remove_dir_all(project_dir.join(".gradle/tauri")).unwrap();
     let packaged = package_manifest();
     assert!(packaged.contains("android.permission.CAMERA"));
     assert!(packaged.contains("android.intent.action.VIEW"));

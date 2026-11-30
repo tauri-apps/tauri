@@ -58,6 +58,7 @@ abstract class MergeTauriManifest extends DefaultTask {
         // The app's namespace and application ID are supplied by its Gradle configuration.
         document.xml.documentElement.removeAttribute('package')
         def output = mergedManifest.get().asFile.toPath()
+        Files.createDirectories(output.parent)
         def temporary = Files.createTempFile(output.parent, 'manifest-', '.xml')
         try {
             Files.writeString(temporary, document.prettyPrint())
@@ -90,9 +91,6 @@ if (overlay.isFile()) {
         }
 
         def output = rootProject.file('.gradle/tauri/AndroidManifest.xml')
-        if (!output.isFile()) {
-            throw new GradleException('Run tauri android init to prepare the Android manifest overlay')
-        }
         main.srcFile(output)
 
         def appNamespace = extension.namespace

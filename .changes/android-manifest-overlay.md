@@ -6,4 +6,4 @@ Support an optional `src-tauri/AndroidManifest.xml` overlay. The Android manifes
 
 The overlay can add entries such as permissions and intent filters or use Android merge markers such as `tools:node` and `tools:replace` to change existing entries. Declare `xmlns:tools="http://schemas.android.com/tools"` when using those markers. Omit `package` to use the app's configured Android namespace and match `.MainActivity` by its `android:name`.
 
-If you build directly from Android Studio or with `gradlew`, rerun `tauri android init` after editing the overlay or base manifest to refresh the merged manifest.
+If you build directly from Android Studio or with `gradlew`, run `tauri android init` after first adding the overlay. Gradle refreshes the merged manifest after scheduled Rust build tasks, so the packaged manifest includes updates from build scripts such as file association intent filters. Overlays require the default Gradle main manifest path, `app/src/main/AndroidManifest.xml`.

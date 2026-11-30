@@ -80,7 +80,7 @@ pub struct Cli {
 #[derive(Debug, Parser)]
 #[clap(
   about = "Initialize Android target in the project",
-  long_about = "Initialize Android target in the project. An optional AndroidManifest.xml next to your Tauri configuration is merged over the generated Android manifest using Android's manifest merger. Rerun this command after changing the overlay when building directly from Android Studio or with Gradle."
+  long_about = "Initialize Android target in the project. An optional AndroidManifest.xml next to your Tauri configuration is merged over the generated Android manifest using Android's manifest merger. Rerun this command after first adding the overlay when building directly from Android Studio or with Gradle."
 )]
 pub struct InitOptions {
   /// Skip prompting for values

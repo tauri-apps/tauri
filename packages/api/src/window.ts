@@ -479,7 +479,7 @@ class Window {
    * ```typescript
    * import { getCurrentWindow } from '@tauri-apps/api/window';
    * const unlisten = await getCurrentWindow().listen<string>('state-changed', (event) => {
-   *   console.log(`Got error: ${payload}`);
+   *   console.log(`Got payload: ${event.payload}`);
    * });
    *
    * // call unlisten when your handler goes out of scope e.g. the component is unmounted

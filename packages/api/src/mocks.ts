@@ -80,10 +80,10 @@ export interface MockIPCOptions {
  * })
  *
  * test("mocked command", () => {
- *  mockIPC((cmd, args) => {
+ *  mockIPC((cmd, payload) => {
  *   switch (cmd) {
  *     case "add":
- *       return (args as { a: number; b: number }).a + (args as { a: number; b: number }).b;
+ *       return (payload as { a: number; b: number }).a + (payload as { a: number; b: number }).b;
  *     default:
  *       break;
  *     }

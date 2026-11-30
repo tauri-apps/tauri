@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::bundle::Settings;
+use crate::error::ErrorExt;
 use crate::utils::{self, CommandExt, fs_utils};
 use std::{
   cmp::min,
@@ -118,6 +119,61 @@ fn make_icns_image(img: image::DynamicImage) -> io::Result<icns::Image> {
     }
   };
   icns::Image::from_data(pixel_format, img.width(), img.height(), img.into_bytes())
+}
+
+/// Creates the DMG volume icon: the app icon drawn on the disk icon, so the mounted image
+/// doesn't look like the installed app. Only the largest size is written; Finder scales it down.
+pub fn create_dmg_volume_icon(
+  out_dir: &Path,
+  app_icon_path: &Path,
+  disk_icon_path: &Path,
+) -> crate::Result<PathBuf> {
+  let (icon_type, mut volume_icon) = largest_icon(disk_icon_path)?;
+  let (_, app_icon) = largest_icon(app_icon_path)?;
+
+  // Size and position from sindresorhus/create-dmg (ComposeIcon `Layout`): the app icon is
+  // 1/1.92 of the disk icon, centered, then moved up by 4.3% of the disk icon's height.
+  let (width, height) = volume_icon.dimensions();
+  let app_icon = image::imageops::resize(
+    &app_icon,
+    (width as f64 / 1.92).round() as u32,
+    (height as f64 / 1.92).round() as u32,
+    image::imageops::FilterType::Lanczos3,
+  );
+  let x = (width - app_icon.width()) as i64 / 2;
+  let y = (height - app_icon.height()) as i64 / 2 - (height as f64 * 0.043).round() as i64;
+  image::imageops::overlay(&mut volume_icon, &app_icon, x, y);
+
+  let mut family = icns::IconFamily::new();
+  family.add_icon_with_type(
+    &make_icns_image(image::DynamicImage::ImageRgba8(volume_icon))?,
+    icon_type,
+  )?;
+  let dest_path = out_dir.join("VolumeIcon.icns");
+  family.write(BufWriter::new(
+    File::create(&dest_path).fs_context("failed to create volume icon", &dest_path)?,
+  ))?;
+  Ok(dest_path)
+}
+
+fn largest_icon(path: &Path) -> crate::Result<(icns::IconType, image::RgbaImage)> {
+  let family =
+    icns::IconFamily::read(File::open(path).fs_context("failed to open icon file", path)?)?;
+  let icon_type = family
+    .available_icons()
+    .into_iter()
+    .max_by_key(|icon_type| icon_type.pixel_width())
+    .ok_or_else(|| {
+      crate::Error::GenericError(format!("{} contains no usable icons", path.display()))
+    })?;
+  let icon = family
+    .get_icon_with_type(icon_type)?
+    .convert_to(icns::PixelFormat::RGBA);
+  let icon = image::RgbaImage::from_raw(icon.width(), icon.height(), icon.into_data().into_vec())
+    .ok_or_else(|| {
+    crate::Error::GenericError(format!("invalid icon data in {}", path.display()))
+  })?;
+  Ok((icon_type, icon))
 }
 
 /// Creates an Assets.car file from a .icon file if there are any in the settings.
@@ -324,5 +380,37 @@ bundle-version: 24411
   #[test]
   fn test_parse_actool_version_empty() {
     assert!(parse_actool_version("").is_none());
+  }
+
+  fn write_solid_icns(path: &Path, size: u32, color: image::Rgba<u8>) {
+    let mut family = icns::IconFamily::new();
+    let icon = image::RgbaImage::from_pixel(size, size, color);
+    family
+      .add_icon(&make_icns_image(image::DynamicImage::ImageRgba8(icon)).unwrap())
+      .unwrap();
+    family.write(File::create(path).unwrap()).unwrap();
+  }
+
+  #[test]
+  fn dmg_volume_icon_draws_app_icon_on_disk_icon() {
+    let dir = tempfile::tempdir().unwrap();
+    let red = image::Rgba([255, 0, 0, 255]);
+    let blue = image::Rgba([0, 0, 255, 255]);
+    let app_icon_path = dir.path().join("icon.icns");
+    let disk_icon_path = dir.path().join("disk.icns");
+    write_solid_icns(&app_icon_path, 256, red);
+    write_solid_icns(&disk_icon_path, 512, blue);
+
+    let volume_icon_path =
+      create_dmg_volume_icon(dir.path(), &app_icon_path, &disk_icon_path).unwrap();
+
+    let (icon_type, volume_icon) = largest_icon(&volume_icon_path).unwrap();
+    assert_eq!(icon_type, icns::IconType::RGBA32_512x512);
+    // a 267px app icon, centered and moved up by 22px: rows 100..367 of the 512px disk icon
+    assert_eq!(*volume_icon.get_pixel(256, 256), red);
+    assert_eq!(*volume_icon.get_pixel(256, 110), red);
+    assert_eq!(*volume_icon.get_pixel(256, 375), blue);
+    assert_eq!(*volume_icon.get_pixel(256, 50), blue);
+    assert_eq!(*volume_icon.get_pixel(50, 256), blue);
   }
 }

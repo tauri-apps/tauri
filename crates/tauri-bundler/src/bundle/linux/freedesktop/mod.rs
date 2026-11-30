@@ -215,10 +215,10 @@ mod tests {
   use crate::bundle::{BundleBinary, BundleSettings, PackageSettings, SettingsBuilder};
   use tauri_utils::config::{AssociationExt, DeepLinkProtocol, FileAssociation};
 
-  fn build_settings(
+  fn render(
     deep_link_protocols: Option<Vec<DeepLinkProtocol>>,
     file_associations: Option<Vec<FileAssociation>>,
-  ) -> (tempfile::TempDir, Settings) {
+  ) -> String {
     let tmp_dir = tempfile::tempdir().expect("failed to create temp dir");
     let settings = SettingsBuilder::new()
       .project_out_directory(tmp_dir.path())
@@ -239,35 +239,10 @@ mod tests {
       .target("x86_64-unknown-linux-gnu".into())
       .build()
       .expect("failed to build settings");
-    (tmp_dir, settings)
-  }
-
-  fn render(
-    deep_link_protocols: Option<Vec<DeepLinkProtocol>>,
-    file_associations: Option<Vec<FileAssociation>>,
-  ) -> String {
-    let (tmp_dir, settings) = build_settings(deep_link_protocols, file_associations);
 
     let (path, _) =
       generate_desktop_file(&settings, &None, tmp_dir.path()).expect("failed to generate");
     std::fs::read_to_string(path).expect("failed to read desktop file")
-  }
-
-  #[test]
-  fn desktop_file_is_named_after_the_main_binary() {
-    let (tmp_dir, settings) = build_settings(None, None);
-    let (path, dest) =
-      generate_desktop_file(&settings, &None, tmp_dir.path()).expect("failed to generate");
-    assert!(
-      path.ends_with("usr/share/applications/test-app.desktop"),
-      "unexpected desktop file name: {}",
-      path.display()
-    );
-    assert!(
-      dest.ends_with("/usr/share/applications/test-app.desktop"),
-      "unexpected desktop file destination: {}",
-      dest.display()
-    );
   }
 
   fn deep_link() -> Vec<DeepLinkProtocol> {

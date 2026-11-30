@@ -1,9 +1,9 @@
 [package]
 name = "tauri-cli"
-version = "2.12.6"
+version = "2.13.0"
 authors = ["Tauri Programme within The Commons Conservancy"]
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.92"
 categories = ["gui", "web-programming"]
 license = "Apache-2.0 OR MIT"
 homepage = "https://tauri.app"
@@ -100,11 +100,11 @@ css-color = "0.2"
 resvg = "0.50"
 dunce = "1"
 glob = "0.3"
-# 0.111 raised msrv to 1.91
-oxc_parser = "0.110"
-oxc_span = "0.110"
-oxc_allocator = "0.110"
-oxc_ast = "0.110"
+# 0.127 raised msrv to 1.93
+oxc_parser = "0.126"
+oxc_span = "0.126"
+oxc_allocator = "0.126"
+oxc_ast = "0.126"
 magic_string = "0.3"
 phf = { version = "0.14", features = ["macros"] }
 walkdir = "2"

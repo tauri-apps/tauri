@@ -15,6 +15,7 @@ use crate::{
 };
 use std::{
   fs,
+  os::unix::fs::PermissionsExt,
   path::{Path, PathBuf},
   process::Command,
 };
@@ -168,10 +169,14 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
     }
   }
 
+  // The AppImage runs as users other than the one who built it, and appimagetool
+  // refuses an AppRun they can't read and run, while the tool cache keeps it 0o770.
+  let app_run = app_dir_path.join("AppRun");
   fs::copy(
     intermediate_tools_path.join(format!("AppRun-{tools_arch}")),
-    app_dir_path.join("AppRun"),
+    &app_run,
   )?;
+  fs::set_permissions(&app_run, fs::Permissions::from_mode(0o755))?;
   fs::copy(
     app_dir_path.join(larger_icon_path),
     app_dir_path.join(format!("{product_name}.png")),

@@ -6,7 +6,7 @@
 
 pub(crate) mod plugin;
 
-use crate::app::{GlobalMenuEventListener, GlobalTrayIconEventListener};
+use crate::app::GlobalMenuEventListener;
 use crate::menu::ContextMenu;
 use crate::menu::MenuEvent;
 use crate::menu::NativeIcon;
@@ -18,7 +18,7 @@ use crate::{ResourceId, UnsafeSend};
 use serde::Serialize;
 use std::mem::ManuallyDrop;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 pub use tray_icon::TrayIconId;
 
 /// Describes the mouse button state.
@@ -208,7 +208,7 @@ impl From<tray_icon::TrayIconEvent> for TrayIconEvent {
 #[derive(Default)]
 pub struct TrayIconBuilder<R: Runtime> {
   on_menu_event: Option<GlobalMenuEventListener<AppHandle<R>>>,
-  on_tray_icon_event: Option<GlobalTrayIconEventListener<TrayIcon<R>>>,
+  on_tray_icon_event: Option<Arc<TrayIconEventListener<R>>>,
   inner: tray_icon::TrayIconBuilder,
 }
 
@@ -420,7 +420,7 @@ impl<R: Runtime> TrayIconBuilder<R> {
     mut self,
     f: F,
   ) -> Self {
-    self.on_tray_icon_event.replace(Box::new(f));
+    self.on_tray_icon_event = Some(Arc::new(f));
     self
   }
 
@@ -453,13 +453,10 @@ impl<R: Runtime> TrayIconBuilder<R> {
       id,
       inner: ManuallyDrop::new(unsafe_tray.take()),
       app_handle: app_handle.clone(),
+      event_listener: Mutex::new(self.on_tray_icon_event),
     }));
 
-    let rid = icon.register(
-      &icon.0.app_handle,
-      self.on_menu_event,
-      self.on_tray_icon_event,
-    );
+    let rid = icon.register(&icon.0.app_handle, self.on_menu_event);
 
     Ok((icon, rid))
   }
@@ -471,11 +468,14 @@ impl<R: Runtime> TrayIconBuilder<R> {
   }
 }
 
+type TrayIconEventListener<R> = dyn Fn(&TrayIcon<R>, TrayIconEvent) + Send + Sync + 'static;
+
 struct TrayIconInner<R: Runtime> {
   id: TrayIconId,
   // SAFETY: we only call `ManuallyDrop::take` in [`Self::drop`] to drop it on main thread
   inner: ManuallyDrop<tray_icon::TrayIcon>,
   app_handle: AppHandle<R>,
+  event_listener: Mutex<Option<Arc<TrayIconEventListener<R>>>>,
 }
 
 impl<R: Runtime> Drop for TrayIconInner<R> {
@@ -520,7 +520,6 @@ impl<R: Runtime> TrayIcon<R> {
     &self,
     app_handle: &AppHandle<R>,
     on_menu_event: Option<GlobalMenuEventListener<AppHandle<R>>>,
-    on_tray_icon_event: Option<GlobalTrayIconEventListener<TrayIcon<R>>>,
   ) -> ResourceId {
     if let Some(handler) = on_menu_event {
       app_handle
@@ -530,16 +529,6 @@ impl<R: Runtime> TrayIcon<R> {
         .lock()
         .unwrap()
         .push(handler);
-    }
-
-    if let Some(handler) = on_tray_icon_event {
-      app_handle
-        .manager
-        .tray
-        .event_listeners
-        .lock()
-        .unwrap()
-        .insert(self.0.id.clone(), handler);
     }
 
     let rid = app_handle.resources_table().add(self.clone());
@@ -586,15 +575,14 @@ impl<R: Runtime> TrayIcon<R> {
     &self,
     f: F,
   ) {
-    self
-      .0
-      .app_handle
-      .manager
-      .tray
-      .event_listeners
-      .lock()
-      .unwrap()
-      .insert(self.0.id.clone(), Box::new(f));
+    self.0.event_listener.lock().unwrap().replace(Arc::new(f));
+  }
+
+  pub(crate) fn dispatch_event(&self, event: TrayIconEvent) {
+    let listener = self.0.event_listener.lock().unwrap().clone();
+    if let Some(listener) = listener {
+      listener(self, event);
+    }
   }
 
   /// Returns the id associated with this tray icon.

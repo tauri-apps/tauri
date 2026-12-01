@@ -320,7 +320,6 @@ impl<R: Runtime> AppManager<R> {
         icon: context.tray_icon,
         icons: Default::default(),
         global_event_listeners: Mutex::new(tray_icon_event_listeners),
-        event_listeners: Default::default(),
       },
       #[cfg(desktop)]
       menu: menu::MenuManager {

@@ -98,6 +98,7 @@ macro_rules! gen_wrappers {
 
       impl<R: Runtime> Drop for $inner<R> {
         fn drop(&mut self) {
+          self.app_handle.manager.menu.remove_menu_item_event(self.inner.id());
           remove_menu_channel(&self.app_handle, self.inner.id());
           // SAFETY: we will not access `self.inner` after this
           let inner = unsafe { ManuallyDrop::take(&mut self.inner) };
@@ -130,6 +131,8 @@ macro_rules! gen_wrappers {
             (*self.0).as_ref()
           }
         }
+
+        impl<R: $crate::Runtime> $crate::menu::sealed::IsMenuItemSealed<R> for $type<R> {}
 
         impl<R: $crate::Runtime> $crate::menu::IsMenuItem<R> for $type<R> {
           fn kind(&self) -> MenuItemKind<R> {
@@ -362,11 +365,17 @@ impl TryFrom<AboutMetadata<'_>> for muda::AboutMetadata {
   }
 }
 
-/// A native Icon to be used for the menu item
+/// A native icon to be used for a menu item or a tray icon.
 ///
-/// ## Platform-specific:
+/// Known variants map to a platform-native icon where an equivalent exists:
 ///
-/// - **Windows / Linux**: Unsupported.
+/// - **Linux**: a freedesktop icon name, resolved by the desktop icon theme, so the icon follows
+///   the theme's light and dark variants.
+/// - **macOS**: an AppKit image name.
+/// - **Windows**: a stock shell icon, for the variants that have one.
+///
+/// Not every variant has an equivalent on every platform, see
+/// [`IconMenuItem::set_native_icon`] and [`Submenu::set_native_icon`] for what happens then.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum NativeIcon {
   /// An add item template image.
@@ -682,6 +691,8 @@ impl<R: Runtime> sealed::IsMenuItemBase for MenuItemKind<R> {
   }
 }
 
+impl<R: Runtime> sealed::IsMenuItemSealed<R> for MenuItemKind<R> {}
+
 impl<R: Runtime> IsMenuItem<R> for MenuItemKind<R> {
   fn kind(&self) -> MenuItemKind<R> {
     self.clone()
@@ -697,7 +708,7 @@ impl<R: Runtime> IsMenuItem<R> for MenuItemKind<R> {
 /// # Safety
 ///
 /// This trait is ONLY meant to be implemented internally by the crate.
-pub trait IsMenuItem<R: Runtime>: sealed::IsMenuItemBase {
+pub trait IsMenuItem<R: Runtime>: sealed::IsMenuItemBase + sealed::IsMenuItemSealed<R> {
   /// Returns the kind of this menu item.
   fn kind(&self) -> MenuItemKind<R>;
 
@@ -738,6 +749,32 @@ pub(crate) mod sealed {
   pub trait IsMenuItemBase {
     fn inner_muda(&self) -> &dyn muda::IsMenuItem;
   }
+
+  /// Seals [`IsMenuItem`](super::IsMenuItem) for each runtime.
+  ///
+  /// [`IsMenuItemBase`] isn't generic, so it can't do this alone. `MenuItem<Wry>` already
+  /// implements it, and the orphan rule lets a crate with its own runtime write
+  /// `impl IsMenuItem<TheirRuntime> for MenuItem<Wry>`. That impl also needs this trait, and
+  /// only `tauri` can name it.
+  ///
+  /// Implement it for exactly the types and runtimes that implement `IsMenuItem<R>`. A missing
+  /// impl fails to compile, but an extra one silently unseals `IsMenuItem` for that type.
+  ///
+  /// Don't replace this by making [`IsMenuItemBase`] generic, even though one trait would be
+  /// simpler. That breaks downstream crates that never implement `IsMenuItem`, like one with
+  /// these impls, where `Label` is its own type:
+  ///
+  /// ```ignore
+  /// impl<R: Runtime, T: IsMenuItem<R>> MenuEntry<R> for T { ... }
+  /// impl<R: Runtime> MenuEntry<R> for Label { ... }
+  /// ```
+  ///
+  /// They only compile because the orphan rule stops other crates from implementing
+  /// [`IsMenuItemBase`] for `Label`. A generic `IsMenuItemBase<R>` would let any crate with its
+  /// own runtime do that, and the two impls would conflict. Nobody outside tauri can name the
+  /// trait, but the compiler doesn't check that. See
+  /// <https://github.com/rust-lang/rust/issues/165474>.
+  pub trait IsMenuItemSealed<R: crate::Runtime> {}
 
   pub trait ContextMenuBase {
     fn inner_context(&self) -> &dyn muda::ContextMenu;

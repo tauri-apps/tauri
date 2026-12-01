@@ -337,4 +337,160 @@ mod tests {
       println!("{event:?}");
     });
   }
+
+  #[crate::command(root = "crate")]
+  fn handler_generic_ping() -> &'static str {
+    "pong"
+  }
+
+  struct StackBuf<const N: usize>([u8; N]);
+
+  impl<const N: usize> Default for StackBuf<N> {
+    fn default() -> Self {
+      Self([1; N])
+    }
+  }
+
+  macro_rules! define_stack_commands {
+    ($($name:ident => $ty:ident : $len:expr),* $(,)?) => {
+      $(
+        #[derive(Default, serde::Deserialize)]
+        struct $ty {
+          #[serde(skip)]
+          buf: StackBuf<$len>,
+        }
+
+        #[crate::command(root = "crate")]
+        async fn $name(data: Option<$ty>) -> usize {
+          let mut data = data.unwrap_or_default();
+          std::hint::black_box(&mut data);
+          data.buf.0[0] as usize + data.buf.0.len()
+        }
+      )*
+    };
+  }
+
+  macro_rules! define_sync_stack_command {
+    ($name:ident => $ty:ident : $len:expr) => {
+      #[derive(Default, serde::Deserialize)]
+      struct $ty {
+        #[serde(skip)]
+        buf: StackBuf<$len>,
+      }
+
+      #[crate::command(root = "crate")]
+      fn $name(data: Option<$ty>) -> usize {
+        let mut data = data.unwrap_or_default();
+        std::hint::black_box(&mut data);
+        data.buf.0[0] as usize + data.buf.0.len()
+      }
+    };
+  }
+
+  define_sync_stack_command!(stack_cmd_sync => StackCmdSync : 4096);
+
+  define_stack_commands!(
+    stack_cmd_01 => StackCmd01 : 4096,
+    stack_cmd_02 => StackCmd02 : 4097,
+    stack_cmd_03 => StackCmd03 : 4098,
+    stack_cmd_04 => StackCmd04 : 4099,
+    stack_cmd_05 => StackCmd05 : 4100,
+    stack_cmd_06 => StackCmd06 : 4101,
+    stack_cmd_07 => StackCmd07 : 4102,
+    stack_cmd_08 => StackCmd08 : 4103,
+    stack_cmd_09 => StackCmd09 : 4104,
+    stack_cmd_10 => StackCmd10 : 4105,
+    stack_cmd_11 => StackCmd11 : 4106,
+    stack_cmd_12 => StackCmd12 : 4107,
+    stack_cmd_13 => StackCmd13 : 4108,
+    stack_cmd_14 => StackCmd14 : 4109,
+    stack_cmd_15 => StackCmd15 : 4110,
+    stack_cmd_16 => StackCmd16 : 4111,
+  );
+
+  fn make_generic_handler<R: crate::Runtime>()
+  -> impl Fn(crate::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
+    crate::generate_handler![
+      handler_generic_ping,
+      stack_cmd_sync,
+      stack_cmd_01,
+      stack_cmd_02,
+      stack_cmd_03,
+      stack_cmd_04,
+      stack_cmd_05,
+      stack_cmd_06,
+      stack_cmd_07,
+      stack_cmd_08,
+      stack_cmd_09,
+      stack_cmd_10,
+      stack_cmd_11,
+      stack_cmd_12,
+      stack_cmd_13,
+      stack_cmd_14,
+      stack_cmd_15,
+      stack_cmd_16,
+    ]
+  }
+
+  #[test]
+  fn generate_handler_works_in_generic_fn() {
+    let app = super::mock_builder()
+      .invoke_handler(make_generic_handler())
+      .build(super::mock_context(super::noop_assets()))
+      .unwrap();
+    let webview = crate::WebviewWindowBuilder::new(&app, "main", Default::default())
+      .build()
+      .unwrap();
+
+    let handle = std::thread::Builder::new()
+      .stack_size(256 * 1024)
+      .spawn(move || {
+        let invoke = |cmd: &str| {
+          super::get_ipc_response(
+            &webview,
+            crate::webview::InvokeRequest {
+              cmd: cmd.into(),
+              callback: crate::ipc::CallbackFn(0),
+              error: crate::ipc::CallbackFn(1),
+              url: "http://tauri.localhost".parse().unwrap(),
+              body: crate::ipc::InvokeBody::Json(serde_json::json!({})),
+              headers: Default::default(),
+              invoke_key: super::INVOKE_KEY.to_string(),
+            },
+          )
+        };
+
+        assert_eq!(
+          invoke("handler_generic_ping")
+            .unwrap()
+            .deserialize::<String>()
+            .unwrap(),
+          "pong"
+        );
+        assert_eq!(
+          invoke("stack_cmd_sync")
+            .unwrap()
+            .deserialize::<usize>()
+            .unwrap(),
+          4097
+        );
+        assert_eq!(
+          invoke("stack_cmd_01")
+            .unwrap()
+            .deserialize::<usize>()
+            .unwrap(),
+          4097
+        );
+        assert_eq!(
+          invoke("stack_cmd_16")
+            .unwrap()
+            .deserialize::<usize>()
+            .unwrap(),
+          4112
+        );
+      })
+      .unwrap();
+
+    handle.join().unwrap();
+  }
 }

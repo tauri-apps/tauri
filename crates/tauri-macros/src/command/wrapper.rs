@@ -341,9 +341,13 @@ pub fn wrapper(attributes: TokenStream, item: TokenStream) -> TokenStream {
 
       // double braces because the item is expected to be a block expression
       ($path:path, $invoke:ident) => {
-        // The IIFE here is for preventing stack overflow on Windows,
-        // see https://github.com/tauri-apps/tauri/issues/12488
+        // Keep the IIFE outlined so command frames do not stack up inside
+        // `generate_handler!` on Windows in debug or release builds.
+        // See:
+        // - https://github.com/tauri-apps/tauri/issues/12488
+        // - https://github.com/tauri-apps/tauri/issues/14167
         {
+          #[inline(never)]
           move || {
             #[allow(unused_imports)]
             use #root::ipc::private::*;

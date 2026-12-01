@@ -131,7 +131,7 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
 
   fs::create_dir_all(&output_path)?;
   let app_dir_path = paths.app_dir_path.clone();
-  let appimage_path = paths.appimage_path.clone();
+  let appimage_path = paths.appimage_path;
   fs_utils::create_dir(&app_dir_path, true)?;
 
   fs::create_dir_all(&intermediate_tools_path)?;

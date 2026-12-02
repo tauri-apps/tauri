@@ -249,11 +249,12 @@ pub struct AppImageSettings {
   /// and produces a larger AppImage. Only x86_64 and aarch64 are supported, and it cannot
   /// cross-compile because it deploys the build system's own libraries.
   ///
-  /// Arch Linux is the only supported and recommended build host. Ubuntu 26.04+ may work but
-  /// is known to lose hardware acceleration on Wayland with the proprietary NVIDIA driver and
-  /// requires you to set the `USE_HOST_DRIVERS=1` env var when building the AppImage.
+  /// Arch Linux is the only supported and recommended build host. Further, it's recommended to use <https://github.com/pkgforge-dev/Anylinux-AppImages/blob/main/useful-tools/get-debloated-pkgs.sh>.
+  /// Ubuntu 26.04+ may work but is known to lose hardware acceleration on Wayland with the
+  /// proprietary NVIDIA driver and requires you to set the `USE_HOST_DRIVERS=1` env var
+  /// when building the AppImage.
   /// Fedora and any other distros that puts 32-bit libraries in `/usr/lib` do NOT work.
-  /// 
+  ///
   /// The tooling (quick-sharun) reads its own configuration from environment variables,
   /// which the bundler forwards. For example `STRACE_MODE=0` skips launching the application
   /// during bundling and `DEPLOY_OPENGL=1` forces the OpenGL stack to be bundled.

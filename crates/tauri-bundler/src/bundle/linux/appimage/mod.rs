@@ -13,14 +13,13 @@ mod linuxdeploy;
 mod sharun;
 
 // TODO: Consider auto fallback to linuxdeploy on unsupported systems.
+// TODO: Consider automatically using sharun on arch
 pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
   if std::env::var("TAURI_BUNDLER_NEW_APPIMAGE_FORMAT").is_ok_and(|v| v == "true" || v == "1")
     || settings.appimage().use_new_format
   {
     sharun::bundle_project(settings)
   } else {
-    // TODO: link to the docs page for the new format once it is written
-    log::warn!("Using the deprecated linuxdeploy based AppImage bundler. Set `bundle > linux > appimage > useNewFormat` to true to try the new implementation.");
     linuxdeploy::bundle_project(settings)
   }
 }

@@ -51,7 +51,7 @@
     "@types/eslint": "^9.6.1",
     "@types/node": "^26.0.0",
     "eslint": "^10.0.2",
-    "eslint-config-prettier": "10.1.8",
+    "eslint-config-prettier": "10.1.9",
     "eslint-plugin-security": "4.2.1",
     "globals": "^17.4.0",
     "rollup": "4.68.8",

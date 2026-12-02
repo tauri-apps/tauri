@@ -11,13 +11,12 @@ use std::{
 use anyhow::Context;
 
 use crate::{
+  Settings,
   bundle::{linux::freedesktop, settings::Arch},
   utils::{
-    fs_utils,
-    http_utils::{download_and_verify, verify_file_hash, HashAlgorithm},
-    CommandExt,
+    CommandExt, fs_utils,
+    http_utils::{HashAlgorithm, download_and_verify, verify_file_hash},
   },
-  Settings,
 };
 
 use super::write_and_make_executable;
@@ -32,9 +31,9 @@ use super::write_and_make_executable;
 /// Note that the script still downloads a few tools of its own (sharun,
 /// appimagetool, uruntime, onelf, cross-libc-dlopen). The ones it pins itself
 /// are pinned; the rest track their latest release.
-const QUICK_SHARUN_REV: &str = "facb95e825cb082f634d48385f86b05a5c5cab66";
+const QUICK_SHARUN_REV: &str = "b00d53f92c825818f3d86c77bad577d79acc17d2";
 const QUICK_SHARUN_SHA256: &str =
-  "af0851857ea505a6f600dfc47dcd421f5e719502f880d68cc3741bc23a7700a4";
+  "7b5cc70a34dce1bf5f3be20918f6d97f9732fc7d38201f4e8044452b5180b742";
 
 /// Env var pointing at a local `quick-sharun.sh`, for testing changes to the
 /// tooling without rebuilding the CLI. Skips the checksum, so it is unsupported

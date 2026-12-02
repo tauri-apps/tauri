@@ -74,7 +74,7 @@ fn quick_sharun_script(tools_path: &Path) -> crate::Result<PathBuf> {
     QUICK_SHARUN_SHA256,
     HashAlgorithm::Sha256,
   )?;
-  write_and_make_executable(&script, data)?;
+  write_and_make_executable(&script, &data)?;
 
   Ok(script)
 }

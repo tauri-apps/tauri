@@ -339,7 +339,7 @@ pub struct AppImageConfig {
   pub files: HashMap<PathBuf, PathBuf>,
   /// Use the new AppImage bundler based on sharun and uruntime instead of linuxdeploy.
   ///
-  /// The resulting AppImage carries its own dependencies, so it runs on distributions
+  /// The resulting AppImage contains more of its own dependencies, so it runs on distributions
   /// older than the one it was built on, does not depend on the host libc, and supports
   /// Wayland without forcing the use of XWayland.
   ///
@@ -348,8 +348,10 @@ pub struct AppImageConfig {
   /// they load at runtime, and produces a larger AppImage. Only x86_64 and aarch64 are supported, and it cannot
   /// cross-compile because it deploys the build system's own libraries.
   ///
-  /// Arch Linux is the recommended build host. Ubuntu 24.04 works but is known to lose
-  /// hardware acceleration on Wayland with the proprietary NVIDIA driver.
+  /// Arch Linux is the only supported and recommended build host. Ubuntu 26.04+ may work but
+  /// is known to lose hardware acceleration on Wayland with the proprietary NVIDIA driver and
+  /// requires you to set the `USE_HOST_DRIVERS=1` env var when building the AppImage.
+  /// Fedora and any other distros that puts 32-bit libraries in `/usr/lib` do NOT work.
   ///
   /// The tooling (quick-sharun) reads its own configuration from environment variables,
   /// which the bundler forwards. For example `STRACE_MODE=0` skips launching the application

@@ -14,4 +14,7 @@ ignore = [
   "RUSTSEC-2025-0144",
   # crypto-bigint timing attacks, only reachable when signing RPMs
   "RUSTSEC-2026-0387",
+  # curve25519-dalek Scalar Multiplication Arithmetic Bug in AVX-512 Backend,
+  # only reachable when signing RPMs
+  "RUSTSEC-2026-0620",
 ]

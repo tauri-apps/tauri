@@ -608,7 +608,9 @@ impl<R: Runtime> TrayIcon<R> {
       Some(i) => Some(i.try_into()?),
       None => None,
     };
-    run_item_main_thread!(self, |self_: Self| self_.0.inner.set_icon(icon))?.map_err(Into::into)
+    self
+      .with_inner_tray_icon(move |inner| inner.set_icon(icon))?
+      .map_err(Into::into)
   }
 
   /// Sets a new tray menu.
@@ -617,12 +619,7 @@ impl<R: Runtime> TrayIcon<R> {
   ///
   /// - **Linux**: once a menu is set it cannot be removed so `None` has no effect
   pub fn set_menu<M: ContextMenu + 'static>(&self, menu: Option<M>) -> crate::Result<()> {
-    run_item_main_thread!(self, |self_: Self| {
-      self_
-        .0
-        .inner
-        .set_menu(menu.map(|m| m.inner_context_owned()))
-    })
+    self.with_inner_tray_icon(move |inner| inner.set_menu(menu.map(|m| m.inner_context_owned())))
   }
 
   /// Sets the tooltip for this tray icon.
@@ -632,7 +629,9 @@ impl<R: Runtime> TrayIcon<R> {
   /// - **Linux:** Unsupported, unless the `linux-ksni` feature is enabled.
   pub fn set_tooltip<S: AsRef<str>>(&self, tooltip: Option<S>) -> crate::Result<()> {
     let s = tooltip.map(|s| s.as_ref().to_string());
-    run_item_main_thread!(self, |self_: Self| self_.0.inner.set_tooltip(s))?.map_err(Into::into)
+    self
+      .with_inner_tray_icon(move |inner| inner.set_tooltip(s))?
+      .map_err(Into::into)
   }
 
   /// Sets the title for this tray icon.
@@ -647,12 +646,13 @@ impl<R: Runtime> TrayIcon<R> {
   /// - **Windows:** Unsupported
   pub fn set_title<S: AsRef<str>>(&self, title: Option<S>) -> crate::Result<()> {
     let s = title.map(|s| s.as_ref().to_string());
-    run_item_main_thread!(self, |self_: Self| self_.0.inner.set_title(s))
+    self.with_inner_tray_icon(move |inner| inner.set_title(s))
   }
 
   /// Show or hide this tray icon.
   pub fn set_visible(&self, visible: bool) -> crate::Result<()> {
-    run_item_main_thread!(self, |self_: Self| self_.0.inner.set_visible(visible))?
+    self
+      .with_inner_tray_icon(move |inner| inner.set_visible(visible))?
       .map_err(Into::into)
   }
 
@@ -665,7 +665,7 @@ impl<R: Runtime> TrayIcon<R> {
     #[allow(unused)]
     let p = path.map(|p| p.as_ref().to_path_buf());
     #[cfg(target_os = "linux")]
-    run_item_main_thread!(self, |self_: Self| self_.0.inner.set_temp_dir_path(p))?;
+    self.with_inner_tray_icon(move |inner| inner.set_temp_dir_path(p))?;
     Ok(())
   }
 
@@ -692,9 +692,7 @@ impl<R: Runtime> TrayIcon<R> {
         Some(i) => Some(i.try_into()?),
         None => None,
       };
-      run_item_main_thread!(self, |self_: Self| {
-        self_.0.inner.set_icon_templated(tray_icon)
-      })??;
+      self.with_inner_tray_icon(move |inner| inner.set_icon_templated(tray_icon))??;
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -713,7 +711,7 @@ impl<R: Runtime> TrayIcon<R> {
   /// - **Linux/Windows:** Always `false`, as only macOS has template images.
   pub fn icon_is_template(&self) -> crate::Result<bool> {
     #[cfg(target_os = "macos")]
-    return run_item_main_thread!(self, |self_: Self| self_.0.inner.icon_is_template());
+    return self.with_inner_tray_icon(|inner| inner.icon_is_template());
     #[allow(unreachable_code)]
     Ok(false)
   }
@@ -731,7 +729,8 @@ impl<R: Runtime> TrayIcon<R> {
   ///   error is returned otherwise.
   pub fn set_native_icon(&self, icon: Option<NativeIcon>) -> crate::Result<()> {
     let icon = icon.map(Into::into);
-    run_item_main_thread!(self, |self_: Self| self_.0.inner.set_native_icon(icon))?
+    self
+      .with_inner_tray_icon(move |inner| inner.set_native_icon(icon))?
       .map_err(Into::into)
   }
 
@@ -743,9 +742,9 @@ impl<R: Runtime> TrayIcon<R> {
   )]
   pub fn set_icon_as_template(&self, #[allow(unused)] is_template: bool) -> crate::Result<()> {
     #[cfg(target_os = "macos")]
-    #[allow(deprecated)]
-    run_item_main_thread!(self, |self_: Self| {
-      self_.0.inner.set_icon_as_template(is_template)
+    self.with_inner_tray_icon(move |inner| {
+      #[allow(deprecated)]
+      inner.set_icon_as_template(is_template)
     })?;
     Ok(())
   }
@@ -783,9 +782,7 @@ impl<R: Runtime> TrayIcon<R> {
   /// - **Linux**: Unsupported.
   pub fn set_show_menu_on_left_click(&self, #[allow(unused)] enable: bool) -> crate::Result<()> {
     #[cfg(any(target_os = "macos", windows))]
-    run_item_main_thread!(self, |self_: Self| {
-      self_.0.inner.set_show_menu_on_left_click(enable)
-    })?;
+    self.with_inner_tray_icon(move |inner| inner.set_show_menu_on_left_click(enable))?;
     Ok(())
   }
 
@@ -796,9 +793,7 @@ impl<R: Runtime> TrayIcon<R> {
   /// - **Linux**: Unsupported.
   pub fn set_show_menu_on_right_click(&self, #[allow(unused)] enable: bool) -> crate::Result<()> {
     #[cfg(any(target_os = "macos", windows))]
-    run_item_main_thread!(self, |self_: Self| {
-      self_.0.inner.set_show_menu_on_right_click(enable)
-    })?;
+    self.with_inner_tray_icon(move |inner| inner.set_show_menu_on_right_click(enable))?;
     Ok(())
   }
 
@@ -812,7 +807,7 @@ impl<R: Runtime> TrayIcon<R> {
   ///
   /// - **Linux**: Unsupported.
   pub fn show_menu(&self) -> crate::Result<()> {
-    run_item_main_thread!(self, |self_: Self| self_.0.inner.show_menu())
+    self.with_inner_tray_icon(|inner| inner.show_menu())
   }
 
   /// Get tray icon rect.
@@ -821,8 +816,8 @@ impl<R: Runtime> TrayIcon<R> {
   ///
   /// - **Linux**: Unsupported, always returns `None`.
   pub fn rect(&self) -> crate::Result<Option<crate::Rect>> {
-    run_item_main_thread!(self, |self_: Self| {
-      self_.0.inner.rect().map(|rect| Rect {
+    self.with_inner_tray_icon(|inner| {
+      inner.rect().map(|rect| Rect {
         position: rect.position.into(),
         size: rect.size.into(),
       })

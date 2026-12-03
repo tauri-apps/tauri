@@ -1,5 +1,23 @@
 # Changelog
 
+## [3.0.0-alpha.8]
+
+### Bug Fixes
+
+- [`06d5ee80f`](https://www.github.com/tauri-apps/tauri/commit/06d5ee80f0dc5a83b500a31cbc21961c924d409d) ([#16713](https://www.github.com/tauri-apps/tauri/pull/16713) by [@FabianLars](https://www.github.com/tauri-apps/tauri/../../FabianLars)) Keep Chromium's sandbox in an AppImage when user namespaces were allowed for the application itself, such as by an AppArmor profile granting `userns`. `SandboxPolicy::Auto` used to drop the sandbox whenever `kernel.apparmor_restrict_unprivileged_userns` was 1. Now it first tries to create a user namespace, and keeps the sandbox when that works.
+
+### What's Changed
+
+- [``](https://www.github.com/tauri-apps/tauri/commit/undefined) Pulled latest Tauri v2.13 changes.
+
+### Dependencies
+
+- Upgraded to `tauri-utils@3.0.0-alpha.5`
+- Upgraded to `tauri-runtime@3.0.0-alpha.6`
+- Upgraded to `tauri-macros@3.0.0-alpha.5`
+- Upgraded to `tauri@3.0.0-alpha.7`
+- [`588a5c17d`](https://www.github.com/tauri-apps/tauri/commit/588a5c17d37c89e94d679a9462a29ad030090238) ([#16573](https://www.github.com/tauri-apps/tauri/pull/16573) by [@github-actions](https://www.github.com/tauri-apps/tauri/../../github-actions)) Bump CEF to 156.6.0+156.0.30.
+
 ## [3.0.0-alpha.7]
 
 ### Bug Fixes

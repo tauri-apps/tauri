@@ -1,0 +1,120 @@
+#!/bin/sh
+set -e
+# Alternative to upstream fix-namespaces.hook that adds an app-specific profile instead of disabling user namespaces globally.
+# Major drawback is that this has to be re-done every time the users renames or moves the appimage.
+# Tauri+CEF apps still start without it (the runtime then turns Chromium's sandbox off), so
+# the user can decline for good, like with upstream's hook.
+
+_userns_check_msg="
+Unprivileged user-namespaces are disabled, so this application has to run without Chromium's sandbox!
+
+Certain Linux distributions like Ubuntu 24.04+ disable unprivileged user-namespaces by default due to safety concerns.
+This is what prevents applications to utilize sandboxing.
+Unprivileged user-namespaces are safe and a vital part of the security model of all web browsers, flatpak, electron apps, etc.
+
+For more details, see: https://github.com/pkgforge-dev/Anylinux-AppImages/blob/main/useful-tools/fix-namespaces.md#why
+"
+_userns_check_msg_no_fix="$_userns_check_msg
+We do not have an automated way to enable unprivileged user-namespaces for your Linux distribution at the moment, so you will have to enable those manually.
+"
+_userns_check_msg_with_fix="$_userns_check_msg
+To fix this issue, we can add an exception profile to AppArmor, like all chromium-based browser have.
+This profile has to be updated every time you move or rename the AppImage.
+
+Do you want to proceed?
+"
+
+_is_userns_possible() {
+	unshare --help 2>&1 | grep -q -- '--user'
+	# userns need kernel major 4 or higher
+	_kernel_ver=$(uname -r)
+	[ ${_kernel_ver%%.*} -ge 4 ]
+}
+
+_check_userns() {
+	unshare -Urm /bin/true
+}
+
+_is_apparmor() {
+	sysctl -a | grep -q -m 1 'kernel.apparmor_restrict_unprivileged_userns.*1'
+}
+
+# Quotes a path for an AppArmor profile, escaping the characters AppArmor would otherwise
+# read as globs or as the end of the string.
+_aa_quote() {
+	printf '"%s"' "$(printf '%s' "$1" | sed 's/[]\\"*?[{}]/\\&/g')"
+}
+
+# Single-quotes a value for `sh -c`.
+_sh_quote() {
+	printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+_install_apparmor_profile() {
+	_profile_name="$MAIN_BIN-appimage"
+	_profile_dest="/etc/apparmor.d/$_profile_name"
+	_profile_tmp=$(mktemp -d) || return 1
+	printf '%s\n' \
+		'abi <abi/4.0>,' \
+		'include <tunables/global>' \
+		'' \
+		"profile $_profile_name $(_aa_quote "$APPIMAGE") flags=(unconfined) {" \
+		'  userns,' \
+		'' \
+		'  # Site-specific additions and overrides. See local/README for details.' \
+		"  include if exists <local/$_profile_name>" \
+		'}' > "$_profile_tmp/profile"
+	# everything root runs is a single, fully quoted argument, so paths with spaces or
+	# quotes in them cannot change what it does
+	_profile_status=0
+	run_gui_sudo /bin/sh -c "install -m 0644 $(_sh_quote "$_profile_tmp/profile") $(_sh_quote "$_profile_dest") \
+		&& apparmor_parser --replace --write-cache --skip-read-cache $(_sh_quote "$_profile_dest")" \
+		|| _profile_status=$?
+	rm -rf "$_profile_tmp"
+	return $_profile_status
+}
+
+_fix_userns() {
+	if [ -z "$APPIMAGE" ]; then
+		notify -di "$_userns_check_msg_no_fix"
+		return 1
+	fi
+	if _is_apparmor 2>/dev/null; then
+		if notify -dq "$_userns_check_msg_with_fix"; then
+			_install_apparmor_profile
+			return
+		fi
+	else
+		notify -di "$_userns_check_msg_no_fix"
+	fi
+	return 1
+}
+
+_disable_namespace_check="${CACHEDIR:-$HOME/.cache}/.disable-namespaces-check-$MAIN_BIN"
+
+_do_not_ask_again() {
+	if notify -dq "Do you wish to not see this message again?"; then
+		mkdir -p "${_disable_namespace_check%/*}"
+		:> "$_disable_namespace_check"
+	fi
+}
+
+check_and_fix_userns() {
+	# the relaunch below already went through this; do not prompt twice in a row
+	[ -z "$_TAURI_USERNS_FIX_RELAUNCHED" ] || return 0
+	if [ ! -f "$_disable_namespace_check" ] && _is_userns_possible; then
+		if _check_userns; then
+			return 0
+		fi
+		if _fix_userns; then
+			# AppArmor attaches a profile when a program is executed, so this process (and the
+			# app it is about to start) stays unconfined; start the AppImage again under it.
+			export _TAURI_USERNS_FIX_RELAUNCHED=1
+			exec "$APPIMAGE" "$@"
+		fi
+		_do_not_ask_again
+	fi
+}
+
+# hooks are sourced by AppRun, so "$@" are the arguments the AppImage was started with
+check_and_fix_userns "$@" || :

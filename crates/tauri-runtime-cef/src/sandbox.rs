@@ -23,6 +23,12 @@
 //! relying on unprivileged user namespaces, which Ubuntu 23.10 and later restrict
 //! through AppArmor — which is exactly the combination this module detects.
 //!
+//! The sysctls only say what the system does by default. An AppArmor profile that grants
+//! `userns` to the AppImage (which the AppImage's own startup hook offers to install) lifts
+//! the restriction for that one application while the sysctl stays at 1, so when the
+//! sysctls point to a restriction the module also tries what Chromium will try: create a
+//! user namespace and map the current user into it. The sandbox is kept when that works.
+//!
 //! Tauri's AppImage bundler does copy `chrome-sandbox` next to the main binary, so the
 //! helper is *present* in every CEF AppImage and finding a file by that name proves
 //! nothing; one inside an AppImage is never treated as available. Outside an AppImage
@@ -125,6 +131,11 @@ pub(crate) enum SandboxDecision {
 /// `/proc/sys/user/max_user_namespaces`; [`None`] means the file could not be read,
 /// which is treated as no evidence of a restriction rather than as a restriction.
 ///
+/// `user_namespaces_usable` is the result of actually creating a user namespace (see
+/// [`resolve_sandbox_decision`]); [`None`] means it was not tried. A successful attempt
+/// overrides the sysctls, which describe the system default rather than what this
+/// process is allowed to do.
+///
 /// `windows_broker_unavailable` is [`windows_sandbox_unavailable`]: on Windows CEF drops
 /// the sandbox itself when the embedder hands it no broker, so the runtime cannot keep a
 /// sandbox there however the policy is set.
@@ -135,6 +146,7 @@ pub(crate) fn sandbox_decision(
   sandbox_helper_available: bool,
   apparmor_restrict_unprivileged_userns: Option<u64>,
   max_user_namespaces: Option<u64>,
+  user_namespaces_usable: Option<bool>,
 ) -> SandboxDecision {
   if let SandboxPolicy::Disabled = policy {
     return SandboxDecision::Disable(SandboxDisableReason::Policy);
@@ -159,6 +171,11 @@ pub(crate) fn sandbox_decision(
       // Everything but an AppImage can ship the setuid helper, so a missing sandbox
       // there is a packaging or system problem we should not paper over.
       if !running_from_appimage || sandbox_helper_available {
+        return SandboxDecision::Keep;
+      }
+
+      // Lifted for this application, typically by an AppArmor profile granting `userns`.
+      if user_namespaces_usable == Some(true) {
         return SandboxDecision::Keep;
       }
 
@@ -217,13 +234,28 @@ pub(crate) fn helper_stat_is_usable(uid: u32, mode: u32) -> bool {
 ))]
 pub(crate) fn resolve_sandbox_decision(policy: SandboxPolicy) -> SandboxDecision {
   let running_from_appimage = running_from_appimage();
+  let sandbox_helper_available = sandbox_helper_available(running_from_appimage);
+  let apparmor_restrict_unprivileged_userns =
+    read_sysctl("/proc/sys/kernel/apparmor_restrict_unprivileged_userns");
+  let max_user_namespaces = read_sysctl("/proc/sys/user/max_user_namespaces");
+
+  // Forking is only worth it when the answer can change the decision: an Auto policy, an
+  // AppImage without the helper, and sysctls that say namespaces are restricted.
+  let user_namespaces_usable = (matches!(policy, SandboxPolicy::Auto)
+    && running_from_appimage
+    && !sandbox_helper_available
+    && (apparmor_restrict_unprivileged_userns == Some(1) || max_user_namespaces == Some(0)))
+  .then(user_namespaces_usable)
+  .flatten();
+
   sandbox_decision(
     policy,
     windows_sandbox_unavailable(),
     running_from_appimage,
-    sandbox_helper_available(running_from_appimage),
-    read_sysctl("/proc/sys/kernel/apparmor_restrict_unprivileged_userns"),
-    read_sysctl("/proc/sys/user/max_user_namespaces"),
+    sandbox_helper_available,
+    apparmor_restrict_unprivileged_userns,
+    max_user_namespaces,
+    user_namespaces_usable,
   )
 }
 
@@ -243,6 +275,7 @@ pub(crate) fn resolve_sandbox_decision(policy: SandboxPolicy) -> SandboxDecision
     windows_sandbox_unavailable(),
     false,
     false,
+    None,
     None,
     None,
   )
@@ -316,6 +349,80 @@ fn helper_path_is_usable(path: &std::path::Path) -> bool {
   usable
 }
 
+/// Whether this process can create a user namespace and map itself into it, which is what
+/// Chromium's namespace sandbox needs.
+///
+/// Creating the namespace alone is not enough evidence: under Ubuntu's AppArmor
+/// restriction `unshare(CLONE_NEWUSER)` succeeds but the namespace gets no capabilities,
+/// so writing the uid map is what fails. The attempt runs in a forked child, because a
+/// process can only enter a new user namespace while single-threaded and the change would
+/// otherwise stick to this process. The child only makes raw system calls on buffers
+/// prepared before the fork, so it is safe to fork from a multithreaded process.
+///
+/// [`None`] when the child could not be forked or waited for.
+#[cfg(target_os = "linux")]
+fn user_namespaces_usable() -> Option<bool> {
+  // SAFETY: getuid/getgid cannot fail.
+  let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+  let uid_map = format!("0 {uid} 1");
+  let gid_map = format!("0 {gid} 1");
+
+  /// Writes `data` to `path` with raw system calls only.
+  ///
+  /// SAFETY: `path` must be NUL-terminated.
+  unsafe fn write_file(path: &std::ffi::CStr, data: &[u8]) -> bool {
+    let fd = unsafe { libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC) };
+    if fd < 0 {
+      return false;
+    }
+    let written = unsafe { libc::write(fd, data.as_ptr().cast(), data.len()) };
+    unsafe { libc::close(fd) };
+    written == data.len() as isize
+  }
+
+  // SAFETY: the child only calls async-signal-safe functions before `_exit`.
+  let pid = unsafe { libc::fork() };
+  if pid == 0 {
+    unsafe {
+      let usable = libc::unshare(libc::CLONE_NEWUSER) == 0
+        && write_file(c"/proc/self/uid_map", uid_map.as_bytes())
+        // Unprivileged gid maps need setgroups denied first; kernels older than 3.19 have
+        // no setgroups file and do not need it.
+        && {
+          let _ = write_file(c"/proc/self/setgroups", b"deny");
+          write_file(c"/proc/self/gid_map", gid_map.as_bytes())
+        };
+      libc::_exit(if usable { 0 } else { 1 });
+    }
+  }
+  if pid < 0 {
+    return None;
+  }
+
+  let mut status = 0;
+  loop {
+    // SAFETY: `pid` is our child and `status` outlives the call.
+    if unsafe { libc::waitpid(pid, &mut status, 0) } == pid {
+      break;
+    }
+    if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+      return None;
+    }
+  }
+  Some(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0)
+}
+
+/// The BSDs have no user namespaces to try.
+#[cfg(any(
+  target_os = "dragonfly",
+  target_os = "freebsd",
+  target_os = "netbsd",
+  target_os = "openbsd"
+))]
+fn user_namespaces_usable() -> Option<bool> {
+  None
+}
+
 /// Reads a numeric sysctl, returning [`None`] when it is missing or unparseable.
 #[cfg(any(
   target_os = "linux",
@@ -347,6 +454,7 @@ mod tests {
       sandbox_helper_available,
       apparmor,
       max_user_namespaces,
+      None,
     )
   }
 
@@ -361,7 +469,8 @@ mod tests {
             appimage,
             helper,
             Some(1),
-            Some(0)
+            Some(0),
+            None
           ),
           SandboxDecision::Disable(SandboxDisableReason::Policy)
         );
@@ -372,7 +481,8 @@ mod tests {
             appimage,
             helper,
             Some(1),
-            Some(0)
+            Some(0),
+            None
           ),
           SandboxDecision::Keep,
           "Required must keep the sandbox even when Chromium will abort"
@@ -386,7 +496,7 @@ mod tests {
     // CEF sets `no_sandbox` itself when it gets a null broker, so claiming `Keep` here
     // would be a decision the platform overrules a moment later.
     assert_eq!(
-      sandbox_decision(SandboxPolicy::Auto, true, false, false, None, None),
+      sandbox_decision(SandboxPolicy::Auto, true, false, false, None, None, None),
       SandboxDecision::Disable(SandboxDisableReason::WindowsBrokerUnavailable)
     );
   }
@@ -396,7 +506,15 @@ mod tests {
     // The whole point of `Required` is that running unsandboxed is not an acceptable
     // outcome, so it must fail rather than come up without one.
     assert_eq!(
-      sandbox_decision(SandboxPolicy::Required, true, false, false, None, None),
+      sandbox_decision(
+        SandboxPolicy::Required,
+        true,
+        false,
+        false,
+        None,
+        None,
+        None
+      ),
       SandboxDecision::Refuse(SandboxDisableReason::WindowsBrokerUnavailable)
     );
   }
@@ -406,7 +524,15 @@ mod tests {
     // An application that asked for no sandbox is told what it asked for, not what the
     // platform could not give it.
     assert_eq!(
-      sandbox_decision(SandboxPolicy::Disabled, true, false, false, None, None),
+      sandbox_decision(
+        SandboxPolicy::Disabled,
+        true,
+        false,
+        false,
+        None,
+        None,
+        None
+      ),
       SandboxDecision::Disable(SandboxDisableReason::Policy)
     );
   }
@@ -454,6 +580,50 @@ mod tests {
   }
 
   #[test]
+  fn auto_keeps_the_sandbox_when_namespaces_were_lifted_for_the_appimage() {
+    // An AppArmor profile granting `userns` to the AppImage leaves the sysctl at 1.
+    assert_eq!(
+      sandbox_decision(
+        SandboxPolicy::Auto,
+        false,
+        true,
+        false,
+        Some(1),
+        Some(31231),
+        Some(true)
+      ),
+      SandboxDecision::Keep
+    );
+    assert_eq!(
+      sandbox_decision(
+        SandboxPolicy::Auto,
+        false,
+        true,
+        false,
+        Some(1),
+        Some(31231),
+        Some(false)
+      ),
+      SandboxDecision::Disable(SandboxDisableReason::AppImageUserNamespacesRestricted)
+    );
+  }
+
+  /// The probe must agree with util-linux doing the same thing from the outside, whatever
+  /// this machine allows.
+  #[cfg(target_os = "linux")]
+  #[test]
+  fn the_user_namespace_probe_agrees_with_unshare() {
+    let Ok(status) = std::process::Command::new("unshare")
+      .args(["--user", "--map-root-user", "true"])
+      .stderr(std::process::Stdio::null())
+      .status()
+    else {
+      return;
+    };
+    assert_eq!(user_namespaces_usable(), Some(status.success()));
+  }
+
+  #[test]
   fn unreadable_sysctls_are_not_evidence_of_a_restriction() {
     // Nothing readable: assume namespaces work and let Chromium have the last word.
     assert_eq!(auto(true, false, None, None), SandboxDecision::Keep);
@@ -474,16 +644,32 @@ mod tests {
   #[test]
   fn nothing_to_probe_means_the_policy_decides() {
     assert_eq!(
-      sandbox_decision(SandboxPolicy::Auto, false, false, false, None, None),
+      sandbox_decision(SandboxPolicy::Auto, false, false, false, None, None, None),
       SandboxDecision::Keep,
       "Auto must keep the sandbox where there is no AppImage case to escape"
     );
     assert_eq!(
-      sandbox_decision(SandboxPolicy::Required, false, false, false, None, None),
+      sandbox_decision(
+        SandboxPolicy::Required,
+        false,
+        false,
+        false,
+        None,
+        None,
+        None
+      ),
       SandboxDecision::Keep
     );
     assert_eq!(
-      sandbox_decision(SandboxPolicy::Disabled, false, false, false, None, None),
+      sandbox_decision(
+        SandboxPolicy::Disabled,
+        false,
+        false,
+        false,
+        None,
+        None,
+        None
+      ),
       SandboxDecision::Disable(SandboxDisableReason::Policy),
       "Disabled is the only way for macOS to lose the sandbox"
     );

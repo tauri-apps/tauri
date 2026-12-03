@@ -65,7 +65,7 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
   // github doesn't send a Last-Modified header
   // if !quick_sharun.exists() {}
   let data = download(
-    "https://raw.githubusercontent.com/FabianLars/Anylinux-AppImages/refs/heads/main/useful-tools/quick-sharun.sh",
+    "https://raw.githubusercontent.com/pkgforge-dev/Anylinux-AppImages/ec3aa2eba9913ff2dfb924471865cb06f6efdf04/useful-tools/quick-sharun.sh",
   )?;
   write_and_make_executable(&quick_sharun, &data)?;
 
@@ -156,7 +156,7 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
       "libvk_swiftshader.so",
       "vk_swiftshader_icd.json",
       "libvulkan.so.1",
-      // sandbox - may need to be behind a setting?
+      // sandbox
       "chrome-sandbox",
       // TODO: seccomp
     ];
@@ -207,7 +207,11 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
     .map(|entry| format!(" \"{entry}\""))
     .collect::<String>();
 
-  // TODO: Consider to not rely on quick-sharun when we have more time
+  write_and_make_executable(
+    &app_dir_bin.join("fix-namespaces-apparmor.hook"),
+    include_bytes!("./fix-namespaces-apparmor.hook"),
+  )?;
+
   let mut cmd = Command::new("/bin/sh");
   cmd
     .current_dir(&output_path)
@@ -216,9 +220,11 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
     .env("MAIN_BIN", app_dir_bin.join(settings.main_binary()?.name()))
     .env("OUTPUT_APPIMAGE", "1")
     .env("OUTNAME", &appimage_filename)
-    .env("HOOKSRC", "https://raw.githubusercontent.com/FabianLars/Anylinux-AppImages/refs/heads/main/useful-tools/hooks")
     .env("DEPLOY_CHROMIUM", "1")
-    .env("ADD_HOOKS", "fix-namespaces.hook");
+    // DEPLOY_CHROMIUM deploys the host's mesa, whose libgallium links libLLVM on every
+    // mainstream distro (Ubuntu, Debian, Fedora). quick-sharun refuses to finish in that
+    // case unless told otherwise, which would make CEF AppImages unbuildable on those hosts.
+    .env("I_WANT_FAT_APPIMAGE", "1");
 
   // quick-sharun's strace mode runs the app for a few seconds and deploys every
   // library it sees loaded. On a shared runtime that means the CEF distribution

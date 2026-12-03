@@ -38,6 +38,41 @@ _is_apparmor() {
 	sysctl -a | grep -q -m 1 'kernel.apparmor_restrict_unprivileged_userns.*1'
 }
 
+# Quotes a path for an AppArmor profile, escaping the characters AppArmor would otherwise
+# read as globs or as the end of the string.
+_aa_quote() {
+	printf '"%s"' "$(printf '%s' "$1" | sed 's/[]\\"*?[{}]/\\&/g')"
+}
+
+# Single-quotes a value for `sh -c`.
+_sh_quote() {
+	printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+_install_apparmor_profile() {
+	_profile_name="$MAIN_BIN-appimage"
+	_profile_dest="/etc/apparmor.d/$_profile_name"
+	_profile_tmp=$(mktemp -d) || return 1
+	printf '%s\n' \
+		'abi <abi/4.0>,' \
+		'include <tunables/global>' \
+		'' \
+		"profile $_profile_name $(_aa_quote "$APPIMAGE") flags=(unconfined) {" \
+		'  userns,' \
+		'' \
+		'  # Site-specific additions and overrides. See local/README for details.' \
+		"  include if exists <local/$_profile_name>" \
+		'}' > "$_profile_tmp/profile"
+	# everything root runs is a single, fully quoted argument, so paths with spaces or
+	# quotes in them cannot change what it does
+	_profile_status=0
+	run_gui_sudo /bin/sh -c "install -m 0644 $(_sh_quote "$_profile_tmp/profile") $(_sh_quote "$_profile_dest") \
+		&& apparmor_parser --replace --write-cache --skip-read-cache $(_sh_quote "$_profile_dest")" \
+		|| _profile_status=$?
+	rm -rf "$_profile_tmp"
+	return $_profile_status
+}
+
 _fix_userns() {
 	if [ -z "$APPIMAGE" ]; then
 		notify -di "$_userns_check_msg_no_fix"
@@ -45,20 +80,8 @@ _fix_userns() {
 	fi
 	if _is_apparmor 2>/dev/null; then
 		if notify -dq "$_userns_check_msg_with_fix"; then
-			run_gui_sudo /bin/sh -c "
-			  echo 'abi <abi/4.0>,
-include <tunables/global>
-
-profile "$MAIN_BIN"-appimage "$APPIMAGE" flags=(unconfined) {
-  userns,
-
-  # Site-specific additions and overrides. See local/README for details.
-  include if exists <local/"$MAIN_BIN"-appimage>
-}' \
-			  | tee /etc/apparmor.d/"$MAIN_BIN"-appimage
-			  apparmor_parser --replace --write-cache --skip-read-cache /etc/apparmor.d/"$MAIN_BIN"-appimage
-			"
-			return 0
+			_install_apparmor_profile
+			return
 		fi
 	else
 		notify -di "$_userns_check_msg_no_fix"

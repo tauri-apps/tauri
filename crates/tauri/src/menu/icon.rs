@@ -4,10 +4,8 @@
 
 use std::sync::Arc;
 
-use super::run_item_main_thread;
 use super::{IconMenuItem, NativeIcon};
 use crate::menu::IconMenuItemInner;
-use crate::run_main_thread;
 use crate::{AppHandle, Manager, Runtime, image::Image, menu::MenuId};
 
 impl<R: Runtime> IconMenuItem<R> {
@@ -37,7 +35,7 @@ impl<R: Runtime> IconMenuItem<R> {
       None => None,
     };
 
-    let item = run_main_thread!(handle, || {
+    let item = handle.run_on_main_thread_blocking(move || {
       let item = muda::IconMenuItem::new(text, enabled, icon, accelerator);
       IconMenuItemInner::new(app_handle, item)
     })?;
@@ -74,7 +72,7 @@ impl<R: Runtime> IconMenuItem<R> {
       None => None,
     };
 
-    let item = run_main_thread!(handle, move || {
+    let item = handle.run_on_main_thread_blocking(move || {
       let item = muda::IconMenuItem::with_id(id, text, enabled, icon, accelerator);
       IconMenuItemInner::new(app_handle, item)
     })?;
@@ -105,7 +103,7 @@ impl<R: Runtime> IconMenuItem<R> {
     let icon = native_icon.map(Into::into);
     let accelerator = accelerator.and_then(|s| s.as_ref().parse().ok());
 
-    let item = run_main_thread!(handle, || {
+    let item = handle.run_on_main_thread_blocking(move || {
       let item = muda::IconMenuItem::with_native_icon(text, enabled, icon, accelerator);
       IconMenuItemInner::new(app_handle, item)
     })?;
@@ -139,7 +137,7 @@ impl<R: Runtime> IconMenuItem<R> {
     let icon = native_icon.map(Into::into);
     let accelerator = accelerator.and_then(|s| s.as_ref().parse().ok());
 
-    let item = run_main_thread!(handle, move || {
+    let item = handle.run_on_main_thread_blocking(move || {
       let item = muda::IconMenuItem::with_id_and_native_icon(id, text, enabled, icon, accelerator);
       IconMenuItemInner::new(app_handle, item)
     })?;
@@ -159,7 +157,7 @@ impl<R: Runtime> IconMenuItem<R> {
 
   /// Get the text for this menu item.
   pub fn text(&self) -> crate::Result<String> {
-    run_item_main_thread!(self, |self_: Self| (*self_.0).as_ref().text())
+    self.with_inner_blocking(|inner| inner.text())
   }
 
   /// Set the text for this menu item. `text` could optionally contain
@@ -167,26 +165,25 @@ impl<R: Runtime> IconMenuItem<R> {
   /// for this menu item. To display a `&` without assigning a mnemenonic, use `&&`.
   pub fn set_text<S: AsRef<str>>(&self, text: S) -> crate::Result<()> {
     let text = text.as_ref().to_string();
-    run_item_main_thread!(self, |self_: Self| (*self_.0).as_ref().set_text(text))
+    self.with_inner_blocking(move |inner| inner.set_text(text))
   }
 
   /// Get whether this menu item is enabled or not.
   pub fn is_enabled(&self) -> crate::Result<bool> {
-    run_item_main_thread!(self, |self_: Self| (*self_.0).as_ref().is_enabled())
+    self.with_inner_blocking(|inner| inner.is_enabled())
   }
 
   /// Enable or disable this menu item.
   pub fn set_enabled(&self, enabled: bool) -> crate::Result<()> {
-    run_item_main_thread!(self, |self_: Self| (*self_.0).as_ref().set_enabled(enabled))
+    self.with_inner_blocking(move |inner| inner.set_enabled(enabled))
   }
 
   /// Set this menu item accelerator.
   pub fn set_accelerator<S: AsRef<str>>(&self, accelerator: Option<S>) -> crate::Result<()> {
     let accel = accelerator.and_then(|s| s.as_ref().parse().ok());
-    run_item_main_thread!(self, |self_: Self| {
-      (*self_.0).as_ref().set_accelerator(accel)
-    })?
-    .map_err(Into::into)
+    self
+      .with_inner_blocking(move |inner| inner.set_accelerator(accel))?
+      .map_err(Into::into)
   }
 
   /// Change this menu item icon or remove it.
@@ -195,7 +192,7 @@ impl<R: Runtime> IconMenuItem<R> {
       Some(i) => Some(i.try_into()?),
       None => None,
     };
-    run_item_main_thread!(self, |self_: Self| (*self_.0).as_ref().set_icon(icon))
+    self.with_inner_blocking(move |inner| inner.set_icon(icon))
   }
 
   /// Change this menu item icon, or remove it, and draw it as a [template](https://developer.apple.com/documentation/appkit/nsimage/1520017-template?language=objc).
@@ -213,9 +210,7 @@ impl<R: Runtime> IconMenuItem<R> {
         Some(i) => Some(i.try_into()?),
         None => None,
       };
-      run_item_main_thread!(self, |self_: Self| (*self_.0)
-        .as_ref()
-        .set_icon_templated(icon))?;
+      self.with_inner_blocking(move |inner| inner.set_icon_templated(icon))?;
     }
     #[cfg(not(target_os = "macos"))]
     self.set_icon(icon)?;
@@ -231,7 +226,7 @@ impl<R: Runtime> IconMenuItem<R> {
   /// - **Windows / Linux:** Always `false`, as only macOS has template images.
   pub fn icon_is_template(&self) -> crate::Result<bool> {
     #[cfg(target_os = "macos")]
-    return run_item_main_thread!(self, |self_: Self| (*self_.0).as_ref().icon_is_template());
+    return self.with_inner_blocking(|inner| inner.icon_is_template());
     #[allow(unreachable_code)]
     Ok(false)
   }
@@ -249,8 +244,6 @@ impl<R: Runtime> IconMenuItem<R> {
   ///   item is drawn without an icon otherwise.
   pub fn set_native_icon(&self, icon: Option<NativeIcon>) -> crate::Result<()> {
     let icon = icon.map(Into::into);
-    run_item_main_thread!(self, |self_: Self| (*self_.0)
-      .as_ref()
-      .set_native_icon(icon))
+    self.with_inner_blocking(move |inner| inner.set_native_icon(icon))
   }
 }

@@ -590,6 +590,26 @@ impl<R: Runtime> AppHandle<R> {
       .map_err(Into::into)
   }
 
+  // TODO: remove in v3 when merging
+  /// Runs the given closure on the main thread and waits for its result.
+  ///
+  /// When calling from another thread, the main thread must be able to process the task.
+  /// Do not call this while the main thread is waiting for the calling thread.
+  pub(crate) fn run_on_main_thread_blocking<T, F>(&self, f: F) -> crate::Result<T>
+  where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+  {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    self.run_on_main_thread(move || {
+      if let Err(_error) = tx.send(f()) {
+        #[cfg(feature = "tracing")]
+        tracing::error!("failed to send result back: {:?}", _error);
+      }
+    })?;
+    rx.recv().map_err(|_| crate::Error::FailedToReceiveMessage)
+  }
+
   /// Adds a Tauri application plugin.
   /// This function can be used to register a plugin that is loaded dynamically e.g. after login.
   /// For plugins that are created when the app is started, prefer [`Builder::plugin`].

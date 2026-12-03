@@ -717,11 +717,10 @@ impl<T: UserEvent> WinitCefApp<T> {
       && (cfg!(debug_assertions) || cfg!(feature = "devtools"))
       && pending.webview_attributes.devtools.unwrap_or(true);
 
-    // Alloy style keeps none of Chrome's accelerator table, so the DevTools chord has
-    // to be scripted the way it is for every webview `tauri-runtime-wry` drives. A
-    // Chrome style browser must not get the script: it dispatches `IDC_DEV_TOOLS` for
-    // the same chord, and with both in place the toggle closes the window the
-    // accelerator just opened.
+    // Alloy style has no Chrome accelerator table, so its DevTools shortcut must
+    // be handled by a script. Chrome style must not get the script: it dispatches
+    // `IDC_DEV_TOOLS` for the same shortcut, and with both in place the toggle closes
+    // the window the accelerator just opened.
     #[cfg(any(debug_assertions, feature = "devtools"))]
     if devtools_enabled
       && (offscreen.is_some() || is_alloy_style(pending.runtime_specific_attributes.runtime_style))
@@ -1440,9 +1439,16 @@ pub enum RuntimeStyle {
 ///
 /// The runtime honors `WebviewAttributes::on_permission_request` — an `Allow`
 /// grants without showing Chrome's prompt, a `Deny` refuses without one — with
-/// three things worth knowing before relying on it.
+/// the following platform differences.
 ///
-/// ## Most decisions are made once per origin and then persist
+/// ## Android defaults and OS permission flow
+///
+/// Camera, microphone and location require permissions declared by the app.
+/// `Allow` cannot bypass Android's OS permission dialog. MIDI and protected
+/// media are allowed by default; unsupported prompt types default to denial.
+/// Android prompt decisions are not saved as permanent site permissions.
+///
+/// ## Desktop decisions are made once per origin and then persist
 ///
 /// Chromium consults a permission prompt only while the stored content setting
 /// for that (origin, permission) still says "ask", and answering the prompt
@@ -1468,7 +1474,7 @@ pub enum RuntimeStyle {
 /// `match kind { Camera => Allow, _ => Deny }` hard-denies all of them here, and
 /// denying storage access or FedCM breaks third-party SSO flows outright. Return
 /// `PermissionResponse::Default` for the kinds you did not mean to answer about,
-/// and CEF's own handling runs for them unchanged.
+/// and the runtime's default policy applies.
 ///
 /// ## `PermissionKind::DisplayCapture` is never granted by an `Allow`
 ///

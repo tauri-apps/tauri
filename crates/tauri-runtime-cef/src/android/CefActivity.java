@@ -7,6 +7,7 @@ import android.Manifest;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -23,16 +24,18 @@ public class CefActivity extends GameActivity {
     private FrameLayout cefContainer;
     private long onDestroyTask;
     private boolean cefDestroyed;
-    private ActivityResultLauncher<String[]> mediaPermissionLauncher;
-    private final ArrayDeque<MediaPermissionRequest> mediaPermissionRequests = new ArrayDeque<>();
+    private ActivityResultLauncher<String[]> permissionLauncher;
+    private final ArrayDeque<AndroidPermissionRequest> permissionRequests = new ArrayDeque<>();
 
-    private static class MediaPermissionRequest {
+    private static class AndroidPermissionRequest {
         final String[] permissions;
         final long callback;
+        final boolean geolocation;
 
-        MediaPermissionRequest(String[] permissions, long callback) {
+        AndroidPermissionRequest(String[] permissions, long callback, boolean geolocation) {
             this.permissions = permissions;
             this.callback = callback;
+            this.geolocation = geolocation;
         }
     }
 
@@ -42,9 +45,9 @@ public class CefActivity extends GameActivity {
 
         PluginManager.INSTANCE.onCreate(this);
 
-        mediaPermissionLauncher = registerForActivityResult(
+        permissionLauncher = registerForActivityResult(
                 new ActivityResultContracts.RequestMultiplePermissions(), result -> {
-                    MediaPermissionRequest request = mediaPermissionRequests.poll();
+                    AndroidPermissionRequest request = permissionRequests.poll();
                     if (request == null) return;
 
                     boolean granted = true;
@@ -52,8 +55,13 @@ public class CefActivity extends GameActivity {
                         granted &= Boolean.TRUE.equals(result.get(permission));
                     }
 
-                    launchNextMediaPermissionRequest();
-                    nativeMediaPermissionResult(request.callback, granted);
+                    if (request.geolocation && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        granted |= ContextCompat.checkSelfPermission(this,
+                                Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+                    }
+
+                    launchNextPermissionRequest();
+                    nativePermissionResult(request.callback, granted);
                 });
 
         cefContainer = new FrameLayout(this);
@@ -95,8 +103,8 @@ public class CefActivity extends GameActivity {
 
     @Override
     protected void onDestroy() {
-        while (!mediaPermissionRequests.isEmpty()) {
-            nativeMediaPermissionResult(mediaPermissionRequests.remove().callback, false);
+        while (!permissionRequests.isEmpty()) {
+            nativePermissionResult(permissionRequests.remove().callback, false);
         }
 
         PluginManager.INSTANCE.onDestroy(this);
@@ -134,33 +142,67 @@ public class CefActivity extends GameActivity {
     }
 
     public void requestMediaPermissions(boolean audio, boolean video, long callback) {
-        if (isFinishing() || isDestroyed()) {
-            nativeMediaPermissionResult(callback, false);
-            return;
-        }
-
         ArrayList<String> permissions = new ArrayList<>();
-        if (audio) permissions.add(Manifest.permission.RECORD_AUDIO);
+        if (audio) {
+            permissions.add(Manifest.permission.MODIFY_AUDIO_SETTINGS);
+            permissions.add(Manifest.permission.RECORD_AUDIO);
+        }
         if (video) permissions.add(Manifest.permission.CAMERA);
 
-        permissions.removeIf(permission -> ContextCompat.checkSelfPermission(this, permission)
-                == PackageManager.PERMISSION_GRANTED);
+        requestAndroidPermissions(permissions, callback, false);
+    }
+
+    public void requestGeolocationPermissions(long callback) {
+        ArrayList<String> permissions = new ArrayList<>();
+        try {
+            String[] declared = getPackageManager().getPackageInfo(
+                    getPackageName(), PackageManager.GET_PERMISSIONS).requestedPermissions;
+            if (declared != null) {
+                for (String permission : declared) {
+                    if (Manifest.permission.ACCESS_COARSE_LOCATION.equals(permission)
+                            || Manifest.permission.ACCESS_FINE_LOCATION.equals(permission)) {
+                        permissions.add(permission);
+                    }
+                }
+            }
+        } catch (PackageManager.NameNotFoundException ignored) {
+        }
 
         if (permissions.isEmpty()) {
-            nativeMediaPermissionResult(callback, true);
+            nativePermissionResult(callback, false);
             return;
         }
 
-        mediaPermissionRequests.add(new MediaPermissionRequest(
-                permissions.toArray(new String[0]), callback));
-        if (mediaPermissionRequests.size() == 1) launchNextMediaPermissionRequest();
+        requestAndroidPermissions(permissions, callback, true);
     }
 
-    private void launchNextMediaPermissionRequest() {
-        MediaPermissionRequest next = mediaPermissionRequests.peek();
-        if (next != null) mediaPermissionLauncher.launch(next.permissions);
+    private void requestAndroidPermissions(
+            ArrayList<String> permissions, long callback, boolean geolocation) {
+        if (isFinishing() || isDestroyed()) {
+            nativePermissionResult(callback, false);
+            return;
+        }
+
+        boolean granted = true;
+        for (String permission : permissions) {
+            granted &= ContextCompat.checkSelfPermission(this, permission)
+                    == PackageManager.PERMISSION_GRANTED;
+        }
+        if (granted) {
+            nativePermissionResult(callback, true);
+            return;
+        }
+
+        permissionRequests.add(new AndroidPermissionRequest(
+                permissions.toArray(new String[0]), callback, geolocation));
+        if (permissionRequests.size() == 1) launchNextPermissionRequest();
+    }
+
+    private void launchNextPermissionRequest() {
+        AndroidPermissionRequest next = permissionRequests.peek();
+        if (next != null) permissionLauncher.launch(next.permissions);
     }
 
     private static native void nativeRunTask(long task);
-    private static native void nativeMediaPermissionResult(long callback, boolean granted);
+    private static native void nativePermissionResult(long callback, boolean granted);
 }

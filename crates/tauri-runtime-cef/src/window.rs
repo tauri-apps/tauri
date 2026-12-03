@@ -223,7 +223,7 @@ fn prepare_window_attributes(event_loop: &dyn ActiveEventLoop, attrs: &mut AppWi
 
   // Left and right borders count toward the outer width (and so toward the
   // centered x position) but not toward the surface size. The title bar adds to
-  // the visible height. Mirrors `tauri-runtime-wry`'s creation-time centering.
+  // the visible height.
   #[allow(unused_mut)]
   let mut shadow_width: u32 = 0;
   #[cfg(windows)]
@@ -549,7 +549,7 @@ impl AppWindow {
 
     // On Windows `outer_size` includes the invisible resize/shadow border, so
     // centering by it pushes the visible window down. Substitute the visible
-    // frame height reported by DWM. Mirrors `tauri-runtime-wry`'s `center`.
+    // frame height reported by DWM.
     #[cfg(windows)]
     if self.window.is_decorated()
       && let Some(visible_height) = self.dwm_visible_frame_height()

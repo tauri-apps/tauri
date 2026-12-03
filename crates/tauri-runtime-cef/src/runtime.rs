@@ -94,7 +94,7 @@ pub use cef;
 /// Chromium's `os_crypt` layer encrypts **cookies and saved passwords** only. Every
 /// other piece of web storage — `localStorage`, IndexedDB, Cache Storage, service worker
 /// registrations — is written to the cache directory unencrypted whichever variant you
-/// pick here, exactly as it is under wry's WebKitGTK and WebView2 backends.
+/// pick here.
 ///
 /// The default, [`SecretStorage::Auto`], skips the OS secret store in development builds
 /// (`tauri::is_dev()`) and keeps it in release builds. What it skips differs per
@@ -1379,7 +1379,7 @@ fn handle_main_thread_message<T: UserEvent>(
   // Tauri's plugin store lock across the popup and blocks a worker on the main thread,
   // while `on_event_loop_event` takes that same lock to deliver the menu event —
   // deadlocking both threads. Queueing keeps the callback where the loop can only be in
-  // one pass at a time, and matches what the wry runtime's proxy does.
+  // one pass at a time.
   if dispatches_run_event(&message) {
     return Err(message);
   }
@@ -1819,7 +1819,7 @@ impl<T: UserEvent> WinitCefApp<T> {
       #[cfg(target_os = "android")]
       Message::AndroidActivityDestroyed => {
         // GameActivity's Java thread is joining us. Do not post CEF shutdown back
-        // to that thread; finish Tauri cleanup and end the process like wry/tao.
+        // to that thread; finish Tauri cleanup and end the process.
         let windows = self.state.windows.keys().copied().collect::<Vec<_>>();
         for window_id in windows {
           self.emit_window_event(window_id, WindowEvent::Destroyed);
@@ -2350,7 +2350,7 @@ impl<T: UserEvent> ApplicationHandler for WinitCefApp<T> {
         self.run_callback(RunEvent::Ready);
         self.context.cef_pump.do_work();
       }
-      // Match wry/tao, which emit `Resumed` on each `Poll` start cause.
+      // Emit `Resumed` on each `Poll` start cause.
       StartCause::Poll => self.run_callback(RunEvent::Resumed),
       _ => {}
     }
@@ -3004,9 +3004,8 @@ impl<T: UserEvent> fmt::Debug for CefRuntime<T> {
 /// just ignores the signal. Because the handler disarms itself on delivery, it
 /// takes a second Ctrl+C to kill the app by default disposition.
 ///
-/// Put the process's original signal policy back so termination signals behave
-/// the way they do for any other app (and the way they already do under
-/// `tauri-runtime-wry`, which installs no handlers at all).
+/// Restore the process's original signal policy so termination signals use
+/// the app's original handlers or their default dispositions.
 #[cfg(any(
   target_os = "linux",
   target_os = "dragonfly",

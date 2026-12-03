@@ -8,7 +8,15 @@
 //! user-facing half of what follows is documented on
 //! [`CefWebviewAttributes`](crate::CefWebviewAttributes).
 //!
-//! # The prompt path answers once per origin, forever
+//! # Android permission defaults
+//!
+//! Explicit app denials are honored. Camera, microphone and geolocation still
+//! require Android permissions declared by the app. MIDI and protected media
+//! are allowed by default; unsupported prompt types are denied by default.
+//! Android prompt decisions are not stored as permanent site permissions, so
+//! later requests reach the application's policy again.
+//!
+//! # Desktop prompt decisions persist per origin
 //!
 //! `on_show_permission_prompt` is reached only while Chromium's stored content
 //! setting for that (origin, permission) still says "ask", and `cont` persists the
@@ -48,6 +56,8 @@
 
 use std::sync::Arc;
 
+#[cfg(target_os = "android")]
+use crate::platform::android::PermissionRequest as AndroidPermissionRequest;
 use crate::runtime::RuntimeContext;
 use cef::sys::cef_media_access_permission_types_t as MediaPermissionType;
 use cef::sys::cef_permission_request_types_t as PermissionType;
@@ -79,6 +89,19 @@ const DESKTOP_CAPTURE: u32 = DESKTOP_AUDIO_CAPTURE | DESKTOP_VIDEO_CAPTURE;
 /// Media capture permissions granted to Alloy style browsers. Desktop capture is
 /// deliberately excluded.
 const ALLOY_MEDIA_PERMISSIONS: u32 = AUDIO_CAPTURE | VIDEO_CAPTURE;
+
+// Permissions allowed by the default Android policy. Camera, microphone and
+// geolocation still require Android OS permissions.
+#[cfg(target_os = "android")]
+const ANDROID_DEFAULT_PROMPT_PERMISSIONS: u32 = PermissionType::CEF_PERMISSION_TYPE_CAMERA_STREAM
+  as u32
+  | PermissionType::CEF_PERMISSION_TYPE_MIC_STREAM as u32
+  | PermissionType::CEF_PERMISSION_TYPE_GEOLOCATION as u32
+  | PermissionType::CEF_PERMISSION_TYPE_MIDI_SYSEX as u32
+  | PermissionType::CEF_PERMISSION_TYPE_PROTECTED_MEDIA_IDENTIFIER as u32
+  | PermissionType::CEF_PERMISSION_TYPE_SENSORS as u32
+  | PermissionType::CEF_PERMISSION_TYPE_LOCAL_NETWORK as u32
+  | PermissionType::CEF_PERMISSION_TYPE_LOOPBACK_NETWORK as u32;
 
 /// The [`PermissionKind`] the application is asked about for each permission request
 /// type.
@@ -265,6 +288,19 @@ wrap_permission_handler! {
       }
     }
 
+    #[cfg(target_os = "android")]
+    fn on_show_permission_prompt(
+      &self,
+      _browser: Option<&mut Browser>,
+      _prompt_id: u64,
+      _requesting_origin: Option<&CefString>,
+      requested_permissions: u32,
+      callback: Option<&mut PermissionPromptCallback>,
+    ) -> ::std::os::raw::c_int {
+      self.handle_android_permission_prompt(requested_permissions, callback)
+    }
+
+    #[cfg(not(target_os = "android"))]
     fn on_show_permission_prompt(
       &self,
       browser: Option<&mut Browser>,
@@ -321,13 +357,65 @@ wrap_permission_handler! {
 }
 
 impl<T: UserEvent> TauriCefPermissionHandler<T> {
+  #[cfg(target_os = "android")]
+  fn handle_android_permission_prompt(
+    &self,
+    requested: u32,
+    callback: Option<&mut PermissionPromptCallback>,
+  ) -> i32 {
+    let Some(callback) = callback else { return 0 };
+    let allowed = requested != 0
+      && requested_permissions(requested).all(|permission| {
+        let response = self
+          .permission_request_handler
+          .as_ref()
+          .map(|handler| handler(permission_kind(permission)))
+          .unwrap_or_default();
+        match response {
+          PermissionResponse::Allow => true,
+          PermissionResponse::Deny => false,
+          PermissionResponse::Default => permission & ANDROID_DEFAULT_PROMPT_PERMISSIONS != 0,
+        }
+      });
+    if !allowed {
+      callback.cont(PermissionRequestResult::DENY);
+      return 1;
+    }
+
+    let request = if requested & PermissionType::CEF_PERMISSION_TYPE_GEOLOCATION as u32 != 0 {
+      Some(AndroidPermissionRequest::Geolocation)
+    } else {
+      let audio = requested & PermissionType::CEF_PERMISSION_TYPE_MIC_STREAM as u32 != 0;
+      let video = requested & PermissionType::CEF_PERMISSION_TYPE_CAMERA_STREAM as u32 != 0;
+      (audio || video).then_some(AndroidPermissionRequest::Media { audio, video })
+    };
+    if let Some(request) = request {
+      let callback = callback.clone();
+      self
+        .context
+        .android
+        .request_permissions(request, move |granted| {
+          callback.cont(if granted {
+            PermissionRequestResult::ACCEPT
+          } else {
+            PermissionRequestResult::DENY
+          });
+        });
+    } else {
+      callback.cont(PermissionRequestResult::ACCEPT);
+    }
+    1
+  }
+
   fn grant_media_access(&self, callback: &mut MediaAccessCallback, permissions: u32) {
     #[cfg(target_os = "android")]
     {
       let callback = callback.clone();
-      self.context.android.request_media_permissions(
-        permissions & AUDIO_CAPTURE != 0,
-        permissions & VIDEO_CAPTURE != 0,
+      self.context.android.request_permissions(
+        AndroidPermissionRequest::Media {
+          audio: permissions & AUDIO_CAPTURE != 0,
+          video: permissions & VIDEO_CAPTURE != 0,
+        },
         move |granted| callback.cont(if granted { permissions } else { 0 }),
       );
     }

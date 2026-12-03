@@ -317,8 +317,8 @@ wrap_with_args! {
     initialization_scripts: Arc<Vec<CefInitScript>>,
     // Whether the document this response is loaded into is the main frame. Scripts flagged
     // `for_main_frame_only` are skipped for subframes - the isolation iframe most notably -
-    // matching both the wry runtime and the guard in the document-start script we register
-    // over CDP for documents that are not served by a custom protocol.
+    // matching the guard in the document-start script we register over CDP for
+    // documents that are not served by a custom protocol.
     is_main_frame: bool,
     // Serialized origin of the main frame that initiated this request, captured
     // browser-side in the scheme handler factory. The renderer can issue an IPC
@@ -338,9 +338,8 @@ wrap_with_args! {
     /// Answers a request for a custom scheme with the app's protocol handler.
     ///
     /// CEF calls this on its IO thread; the handler is run on the main thread instead,
-    /// which is where the wry runtime's handlers run (the platform webviews call their
-    /// scheme handlers there) and what Tauri relies on. The `ipc` handler runs the invoked
-    /// command while holding the plugin store lock, and the event loop takes that lock to
+    /// as required by Tauri. The `ipc` handler runs the invoked command while holding
+    /// the plugin store lock, and the event loop takes that lock to
     /// deliver `RunEvent`s, so a command that waits on the main thread — a menu or tray
     /// command, say — deadlocks with it from any other thread. And the objects those
     /// commands create or drop, an `NSStatusItem` for one, are main-thread only.

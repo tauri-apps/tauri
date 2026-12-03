@@ -46,7 +46,12 @@ pub(crate) struct AndroidContext {
   container: OnceLock<GlobalRef>,
 }
 type Task = Box<dyn FnOnce() + Send>;
-type MediaPermissionCallback = Box<dyn FnOnce(bool) + Send>;
+type PermissionCallback = Box<dyn FnOnce(bool) + Send>;
+
+pub(crate) enum PermissionRequest {
+  Media { audio: bool, video: bool },
+  Geolocation,
+}
 
 impl AndroidContext {
   pub(crate) fn new(app: AndroidApp) -> Arc<Self> {
@@ -215,28 +220,36 @@ impl AndroidContext {
     }
   }
 
-  pub(crate) fn request_media_permissions(
+  pub(crate) fn request_permissions(
     self: &Arc<Self>,
-    audio: bool,
-    video: bool,
+    request: PermissionRequest,
     callback: impl FnOnce(bool) + Send + 'static,
   ) {
     let context = self.clone();
     self.on_ui(move || {
-      let callback: Box<MediaPermissionCallback> = Box::new(Box::new(callback));
+      let callback: Box<PermissionCallback> = Box::new(Box::new(callback));
       let pointer = Box::into_raw(callback);
       context.with_env(|env, activity| {
-        if let Err(error) = env.call_method(
-          activity,
-          "requestMediaPermissions",
-          "(ZZJ)V",
-          &[
-            JValue::Bool(audio as u8),
-            JValue::Bool(video as u8),
-            JValue::Long(pointer as jlong),
-          ],
-        ) {
-          log::error!("failed to request Android media permissions: {error}");
+        let result = match request {
+          PermissionRequest::Media { audio, video } => env.call_method(
+            activity,
+            "requestMediaPermissions",
+            "(ZZJ)V",
+            &[
+              JValue::Bool(audio as u8),
+              JValue::Bool(video as u8),
+              JValue::Long(pointer as jlong),
+            ],
+          ),
+          PermissionRequest::Geolocation => env.call_method(
+            activity,
+            "requestGeolocationPermissions",
+            "(J)V",
+            &[JValue::Long(pointer as jlong)],
+          ),
+        };
+        if let Err(error) = result {
+          log::error!("failed to request Android permissions: {error}");
           let _ = env.exception_clear();
           let callback = unsafe { Box::from_raw(pointer) };
           callback(false);
@@ -272,13 +285,13 @@ pub extern "system" fn Java_app_tauri_cef_CefActivity_nativeRunTask(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_app_tauri_cef_CefActivity_nativeMediaPermissionResult(
+pub extern "system" fn Java_app_tauri_cef_CefActivity_nativePermissionResult(
   _env: JNIEnv,
   _class: JClass,
   pointer: jlong,
   granted: jni::sys::jboolean,
 ) {
-  let callback = unsafe { Box::from_raw(pointer as *mut MediaPermissionCallback) };
+  let callback = unsafe { Box::from_raw(pointer as *mut PermissionCallback) };
   callback(granted != 0);
 }
 

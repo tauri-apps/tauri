@@ -83,9 +83,8 @@ impl EventLoopExt for dyn ActiveEventLoop + '_ {
     // `NSEvent::mouseLocation` is in global coordinates with a bottom-left
     // origin, in logical points. The global origin is the bottom-left of the
     // primary screen, so flip Y against the primary screen height, then scale to
-    // physical pixels to satisfy the trait contract (the Windows/Linux backends
-    // and wry/tao all return physical pixels — returning logical here is off by
-    // the scale factor on HiDPI/Retina displays).
+    // physical pixels to satisfy the trait contract. Returning logical coordinates
+    // here is off by the scale factor on HiDPI/Retina displays.
     let location: NSPoint = NSEvent::mouseLocation();
     let primary = NSScreen::screens(mtm)
       .firstObject()

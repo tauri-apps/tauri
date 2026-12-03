@@ -2650,8 +2650,8 @@ tauri::Builder::default()
           })
         } else if cfg!(dev) {
           // Development binaries load the plugin straight from the directory
-          // the CLI downloads it to, so a plain `cargo run` works too once
-          // `tauri dev` or `tauri build` fetched it. Must match the bundler's
+          // the CLI extracts it to, so a plain `cargo run` works too once
+          // `tauri dev` or `tauri build` wrote it. Must match the bundler's
           // `gst_plugin::cache_dir`.
           dirs::cache_dir()
             .map(|cache_dir| {
@@ -2671,7 +2671,7 @@ tauri::Builder::default()
             .iter()
             .flat_map(std::env::split_paths)
             .collect::<Vec<_>>();
-          // `tauri dev` already lists the directory it downloaded the plugin to.
+          // `tauri dev` already lists the directory it extracted the plugin to.
           if !plugin_path.contains(&plugin_dir) {
             plugin_path.insert(0, plugin_dir);
           }
@@ -2686,7 +2686,7 @@ tauri::Builder::default()
           // With a local tools directory the CLI passes the plugin through
           // `GST_PLUGIN_PATH` instead, so only complain when that is missing too.
           eprintln!(
-            "the GStreamer plugin for `asset://` media is not downloaded yet, audio and video over `asset://` will not play. Run `tauri dev` or `tauri build` once to fetch it."
+            "the GStreamer plugin for `asset://` media is not installed yet, audio and video over `asset://` will not play. Run `tauri dev` or `tauri build` once to install it."
           );
         }
 

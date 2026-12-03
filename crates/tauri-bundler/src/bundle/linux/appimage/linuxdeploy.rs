@@ -91,7 +91,7 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
   // The plugin links against GStreamer, which is only deployed into the
   // AppImage by the media framework.
   if settings.appimage().bundle_media_framework {
-    if let Some(plugin) = gst_plugin::download(&settings)? {
+    if let Some(plugin) = gst_plugin::extract(&settings)? {
       fs_utils::copy_file(
         &plugin,
         &data_dir

@@ -252,8 +252,9 @@ impl<R: Runtime> Submenu<R> {
     let kind = item.kind();
     let menu = self.0.clone();
     self
-      .with_inner_blocking(move |inner| {
-        inner.append(kind.inner().inner_muda())?;
+      .app_handle()
+      .run_on_main_thread_blocking(move || {
+        (*menu).as_ref().append(kind.inner().inner_muda())?;
         menu.items.lock().unwrap().push(kind);
         Ok::<_, muda::Error>(())
       })?
@@ -274,8 +275,9 @@ impl<R: Runtime> Submenu<R> {
     let kind = item.kind();
     let menu = self.0.clone();
     self
-      .with_inner_blocking(move |inner| {
-        inner.prepend(kind.inner().inner_muda())?;
+      .app_handle()
+      .run_on_main_thread_blocking(move || {
+        (*menu).as_ref().prepend(kind.inner().inner_muda())?;
         menu.items.lock().unwrap().insert(0, kind);
         Ok::<_, muda::Error>(())
       })?
@@ -292,8 +294,11 @@ impl<R: Runtime> Submenu<R> {
     let kind = item.kind();
     let menu = self.0.clone();
     self
-      .with_inner_blocking(move |inner| {
-        inner.insert(kind.inner().inner_muda(), position)?;
+      .app_handle()
+      .run_on_main_thread_blocking(move || {
+        (*menu)
+          .as_ref()
+          .insert(kind.inner().inner_muda(), position)?;
         menu.items.lock().unwrap().insert(position, kind);
         Ok::<_, muda::Error>(())
       })?
@@ -314,8 +319,9 @@ impl<R: Runtime> Submenu<R> {
     let kind = item.kind();
     let menu = self.0.clone();
     self
-      .with_inner_blocking(move |inner| {
-        inner.remove(kind.inner().inner_muda())?;
+      .app_handle()
+      .run_on_main_thread_blocking(move || {
+        (*menu).as_ref().remove(kind.inner().inner_muda())?;
         menu.items.lock().unwrap().retain(|i| i.id() != kind.id());
         Ok::<_, muda::Error>(())
       })?
@@ -325,8 +331,8 @@ impl<R: Runtime> Submenu<R> {
   /// Remove the menu item at the specified position from this submenu and returns it.
   pub fn remove_at(&self, position: usize) -> crate::Result<Option<MenuItemKind<R>>> {
     let menu = self.0.clone();
-    self.with_inner_blocking(move |inner| {
-      inner.remove_at(position)?;
+    self.app_handle().run_on_main_thread_blocking(move || {
+      (*menu).as_ref().remove_at(position)?;
       Some(menu.items.lock().unwrap().remove(position))
     })
   }

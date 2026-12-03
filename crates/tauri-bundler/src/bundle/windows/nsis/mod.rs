@@ -1455,7 +1455,7 @@ mod tests {
         ext: vec![AssociationExt("myext".into())],
         content_types: None,
         name: Some("MyExt".into()),
-        description: Some("My extension".into()),
+        description: Some(r#"Quarterly `draft` "$5" report"#.into()),
         role: Default::default(),
         mime_type: None,
         rank: Default::default(),

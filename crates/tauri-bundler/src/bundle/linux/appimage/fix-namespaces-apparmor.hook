@@ -2,10 +2,11 @@
 set -e
 # Alternative to upstream fix-namespaces.hook that adds an app-specific profile instead of disabling user namespaces globally.
 # Major drawback is that this has to be re-done every time the users renames or moves the appimage.
-# Since Tauri+CEF apps cannot work without this, I removed the "remember decision" logic.
+# Tauri+CEF apps still start without it (the runtime then turns Chromium's sandbox off), so
+# the user can decline for good, like with upstream's hook.
 
 _userns_check_msg="
-Unprivileged user-namespaces are disabled but required for Chromium!
+Unprivileged user-namespaces are disabled, so this application has to run without Chromium's sandbox!
 
 Certain Linux distributions like Ubuntu 24.04+ disable unprivileged user-namespaces by default due to safety concerns.
 This is what prevents applications to utilize sandboxing.
@@ -89,10 +90,31 @@ _fix_userns() {
 	return 1
 }
 
-check_and_fix_userns() {
-	if _is_userns_possible; then
-		_check_userns || _fix_userns
+_disable_namespace_check="${CACHEDIR:-$HOME/.cache}/.disable-namespaces-check-$MAIN_BIN"
+
+_do_not_ask_again() {
+	if notify -dq "Do you wish to not see this message again?"; then
+		mkdir -p "${_disable_namespace_check%/*}"
+		:> "$_disable_namespace_check"
 	fi
 }
 
-check_and_fix_userns || :
+check_and_fix_userns() {
+	# the relaunch below already went through this; do not prompt twice in a row
+	[ -z "$_TAURI_USERNS_FIX_RELAUNCHED" ] || return 0
+	if [ ! -f "$_disable_namespace_check" ] && _is_userns_possible; then
+		if _check_userns; then
+			return 0
+		fi
+		if _fix_userns; then
+			# AppArmor attaches a profile when a program is executed, so this process (and the
+			# app it is about to start) stays unconfined; start the AppImage again under it.
+			export _TAURI_USERNS_FIX_RELAUNCHED=1
+			exec "$APPIMAGE" "$@"
+		fi
+		_do_not_ask_again
+	fi
+}
+
+# hooks are sourced by AppRun, so "$@" are the arguments the AppImage was started with
+check_and_fix_userns "$@" || :

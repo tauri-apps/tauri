@@ -595,6 +595,7 @@ impl<R: Runtime> AppHandle<R> {
   ///
   /// When calling from another thread, the main thread must be able to process the task.
   /// Do not call this while the main thread is waiting for the calling thread.
+  #[cfg(desktop)]
   pub(crate) fn run_on_main_thread_blocking<T, F>(&self, f: F) -> crate::Result<T>
   where
     F: FnOnce() -> T + Send + 'static,

@@ -220,7 +220,11 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
     .env("MAIN_BIN", app_dir_bin.join(settings.main_binary()?.name()))
     .env("OUTPUT_APPIMAGE", "1")
     .env("OUTNAME", &appimage_filename)
-    .env("DEPLOY_CHROMIUM", "1");
+    .env("DEPLOY_CHROMIUM", "1")
+    // DEPLOY_CHROMIUM deploys the host's mesa, whose libgallium links libLLVM on every
+    // mainstream distro (Ubuntu, Debian, Fedora). quick-sharun refuses to finish in that
+    // case unless told otherwise, which would make CEF AppImages unbuildable on those hosts.
+    .env("I_WANT_FAT_APPIMAGE", "1");
 
   // quick-sharun's strace mode runs the app for a few seconds and deploys every
   // library it sees loaded. On a shared runtime that means the CEF distribution

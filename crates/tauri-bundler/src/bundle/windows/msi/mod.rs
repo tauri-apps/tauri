@@ -1076,8 +1076,8 @@ fn generate_resource_data(settings: &Settings) -> crate::Result<ResourceDirector
       if added_resources.contains(&resource_path) {
         continue;
       }
-      added_resources.insert(resource_path.to_path_buf());
-      dlls.push(ResourceFile::new(resource_path.to_path_buf(), None));
+      added_resources.insert(resource_path.clone());
+      dlls.push(ResourceFile::new(resource_path, None));
     }
   }
 

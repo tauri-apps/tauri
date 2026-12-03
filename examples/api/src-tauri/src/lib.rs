@@ -349,7 +349,7 @@ pub fn run_app<F: FnOnce(&App<TauriRuntime>) + Send + 'static>(
       RunEvent::ActivityRequested { activity_id, .. } => {
         // attach the window to the requested activity
         requested_window_builder(_app_handle, &mut counter)
-          .activity_id(activity_id)
+          .activity_id(*activity_id)
           .build()
           .unwrap();
       }
@@ -362,8 +362,8 @@ pub fn run_app<F: FnOnce(&App<TauriRuntime>) + Send + 'static>(
 }
 
 /// Window builder for a scene (iOS) or activity (Android) requested by the system.
-#[cfg(mobile)]
-fn requested_window_builder<'a, R: Runtime>(
+#[cfg(all(mobile, not(test)))]
+fn requested_window_builder<'a, R: tauri::Runtime>(
   app: &'a tauri::AppHandle<R>,
   counter: &mut u32,
 ) -> WebviewWindowBuilder<'a, R, tauri::AppHandle<R>> {

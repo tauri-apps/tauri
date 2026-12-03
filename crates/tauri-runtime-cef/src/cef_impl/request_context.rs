@@ -384,7 +384,7 @@ pub(crate) fn request_context_from_webview_attributes<'a>(
 
   let mut handler = WebviewRequestContextHandler::new(Arc::new(Mutex::new(Some(wrapped_callback))));
   let request_context = request_context_create_context(Some(&settings), Some(&mut handler));
-  *rc_holder.lock().unwrap() = request_context.clone();
+  (*rc_holder.lock().unwrap()).clone_from(&request_context);
 
   if let Some(request_context) = request_context.as_ref() {
     for scheme in custom_schemes {

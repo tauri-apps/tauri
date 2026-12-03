@@ -3387,7 +3387,7 @@ impl<T: UserEvent> CefRuntime<T> {
     };
     let context = RuntimeContext {
       window_event_handler,
-      sender: sender.clone(),
+      sender,
       #[cfg(not(target_os = "macos"))]
       proxy,
       #[cfg(target_os = "macos")]

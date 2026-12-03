@@ -207,7 +207,10 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
     .map(|entry| format!(" \"{entry}\""))
     .collect::<String>();
 
-  write_and_make_executable(&app_dir_bin.join("fix-namespaces-apparmor.hook"), include_bytes!("./fix-namespaces-apparmor.hook"))?;
+  write_and_make_executable(
+    &app_dir_bin.join("fix-namespaces-apparmor.hook"),
+    include_bytes!("./fix-namespaces-apparmor.hook"),
+  )?;
 
   let mut cmd = Command::new("/bin/sh");
   cmd

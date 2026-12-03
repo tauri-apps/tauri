@@ -33,3 +33,6 @@ tauri-runtime-cef = { workspace = true, default-features = true, features = [
 # The native window and event types of `Cef::on_window_event`: the same
 # `tauri-winit` the runtime uses, which it does not re-export.
 winit = { version = "0.31.0-beta.3", package = "tauri-winit", default-features = false }
+
+[lints]
+workspace = true

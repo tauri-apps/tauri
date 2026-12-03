@@ -353,7 +353,7 @@ pub fn kill_before_dev_process() {
       let _ = Command::new(powershell_path)
       .arg("-NoProfile")
       .arg("-Command")
-      .arg(format!("function Kill-Tree {{ Param([int]$ppid); Get-CimInstance Win32_Process | Where-Object {{ $_.ParentProcessId -eq $ppid }} | ForEach-Object {{ Kill-Tree $_.ProcessId }}; Stop-Process -Id $ppid -ErrorAction SilentlyContinue }}; Kill-Tree {}", child.id()))
+      .arg(format!("$procs = Get-CimInstance Win32_Process; $visited = @{{}}; function Kill-Tree {{ Param([int]$ppid); if ($visited.ContainsKey($ppid)) {{ return }}; $visited[$ppid] = $true; $parent = $procs | Where-Object {{ $_.ProcessId -eq $ppid }} | Select-Object -First 1; if (-not $parent) {{ return }}; $procs | Where-Object {{ $_.ParentProcessId -eq $ppid -and $_.CreationDate -ge $parent.CreationDate }} | ForEach-Object {{ Kill-Tree $_.ProcessId }}; Stop-Process -Id $ppid -ErrorAction SilentlyContinue }}; Kill-Tree {}", child.id()))
       .status();
     }
     #[cfg(unix)]

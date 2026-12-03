@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: MIT
 
 use std::{
-  collections::HashMap,
   fmt,
   sync::{Arc, Mutex},
 };
@@ -23,8 +22,6 @@ pub struct TrayManager<R: Runtime> {
   pub(crate) icons: Mutex<Vec<(TrayIconId, ResourceId)>>,
   /// Global Tray icon event listeners.
   pub(crate) global_event_listeners: Mutex<Vec<GlobalTrayIconEventListener<AppHandle<R>>>>,
-  /// Tray icon event listeners.
-  pub(crate) event_listeners: Mutex<HashMap<TrayIconId, GlobalTrayIconEventListener<TrayIcon<R>>>>,
 }
 
 impl<R: Runtime> fmt::Debug for TrayManager<R> {

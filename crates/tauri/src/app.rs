@@ -3023,12 +3023,8 @@ fn on_event_loop_event<R: Runtime>(
             listener(app_handle, e.clone());
           }
 
-          for (id, listener) in &*app_handle.manager.tray.event_listeners.lock().unwrap() {
-            if e.id() == id {
-              if let Some(tray) = app_handle.tray_by_id(id) {
-                listener(&tray, e.clone());
-              }
-            }
+          if let Some(tray) = app_handle.tray_by_id(e.id()) {
+            tray.dispatch_event(e.clone());
           }
         }
       }

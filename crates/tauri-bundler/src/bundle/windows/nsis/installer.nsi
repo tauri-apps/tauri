@@ -696,9 +696,17 @@ Function RestorePreviousInstallLocation
     Return
   ${EndIf}
 
-  ReadRegStr $PreviousInstallDir SHCTX "${MANUPRODUCTKEY}" ""
+  Call GetPreviousInstallLocation
   StrCmp $PreviousInstallDir "" +2 0
     StrCpy $INSTDIR $PreviousInstallDir
+FunctionEnd
+
+Function GetPreviousInstallLocation
+  ; The registered uninstaller path does not depend on the publisher, which may
+  ; have changed since the previous installation. Strip its surrounding quotes.
+  ReadRegStr $PreviousInstallDir SHCTX "${UNINSTKEY}" "UninstallString"
+  StrCpy $PreviousInstallDir $PreviousInstallDir -1 1
+  ${GetParent} $PreviousInstallDir $PreviousInstallDir
 FunctionEnd
 
 Function Skip

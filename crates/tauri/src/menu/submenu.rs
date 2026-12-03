@@ -5,18 +5,16 @@
 use std::sync::Arc;
 
 use super::Submenu;
-use super::run_item_main_thread;
 use super::{IsMenuItem, MenuItemKind, sealed::ContextMenuBase};
 use crate::menu::NativeIcon;
 use crate::menu::SubmenuInner;
-use crate::run_main_thread;
 use crate::{AppHandle, Manager, Position, Runtime, Window};
 use muda::{ContextMenu, Icon as MudaIcon, MenuId};
 
 impl<R: Runtime> super::ContextMenu for Submenu<R> {
   #[cfg(target_os = "windows")]
   fn hpopupmenu(&self) -> crate::Result<isize> {
-    run_item_main_thread!(self, |self_: Self| (*self_.0).as_ref().hpopupmenu())
+    self.with_inner_blocking(|inner| inner.hpopupmenu())
   }
 
   fn popup<T: Runtime>(&self, window: Window<T>) -> crate::Result<()> {
@@ -39,13 +37,11 @@ impl<R: Runtime> ContextMenuBase for Submenu<R> {
     position: Option<P>,
   ) -> crate::Result<()> {
     let position = position.map(Into::into);
-    run_item_main_thread!(self, move |self_: Self| {
+    self.with_inner_blocking(move |inner| {
       #[cfg(target_os = "macos")]
       if let Ok(view) = window.ns_view() {
         unsafe {
-          self_
-            .inner()
-            .show_context_menu_for_nsview(view as _, position);
+          inner.show_context_menu_for_nsview(view as _, position);
         }
       }
 
@@ -57,17 +53,13 @@ impl<R: Runtime> ContextMenuBase for Submenu<R> {
         target_os = "openbsd"
       ))]
       if let Ok(w) = window.gtk_window() {
-        self_
-          .inner()
-          .show_context_menu_for_gtk_window(w.as_ref(), position);
+        inner.show_context_menu_for_gtk_window(w.as_ref(), position);
       }
 
       #[cfg(windows)]
       if let Ok(hwnd) = window.hwnd() {
         unsafe {
-          self_
-            .inner()
-            .show_context_menu_for_hwnd(hwnd.0 as _, position);
+          inner.show_context_menu_for_hwnd(hwnd.0 as _, position);
         }
       }
     })
@@ -94,7 +86,7 @@ impl<R: Runtime> Submenu<R> {
 
     let text = text.as_ref().to_owned();
 
-    let submenu = run_main_thread!(handle, || {
+    let submenu = handle.run_on_main_thread_blocking(move || {
       let submenu = muda::Submenu::new(text, enabled);
       SubmenuInner::new(app_handle, submenu)
     })?;
@@ -116,7 +108,7 @@ impl<R: Runtime> Submenu<R> {
       Some(i) => Some(i.try_into()?),
       None => None,
     };
-    let submenu = run_main_thread!(handle, move || {
+    let submenu = handle.run_on_main_thread_blocking(move || {
       let submenu = muda::Submenu::new(text, enabled);
       if icon.is_some() {
         submenu.set_icon(icon);
@@ -127,6 +119,8 @@ impl<R: Runtime> Submenu<R> {
   }
 
   /// Create a new submenu with a native icon.
+  ///
+  /// See [`Submenu::set_native_icon`] for the platform-specific behavior.
   pub fn new_with_native_icon<M: Manager<R>, S: AsRef<str>>(
     manager: &M,
     text: S,
@@ -136,7 +130,7 @@ impl<R: Runtime> Submenu<R> {
     let handle = manager.app_handle();
     let app_handle = handle.clone();
     let text = text.as_ref().to_owned();
-    let submenu = run_main_thread!(handle, || {
+    let submenu = handle.run_on_main_thread_blocking(move || {
       let submenu = muda::Submenu::new(text, enabled);
       if let Some(icon) = icon {
         submenu.set_native_icon(Some(icon.into()));
@@ -159,7 +153,7 @@ impl<R: Runtime> Submenu<R> {
     let id = id.into();
     let text = text.as_ref().to_owned();
 
-    let submenu = run_main_thread!(handle, move || {
+    let submenu = handle.run_on_main_thread_blocking(move || {
       let submenu = muda::Submenu::with_id(id, text, enabled);
       SubmenuInner::new(app_handle, submenu)
     })?;
@@ -183,7 +177,7 @@ impl<R: Runtime> Submenu<R> {
       Some(i) => Some(i.try_into()?),
       None => None,
     };
-    let submenu = run_main_thread!(handle, move || {
+    let submenu = handle.run_on_main_thread_blocking(move || {
       let submenu = muda::Submenu::with_id(id, text, enabled);
       if icon.is_some() {
         submenu.set_icon(icon);
@@ -194,6 +188,8 @@ impl<R: Runtime> Submenu<R> {
   }
 
   /// Create a new submenu with an id and a native icon.
+  ///
+  /// See [`Submenu::set_native_icon`] for the platform-specific behavior.
   pub fn with_id_and_native_icon<M: Manager<R>, I: Into<MenuId>, S: AsRef<str>>(
     manager: &M,
     id: I,
@@ -205,7 +201,7 @@ impl<R: Runtime> Submenu<R> {
     let app_handle = handle.clone();
     let id = id.into();
     let text = text.as_ref().to_owned();
-    let submenu = run_main_thread!(handle, move || {
+    let submenu = handle.run_on_main_thread_blocking(move || {
       let submenu = muda::Submenu::with_id(id, text, enabled);
       if let Some(icon) = icon {
         submenu.set_native_icon(Some(icon.into()));
@@ -241,10 +237,6 @@ impl<R: Runtime> Submenu<R> {
     Ok(menu)
   }
 
-  pub(crate) fn inner(&self) -> &muda::Submenu {
-    (*self.0).as_ref()
-  }
-
   /// The application handle associated with this type.
   pub fn app_handle(&self) -> &AppHandle<R> {
     &self.0.app_handle
@@ -258,12 +250,15 @@ impl<R: Runtime> Submenu<R> {
   /// Add a menu item to the end of this submenu.
   pub fn append(&self, item: &dyn IsMenuItem<R>) -> crate::Result<()> {
     let kind = item.kind();
-    run_item_main_thread!(self, |self_: Self| {
-      (*self_.0).as_ref().append(kind.inner().inner_muda())?;
-      self_.0.items.lock().unwrap().push(kind);
-      Ok::<_, muda::Error>(())
-    })?
-    .map_err(Into::into)
+    let menu = self.0.clone();
+    self
+      .app_handle()
+      .run_on_main_thread_blocking(move || {
+        (*menu).as_ref().append(kind.inner().inner_muda())?;
+        menu.items.lock().unwrap().push(kind);
+        Ok::<_, muda::Error>(())
+      })?
+      .map_err(Into::into)
   }
 
   /// Add menu items to the end of this submenu. It calls [`Submenu::append`] in a loop internally.
@@ -278,12 +273,15 @@ impl<R: Runtime> Submenu<R> {
   /// Add a menu item to the beginning of this submenu.
   pub fn prepend(&self, item: &dyn IsMenuItem<R>) -> crate::Result<()> {
     let kind = item.kind();
-    run_item_main_thread!(self, |self_: Self| {
-      (*self_.0).as_ref().prepend(kind.inner().inner_muda())?;
-      self_.0.items.lock().unwrap().insert(0, kind);
-      Ok::<_, muda::Error>(())
-    })?
-    .map_err(Into::into)
+    let menu = self.0.clone();
+    self
+      .app_handle()
+      .run_on_main_thread_blocking(move || {
+        (*menu).as_ref().prepend(kind.inner().inner_muda())?;
+        menu.items.lock().unwrap().insert(0, kind);
+        Ok::<_, muda::Error>(())
+      })?
+      .map_err(Into::into)
   }
 
   /// Add menu items to the beginning of this submenu. It calls [`Submenu::insert_items`] with position of `0` internally.
@@ -294,14 +292,17 @@ impl<R: Runtime> Submenu<R> {
   /// Insert a menu item at the specified `position` in this submenu.
   pub fn insert(&self, item: &dyn IsMenuItem<R>, position: usize) -> crate::Result<()> {
     let kind = item.kind();
-    run_item_main_thread!(self, |self_: Self| {
-      (*self_.0)
-        .as_ref()
-        .insert(kind.inner().inner_muda(), position)?;
-      self_.0.items.lock().unwrap().insert(position, kind);
-      Ok::<_, muda::Error>(())
-    })?
-    .map_err(Into::into)
+    let menu = self.0.clone();
+    self
+      .app_handle()
+      .run_on_main_thread_blocking(move || {
+        (*menu)
+          .as_ref()
+          .insert(kind.inner().inner_muda(), position)?;
+        menu.items.lock().unwrap().insert(position, kind);
+        Ok::<_, muda::Error>(())
+      })?
+      .map_err(Into::into)
   }
 
   /// Insert menu items at the specified `position` in this submenu.
@@ -316,24 +317,23 @@ impl<R: Runtime> Submenu<R> {
   /// Remove a menu item from this submenu.
   pub fn remove(&self, item: &dyn IsMenuItem<R>) -> crate::Result<()> {
     let kind = item.kind();
-    run_item_main_thread!(self, |self_: Self| {
-      (*self_.0).as_ref().remove(kind.inner().inner_muda())?;
-      self_
-        .0
-        .items
-        .lock()
-        .unwrap()
-        .retain(|i| i.id() != kind.id());
-      Ok::<_, muda::Error>(())
-    })?
-    .map_err(Into::into)
+    let menu = self.0.clone();
+    self
+      .app_handle()
+      .run_on_main_thread_blocking(move || {
+        (*menu).as_ref().remove(kind.inner().inner_muda())?;
+        menu.items.lock().unwrap().retain(|i| i.id() != kind.id());
+        Ok::<_, muda::Error>(())
+      })?
+      .map_err(Into::into)
   }
 
   /// Remove the menu item at the specified position from this submenu and returns it.
   pub fn remove_at(&self, position: usize) -> crate::Result<Option<MenuItemKind<R>>> {
-    run_item_main_thread!(self, |self_: Self| {
-      (*self_.0).as_ref().remove_at(position)?;
-      Some(self_.0.items.lock().unwrap().remove(position))
+    let menu = self.0.clone();
+    self.app_handle().run_on_main_thread_blocking(move || {
+      (*menu).as_ref().remove_at(position)?;
+      Some(menu.items.lock().unwrap().remove(position))
     })
   }
 
@@ -360,7 +360,7 @@ impl<R: Runtime> Submenu<R> {
 
   /// Get the text for this submenu.
   pub fn text(&self) -> crate::Result<String> {
-    run_item_main_thread!(self, |self_: Self| (*self_.0).as_ref().text())
+    self.with_inner_blocking(|inner| inner.text())
   }
 
   /// Set the text for this submenu. `text` could optionally contain
@@ -368,17 +368,17 @@ impl<R: Runtime> Submenu<R> {
   /// for this submenu. To display a `&` without assigning a mnemonic, use `&&`.
   pub fn set_text<S: AsRef<str>>(&self, text: S) -> crate::Result<()> {
     let text = text.as_ref().to_string();
-    run_item_main_thread!(self, |self_: Self| (*self_.0).as_ref().set_text(text))
+    self.with_inner_blocking(move |inner| inner.set_text(text))
   }
 
   /// Get whether this submenu is enabled or not.
   pub fn is_enabled(&self) -> crate::Result<bool> {
-    run_item_main_thread!(self, |self_: Self| (*self_.0).as_ref().is_enabled())
+    self.with_inner_blocking(|inner| inner.is_enabled())
   }
 
   /// Enable or disable this submenu.
   pub fn set_enabled(&self, enabled: bool) -> crate::Result<()> {
-    run_item_main_thread!(self, |self_: Self| (*self_.0).as_ref().set_enabled(enabled))
+    self.with_inner_blocking(move |inner| inner.set_enabled(enabled))
   }
 
   /// Set this submenu as the Window menu for the application on macOS.
@@ -387,9 +387,7 @@ impl<R: Runtime> Submenu<R> {
   /// certain other items to the menu.
   #[cfg(target_os = "macos")]
   pub fn set_as_windows_menu_for_nsapp(&self) -> crate::Result<()> {
-    run_item_main_thread!(self, |self_: Self| {
-      (*self_.0).as_ref().set_as_windows_menu_for_nsapp()
-    })?;
+    self.with_inner_blocking(move |inner| inner.set_as_windows_menu_for_nsapp())?;
     Ok(())
   }
 
@@ -401,9 +399,7 @@ impl<R: Runtime> Submenu<R> {
   /// which has a title matching the localized word "Help".
   #[cfg(target_os = "macos")]
   pub fn set_as_help_menu_for_nsapp(&self) -> crate::Result<()> {
-    run_item_main_thread!(self, |self_: Self| {
-      (*self_.0).as_ref().set_as_help_menu_for_nsapp()
-    })?;
+    self.with_inner_blocking(move |inner| inner.set_as_help_menu_for_nsapp())?;
     Ok(())
   }
 
@@ -413,20 +409,58 @@ impl<R: Runtime> Submenu<R> {
       Some(i) => Some(i.try_into()?),
       None => None,
     };
-    run_item_main_thread!(self, |self_: Self| (*self_.0).as_ref().set_icon(icon))
+    self.with_inner_blocking(move |inner| inner.set_icon(icon))
+  }
+
+  /// Change this submenu icon, or remove it, and draw it as a [template](https://developer.apple.com/documentation/appkit/nsimage/1520017-template?language=objc).
+  ///
+  /// A template image is drawn using only its alpha channel, so the system recolours it to match
+  /// the menu the way the built-in items do. [`Submenu::set_icon`] draws the icon as-is instead.
+  ///
+  /// ## Platform-specific:
+  ///
+  /// - **Windows / Linux:** Same as [`Submenu::set_icon`], as only macOS has template images.
+  pub fn set_icon_templated(&self, icon: Option<crate::image::Image<'_>>) -> crate::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+      let icon = match icon {
+        Some(i) => Some(i.try_into()?),
+        None => None,
+      };
+      self.with_inner_blocking(move |inner| inner.set_icon_templated(icon))?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    self.set_icon(icon)?;
+    Ok(())
+  }
+
+  /// Whether this submenu's icon is drawn as a [template](https://developer.apple.com/documentation/appkit/nsimage/1520017-template?language=objc).
+  ///
+  /// See [`Submenu::set_icon_templated`].
+  ///
+  /// ## Platform-specific:
+  ///
+  /// - **Windows / Linux:** Always `false`, as only macOS has template images.
+  pub fn icon_is_template(&self) -> crate::Result<bool> {
+    #[cfg(target_os = "macos")]
+    return self.with_inner_blocking(|inner| inner.icon_is_template());
+    #[allow(unreachable_code)]
+    Ok(false)
   }
 
   /// Change this submenu icon to a native image or remove it.
   ///
+  /// Note that this overrides any icon set with [`Submenu::set_icon`].
+  ///
   /// ## Platform-specific:
   ///
-  /// - **Windows / Linux**: Unsupported.
-  pub fn set_native_icon(&self, _icon: Option<NativeIcon>) -> crate::Result<()> {
-    #[cfg(target_os = "macos")]
-    return run_item_main_thread!(self, |self_: Self| {
-      (*self_.0).as_ref().set_native_icon(_icon.map(Into::into))
-    });
-    #[allow(unreachable_code)]
-    Ok(())
+  /// - **Linux:** Known variants map to freedesktop icon names, so the icon is resolved by the
+  ///   desktop icon theme and follows its light and dark variants.
+  /// - **macOS:** Known variants map to AppKit image names.
+  /// - **Windows:** Known variants map to stock shell icons where an equivalent exists, and the
+  ///   submenu is drawn without an icon otherwise.
+  pub fn set_native_icon(&self, icon: Option<NativeIcon>) -> crate::Result<()> {
+    let icon = icon.map(Into::into);
+    self.with_inner_blocking(move |inner| inner.set_native_icon(icon))
   }
 }

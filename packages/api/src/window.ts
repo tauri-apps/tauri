@@ -479,7 +479,7 @@ class Window {
    * ```typescript
    * import { getCurrentWindow } from '@tauri-apps/api/window';
    * const unlisten = await getCurrentWindow().listen<string>('state-changed', (event) => {
-   *   console.log(`Got error: ${payload}`);
+   *   console.log(`Got payload: ${event.payload}`);
    * });
    *
    * // call unlisten when your handler goes out of scope e.g. the component is unmounted
@@ -1037,8 +1037,8 @@ class Window {
    * - **Linux:** Urgency levels have the same effect.
    * @example
    * ```typescript
-   * import { getCurrentWindow } from '@tauri-apps/api/window';
-   * await getCurrentWindow().requestUserAttention();
+   * import { getCurrentWindow, UserAttentionType } from '@tauri-apps/api/window';
+   * await getCurrentWindow().requestUserAttention(UserAttentionType.Critical);
    * ```
    *
    * @returns A promise indicating the success or failure of the operation.
@@ -2058,7 +2058,7 @@ class Window {
    * @example
    * ```typescript
    * import { getCurrentWindow } from '@tauri-apps/api/window';
-   * await getCurrentWindow().startResizeDragging();
+   * await getCurrentWindow().startResizeDragging('SouthEast');
    * ```
    *
    * @return A promise indicating the success or failure of the operation.
@@ -2079,6 +2079,8 @@ class Window {
    * #### Platform-specific
    *
    * - **Windows**: Unsupported. Use {@linkcode Window.setOverlayIcon} instead.
+   * - **iOS**: Sets the app icon badge; `0` or `undefined` clears it.
+   * - **Android**: Unsupported.
    *
    * @example
    * ```typescript

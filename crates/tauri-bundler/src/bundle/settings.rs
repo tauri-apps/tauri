@@ -223,6 +223,8 @@ pub struct DebianSettings {
   pub post_remove_script: Option<PathBuf>,
   /// Compression algorithm and level. Defaults to `Gzip` with level 6.
   pub compression: Option<DebCompression>,
+  /// Whether to bundle the GStreamer asset plugin in the Debian package. Defaults to `true`.
+  pub gstreamer_plugin: Option<bool>,
 }
 
 /// The Linux AppImage bundle settings.

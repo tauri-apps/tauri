@@ -86,8 +86,10 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
     .context("Failed to build data folders and files")?;
   generate_changelog_file(settings, &data_dir)
     .with_context(|| "Failed to create changelog.gz file")?;
-  copy_gst_plugin(settings, &data_dir)
-    .with_context(|| "Failed to copy the asset GStreamer plugin")?;
+  if settings.deb().gstreamer_plugin.unwrap_or(true) {
+    copy_gst_plugin(settings, &data_dir)
+      .with_context(|| "Failed to copy the asset GStreamer plugin")?;
+  }
   fs_utils::copy_custom_files(&settings.deb().files, &data_dir)
     .context("Failed to copy custom files")?;
 

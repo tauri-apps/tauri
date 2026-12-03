@@ -8815,6 +8815,7 @@ dependencies = [
 name = "tauri-bundler"
 version = "2.11.0"
 dependencies = [
+ "aho-corasick",
  "anyhow",
  "ar",
  "bytesize",

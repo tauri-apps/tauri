@@ -48,5 +48,27 @@ jobs:
           shared-key: tauri-cli
           save-if: false
 
+      # A throwaway code signing certificate for `cargo test` below: the
+      # `signed_installer_contains_only_signed_binaries` test signs an NSIS
+      # installer with it, then checks that the installer, its uninstaller and
+      # every plugin embedded in either carry a valid signature by this very
+      # certificate (by thumbprint). It is trusted as a root so that Windows
+      # reports those signatures as valid.
+      - name: create a self-signed code signing certificate
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          $cert = New-SelfSignedCertificate `
+            -Type CodeSigningCert `
+            -Subject 'CN=Tauri Bundler Test' `
+            -CertStoreLocation Cert:\CurrentUser\My `
+            -NotAfter (Get-Date).AddDays(1)
+          $root = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'LocalMachine')
+          $root.Open('ReadWrite')
+          $root.Add([System.Security.Cryptography.X509Certificates.X509Certificate2]::new($cert.RawData))
+          $root.Close()
+          "TAURI_BUNDLER_TEST_CERTIFICATE_THUMBPRINT=$($cert.Thumbprint)" >> $env:GITHUB_ENV
+          "TAURI_BUNDLER_TEST_7ZIP=$env:ProgramFiles\7-Zip\7z.exe" >> $env:GITHUB_ENV
+
       - name: test
         run: cargo test --manifest-path ./crates/tauri-bundler/Cargo.toml

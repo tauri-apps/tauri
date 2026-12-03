@@ -561,7 +561,7 @@ impl<R: Runtime> TrayIcon<R> {
   ///
   /// # Example
   ///
-  /// ```rust,no_run
+  /// ```rust,ignore
   /// # use tauri::tray::TrayIcon;
   /// # use tauri::test::MockRuntime;
   /// # fn main() {

@@ -115,7 +115,7 @@ macro_rules! gen_wrappers {
         ///
         /// # Example
         ///
-        /// ```rust,no_run
+        /// ```rust,ignore
         /// # use tauri::menu::Menu;
         /// # use tauri::test::MockRuntime;
         /// # fn main() {

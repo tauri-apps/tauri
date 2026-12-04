@@ -78,6 +78,18 @@ pub fn run_app<F: FnOnce(&App<TauriRuntime>) + Send + 'static>(
     )
     .plugin(tauri_plugin_sample::init())
     .setup(move |app| {
+      let handle = app.handle().clone();
+      app.listen("js-event", move |event| {
+        println!("got js-event with message '{:?}'", event.payload());
+        let reply = Reply {
+          data: "something else".to_string(),
+        };
+
+        handle
+          .emit("rust-event", Some(reply))
+          .expect("failed to emit");
+      });
+
       #[cfg(all(desktop, not(test)))]
       {
         let handle = app.handle();
@@ -245,7 +257,7 @@ pub fn run_app<F: FnOnce(&App<TauriRuntime>) + Send + 'static>(
 
       Ok(())
     })
-    .on_page_load(|webview, payload| {
+    .on_page_load(|_webview, payload| {
       if payload.event() == PageLoadEvent::Finished {
         // Native CEF state, sampled on the CEF UI thread right before the closure
         // runs. The observation is not refreshed after that sample.
@@ -253,7 +265,7 @@ pub fn run_app<F: FnOnce(&App<TauriRuntime>) + Send + 'static>(
         {
           use tauri_runtime_cef::WebviewCefExt;
 
-          let _ = webview.with_cef_webview(|cef_webview| {
+          let _ = _webview.with_cef_webview(|cef_webview| {
             let snapshot = cef_webview.snapshot();
             println!(
               "CEF native snapshot: browser={} window={:?} document_admitted={} parent_matches={:?} visible={:?} bounds={:?} dialogs={:?}",
@@ -278,18 +290,6 @@ pub fn run_app<F: FnOnce(&App<TauriRuntime>) + Send + 'static>(
             }
           });
         }
-
-        let webview_ = webview.clone();
-        webview.listen("js-event", move |event| {
-          println!("got js-event with message '{:?}'", event.payload());
-          let reply = Reply {
-            data: "something else".to_string(),
-          };
-
-          webview_
-            .emit("rust-event", Some(reply))
-            .expect("failed to emit");
-        });
       }
     });
 

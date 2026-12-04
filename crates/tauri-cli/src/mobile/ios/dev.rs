@@ -18,7 +18,7 @@ use crate::{
   },
   interface::{AppInterface, MobileOptions, Options as InterfaceOptions},
   mobile::{
-    CliOptions, DevChild, DevHost, DevProcess, ios::ensure_ios_runtime_installed,
+    CliOptions, DevChild, DevHost, DevProcess, ios::ensure_ios_requirements_installed,
     use_network_address_for_dev_url, write_options,
   },
 };
@@ -157,8 +157,8 @@ fn run_command(options: Options, noise_level: NoiseLevel, dirs: Dirs) -> Result<
           "failed to read root certificate file",
           root_certificate_path.clone(),
         )?,
-      )
-    };
+      );
+    }
   }
 
   let env = env().context("failed to load iOS environment")?;
@@ -174,8 +174,8 @@ fn run_command(options: Options, noise_level: NoiseLevel, dirs: Dirs) -> Result<
     }
   };
 
-  if device.is_some() {
-    ensure_ios_runtime_installed()?;
+  if let Some(device) = &device {
+    ensure_ios_requirements_installed([device.target().sdk])?;
   }
 
   let mut dev_options: DevOptions = options.clone().into();
@@ -236,10 +236,10 @@ fn run_command(options: Options, noise_level: NoiseLevel, dirs: Dirs) -> Result<
     if let Some(info_plist) = &tauri_config.bundle.ios.info_plist {
       src_plists.push(info_plist.clone().into());
     }
-    if let Some(associations) = tauri_config.bundle.file_associations.as_ref() {
-      if let Some(file_associations) = tauri_utils::config::file_associations_plist(associations) {
-        src_plists.push(file_associations.into());
-      }
+    if let Some(associations) = tauri_config.bundle.file_associations.as_ref()
+      && let Some(file_associations) = tauri_utils::config::file_associations_plist(associations)
+    {
+      src_plists.push(file_associations.into());
     }
   }
   let merged_info_plist = merge_plist(src_plists)?;
@@ -334,14 +334,14 @@ fn run_dev(
   interface.mobile_dev(
     &mut tauri_config,
     MobileOptions {
-      debug: true,
+      debug: !options.release_mode,
       features: options.features,
       args: options.args,
       config: dev_options.config.clone(),
       no_watch: options.no_watch,
       additional_watch_folders: options.additional_watch_folders,
     },
-    |options, tauri_config| {
+    |options, _tauri_config| {
       let cli_options = CliOptions {
         dev: true,
         features: options.features.clone(),
@@ -351,7 +351,7 @@ fn run_dev(
         config: dev_options.config.clone(),
         target_device: None,
       };
-      let _handle = write_options(tauri_config, cli_options)?;
+      let _handle = write_options(MobileTarget::Ios, dirs.tauri, cli_options)?;
 
       let open_xcode = || {
         if !set_host {

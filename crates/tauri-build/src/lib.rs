@@ -2,20 +2,102 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
-//! This applies the macros at build-time in order to rig some special features needed by `cargo`.
+//! Build-time helpers for Tauri applications.
+//!
+//! Every Tauri application must run [`build()`] (or [`try_build()`]) from its `build.rs`,
+//! on every target platform. It sets up everything the [`tauri`] crate expects to find at
+//! compile time and at runtime:
+//!
+//! - emits `cargo:rerun-if-changed` instructions for the Tauri configuration files;
+//! - defines the `dev`, `desktop` and `mobile` [cfg aliases] used across the Tauri crates;
+//! - parses the permissions of the application and of its plugins, resolves the capabilities
+//!   (from the `capabilities` directory and from `app > security > capabilities` in the
+//!   configuration file) and validates them, writing the resulting Access Control List to the
+//!   `OUT_DIR` so [`tauri::generate_context!`] can embed it;
+//!   it also writes the capability JSON schemas to `gen/schemas`;
+//! - copies the configured `bundle > externalBin` sidecars and `bundle > resources` next to
+//!   the compiled binary so they are available when running the app with `cargo run`;
+//! - on macOS and iOS, sets the deployment target from the configuration and links the
+//!   configured frameworks;
+//! - on Windows, compiles a resource file with the application icon, version information and
+//!   the [application manifest], and optionally statically links the Visual C++ runtime
+//!   (see [`WindowsAttributes`]);
+//! - on Android, generates the Gradle files of the mobile project and updates the Android
+//!   manifest with the configured file associations;
+//! - optionally runs the context code generation at build time instead of at macro expansion
+//!   time (see `Attributes::codegen`, requires the `codegen` Cargo feature).
+//!
+//! # Examples
+//!
+//! The default `build.rs` of a Tauri application:
+//!
+//! ```rust,ignore
+//! // build.rs
+//! fn main() {
+//!   tauri_build::build()
+//! }
+//! ```
+//!
+//! Customizing the build with [`Attributes`]:
+//!
+//! ```rust,ignore
+//! // build.rs
+//! fn main() {
+//!   let attributes = tauri_build::Attributes::new()
+//!     // the app commands that get a `allow-$command`/`deny-$command` permission generated
+//!     .app_manifest(tauri_build::AppManifest::new().commands(&["my_command"]))
+//!     // a plugin that lives in the app crate instead of its own crate
+//!     .plugin(
+//!       "my-plugin",
+//!       tauri_build::InlinedPlugin::new().commands(&["do_something"]),
+//!     )
+//!     .windows_attributes(
+//!       tauri_build::WindowsAttributes::new().window_icon_path("icons/icon.ico"),
+//!     );
+//!   tauri_build::try_build(attributes).expect("failed to run tauri-build");
+//! }
+//! ```
+//!
+//! See [`Attributes`] for the complete list of options: [`Attributes::config_path`],
+//! [`Attributes::capabilities_path_pattern`], [`Attributes::plugin`] / [`InlinedPlugin`],
+//! [`Attributes::app_manifest`] / [`AppManifest`], [`Attributes::windows_attributes`] /
+//! [`WindowsAttributes`] and `Attributes::codegen` / `CodegenContext` (`codegen` feature).
+//!
+//! # Environment variables
+//!
+//! In addition to the [environment variables set by cargo] for build scripts, the following
+//! variables are read:
+//!
+//! - `TAURI_CONFIG`: a JSON string that is merged into the parsed configuration file.
+//!   Set by the Tauri CLI when the configuration is changed from the command line
+//!   (e.g. `tauri build --config`). The build script reruns when it changes.
+//! - `TAURI_ANDROID_PROJECT_PATH`: path to the Android Studio project of the application,
+//!   set by the Tauri CLI on Android builds. When set, the Gradle files of the project are
+//!   regenerated and the Android manifest is updated with the configured file associations.
+//!   (the `tauri-plugin` crate reads the matching `TAURI_IOS_PROJECT_PATH` for iOS projects).
+//! - `STATIC_VCRUNTIME`: **deprecated**, use `build > windows > staticVCRuntime` in the Tauri
+//!   configuration or [`WindowsAttributes::static_vc_runtime`] instead. Any value other than
+//!   `false` statically links the Visual C++ runtime.
+//!
+//! [`tauri`]: https://docs.rs/tauri/latest/tauri/
+//! [`tauri::generate_context!`]: https://docs.rs/tauri/latest/tauri/macro.generate_context.html
+//! [cfg aliases]: https://doc.rust-lang.org/cargo/reference/build-scripts.html#cargorustc-cfgkeyvalue
+//! [application manifest]: https://learn.microsoft.com/en-us/windows/win32/sbscs/application-manifests
+//! [environment variables set by cargo]: https://doc.rust-lang.org/cargo/reference/environment-variables.html#environment-variables-cargo-sets-for-build-scripts
 
 #![doc(
   html_logo_url = "https://github.com/tauri-apps/tauri/raw/dev/.github/icon.png",
   html_favicon_url = "https://github.com/tauri-apps/tauri/raw/dev/.github/icon.png"
 )]
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![warn(missing_docs)]
 
 use anyhow::Context;
 pub use anyhow::Result;
 use cargo_toml::Manifest;
 
 use tauri_utils::{
-  config::{BundleResources, Config, WebviewInstallMode},
+  config::Config,
   resources::{ResourcePaths, external_binaries},
 };
 
@@ -32,7 +114,6 @@ mod acl;
 mod codegen;
 mod manifest;
 mod mobile;
-mod static_vcruntime;
 
 #[cfg(feature = "codegen")]
 #[cfg_attr(docsrs, doc(cfg(feature = "codegen")))]
@@ -83,28 +164,6 @@ fn copy_binaries(
     }
     copy_file(&src, &dest)?;
   }
-  Ok(())
-}
-
-/// Copies resources to a path.
-fn copy_resources(resources: ResourcePaths<'_>, path: &Path) -> Result<()> {
-  let path = path.canonicalize()?;
-  let mut resources = resources.iter();
-  for resource in resources.by_ref() {
-    let resource = resource?;
-
-    // avoid copying the resource if target is the same as source
-    let src = resource.path().canonicalize()?;
-    let target = path.join(resource.target());
-    if src != target {
-      copy_file(src, target)?;
-    }
-  }
-
-  for path in resources.rerun_if_changed() {
-    println!("cargo:rerun-if-changed={}", path.display());
-  }
-
   Ok(())
 }
 
@@ -193,10 +252,10 @@ fn copy_frameworks(dest_dir: &Path, frameworks: &[String]) -> Result<()> {
         framework
       ));
     }
-    if let Some(home_dir) = dirs::home_dir() {
-      if copy_framework_from(&home_dir.join("Library/Frameworks/"), framework, dest_dir)? {
-        continue;
-      }
+    if let Some(home_dir) = dirs::home_dir()
+      && copy_framework_from(&home_dir.join("Library/Frameworks/"), framework, dest_dir)?
+    {
+      continue;
     }
     if copy_framework_from("/Library/Frameworks/".as_ref(), framework, dest_dir)?
       || copy_framework_from("/Network/Library/Frameworks/".as_ref(), framework, dest_dir)?
@@ -208,14 +267,59 @@ fn copy_frameworks(dest_dir: &Path, frameworks: &[String]) -> Result<()> {
 }
 
 // TODO: far from ideal, but there's no other way to get the target dir, see <https://github.com/rust-lang/cargo/issues/5457>
-// resolves the target dir from `OUT_DIR`, which is `<target dir>/build/<pkg>-<hash>/out` on stable
-// and `<target dir>/build/<pkg>/<hash>/out` on recent nightlies, so we walk up to the `build` dir
-// and take its parent instead of assuming a fixed depth.
-fn target_dir_from_out_dir(out_dir: &Path) -> Option<&Path> {
+// resolves the profile directory `OUT_DIR` resides under, which is
+// `<dir>/build/<pkg>-<hash>/out` on stable and `<dir>/build/<pkg>/<hash>/out`
+// on recent nightlies, so we walk up to the `build` dir and take its parent
+// instead of assuming a fixed depth. This is the directory cargo places final
+// artifacts in unless the `build.build-dir` config moves intermediate
+// artifacts elsewhere — see [`artifact_profile_dir`].
+fn build_profile_dir_from_out_dir(out_dir: &Path) -> Option<&Path> {
   out_dir
     .ancestors()
     .find(|path| path.file_name() == Some(OsStr::new("build")))
     .and_then(|build_dir| build_dir.parent())
+}
+
+/// Resolves the directory cargo places final artifacts in for the current
+/// profile, given the profile directory `OUT_DIR` resides under.
+///
+/// The two only differ when the `build.build-dir` config (stabilized in Rust
+/// 1.100) moves intermediate artifacts away from the target directory: the
+/// executable still lands in `<target>[/<triple>]/<profile>`, so staged files
+/// must follow it there instead of sitting next to the build script output.
+/// The split is only detectable when configured through the
+/// `CARGO_BUILD_BUILD_DIR` environment variable — a `build-dir` set in
+/// `.cargo/config.toml` is not visible to build scripts, and that case still
+/// stages into the build dir.
+fn artifact_profile_dir(build_profile_dir: &Path) -> PathBuf {
+  fn resolve(build_profile_dir: &Path) -> Option<PathBuf> {
+    // `cargo metadata` reports both roots with config and template variables
+    // resolved, and the `[<triple>/]<profile>` suffix mirrors between them
+    let output = std::process::Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+      .args(["metadata", "--format-version", "1", "--no-deps"])
+      .output()
+      .ok()?;
+    if !output.status.success() {
+      return None;
+    }
+    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    let target_directory = PathBuf::from(metadata.get("target_directory")?.as_str()?);
+    let build_directory = Path::new(metadata.get("build_directory")?.as_str()?);
+    let profile_suffix = build_profile_dir
+      .strip_prefix(build_directory)
+      .ok()
+      .or_else(|| {
+        build_profile_dir
+          .strip_prefix(build_directory.canonicalize().ok()?)
+          .ok()
+      })?;
+    Some(target_directory.join(profile_suffix))
+  }
+
+  if env::var_os("CARGO_BUILD_BUILD_DIR").is_none() {
+    return build_profile_dir.to_path_buf();
+  }
+  resolve(build_profile_dir).unwrap_or_else(|| build_profile_dir.to_path_buf())
 }
 
 // creates a cfg alias if `has_feature` is true.
@@ -224,6 +328,22 @@ fn cfg_alias(alias: &str, has_feature: bool) {
   println!("cargo:rustc-check-cfg=cfg({alias})");
   if has_feature {
     println!("cargo:rustc-cfg={alias}");
+  }
+}
+
+/// Whether the application links the CEF runtime.
+///
+/// `tauri-runtime-cef` emits a `cargo:runtime=cef` instruction from its build script, which cargo
+/// exposes to the build scripts of its direct dependents (the application) as `DEP_TAURI_RUNTIME_CEF_RUNTIME`.
+fn uses_cef_runtime() -> bool {
+  env::var("DEP_TAURI_RUNTIME_CEF_RUNTIME").as_deref() == Ok("cef")
+}
+
+fn default_windows_app_manifest() -> &'static str {
+  if uses_cef_runtime() {
+    include_str!("windows-cef-app-manifest.xml")
+  } else {
+    include_str!("windows-app-manifest.xml")
   }
 }
 
@@ -275,10 +395,10 @@ impl WindowsAttributes {
   /// Creates the default attribute set.
   pub fn new() -> Self {
     Self {
-      window_icon_path: Default::default(),
       static_vc_runtime: None,
-      app_manifest: Some(include_str!("windows-app-manifest.xml").into()),
       append_rc_content: Vec::new(),
+      app_manifest: Some(default_windows_app_manifest().into()),
+      window_icon_path: None,
     }
   }
 
@@ -287,14 +407,16 @@ impl WindowsAttributes {
   pub fn new_without_app_manifest() -> Self {
     Self {
       app_manifest: None,
-      window_icon_path: Default::default(),
+      window_icon_path: None,
       static_vc_runtime: None,
       append_rc_content: Vec::new(),
     }
   }
 
-  /// Sets the icon to use on the window. Currently only used on Windows.
-  /// It must be in `ico` format. Defaults to `icons/icon.ico`.
+  /// Sets the icon to use as the application icon and default window icon.
+  /// It must be in `ico` format.
+  ///
+  /// If not set, we will search for a `.ico` from the `bundle > icon` in your tauri config file, then `icons/icon.ico`.
   #[must_use]
   pub fn window_icon_path<P: AsRef<Path>>(mut self, window_icon_path: P) -> Self {
     self
@@ -341,11 +463,24 @@ impl WindowsAttributes {
   ///
   /// The following manifest will brand the exe as requesting administrator privileges.
   /// Thus, every time it is executed, a Windows UAC dialog will appear.
+  /// It also keeps the Common Control v6 dependency from the default manifest (see the warning above).
   ///
   /// ```rust,no_run
   /// let mut windows = tauri_build::WindowsAttributes::new();
   /// windows = windows.app_manifest(r#"
   /// <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  ///   <dependency>
+  ///       <dependentAssembly>
+  ///           <assemblyIdentity
+  ///               type="win32"
+  ///               name="Microsoft.Windows.Common-Controls"
+  ///               version="6.0.0.0"
+  ///               processorArchitecture="*"
+  ///               publicKeyToken="6595b64144ccf1df"
+  ///               language="*"
+  ///           />
+  ///       </dependentAssembly>
+  ///   </dependency>
   ///   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
   ///       <security>
   ///           <requestedPrivileges>
@@ -397,7 +532,24 @@ impl Attributes {
     Self::default()
   }
 
-  /// Sets the icon to use on the window. Currently only used on Windows.
+  /// Sets the [`WindowsAttributes`], the Windows-specific options of the build script.
+  ///
+  /// They are used to configure the [application manifest], the application icon, additional
+  /// `.rc` content and the static linking of the Visual C++ runtime.
+  /// Setting them has no effect when compiling for other platforms.
+  ///
+  /// # Examples
+  ///
+  /// ```rust,no_run
+  /// let attributes = tauri_build::Attributes::new().windows_attributes(
+  ///   tauri_build::WindowsAttributes::new()
+  ///     .window_icon_path("icons/icon.ico")
+  ///     .static_vc_runtime(true),
+  /// );
+  /// tauri_build::try_build(attributes).expect("failed to run tauri-build");
+  /// ```
+  ///
+  /// [application manifest]: https://learn.microsoft.com/en-us/windows/win32/sbscs/application-manifests
   #[must_use]
   pub fn windows_attributes(mut self, windows_attributes: WindowsAttributes) -> Self {
     self.windows_attributes = windows_attributes;
@@ -454,6 +606,115 @@ impl Attributes {
     self
   }
 
+  /// Generates the Tauri application context at build time instead of at macro expansion time.
+  ///
+  /// The context is written to a file in the `OUT_DIR` that the
+  /// [`tauri::tauri_build_context!`] macro includes, so the application uses
+  /// `tauri::Builder::run(tauri::tauri_build_context!())` instead of
+  /// `tauri::Builder::run(tauri::generate_context!())`.
+  ///
+  /// This moves the asset embedding and the ACL resolution to the build script, which means the
+  /// `cargo:rerun-if-changed` instructions emitted for the frontend assets, icons and
+  /// configuration files are respected - with `generate_context!` the code is only regenerated
+  /// when the crate itself is recompiled.
+  ///
+  /// See [`CodegenContext`] for the available options.
+  ///
+  /// Requires the `codegen` Cargo feature.
+  ///
+  /// # Examples
+  ///
+  /// ```rust,no_run
+  /// let attributes = tauri_build::Attributes::new().codegen(tauri_build::CodegenContext::new());
+  /// tauri_build::try_build(attributes).expect("failed to run tauri-build");
+  /// ```
+  ///
+  /// [`tauri::tauri_build_context!`]: https://docs.rs/tauri/latest/tauri/macro.tauri_build_context.html
+  #[cfg(feature = "codegen")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "codegen")))]
+  #[must_use]
+  pub fn codegen(mut self, codegen: codegen::context::CodegenContext) -> Self {
+    self.codegen.replace(codegen);
+    self
+  }
+
+  /// The subset of these attributes that shapes the generated context and its
+  /// Access Control List; the executable-specific ones (Windows resources,
+  /// config path, codegen) stay behind.
+  fn context_attributes(&self) -> ContextAttributes {
+    ContextAttributes {
+      capabilities_path_pattern: self.capabilities_path_pattern,
+      #[cfg(feature = "codegen")]
+      codegen: None,
+      inlined_plugins: self.inlined_plugins.clone(),
+      app_manifest: self.app_manifest,
+    }
+  }
+}
+
+/// The attributes used by [`try_build_context`].
+///
+/// Unlike [`Attributes`], this only carries the inputs that shape the generated
+/// context and its Access Control List — there is nothing executable-specific
+/// (Windows resources, icons, artifact staging) to configure here.
+#[derive(Debug, Default)]
+pub struct ContextAttributes {
+  capabilities_path_pattern: Option<&'static str>,
+  #[cfg(feature = "codegen")]
+  codegen: Option<codegen::context::CodegenContext>,
+  inlined_plugins: HashMap<&'static str, InlinedPlugin>,
+  app_manifest: AppManifest,
+}
+
+impl ContextAttributes {
+  /// Creates the default attribute set.
+  pub fn new() -> Self {
+    Self::default()
+  }
+
+  /// Set the glob pattern to be used to find the capabilities.
+  ///
+  /// **WARNING:** The `removeUnusedCommands` option does not work with a custom capabilities path.
+  ///
+  /// **Note:** You must emit [rerun-if-changed] instructions for your capabilities directory.
+  ///
+  /// [rerun-if-changed]: https://doc.rust-lang.org/cargo/reference/build-scripts.html#rerun-if-changed
+  #[must_use]
+  pub fn capabilities_path_pattern(mut self, pattern: &'static str) -> Self {
+    self.capabilities_path_pattern.replace(pattern);
+    self
+  }
+
+  /// Adds the given plugin to the list of inlined plugins (a plugin that is part of your application).
+  ///
+  /// See [`InlinedPlugin`] for more information.
+  pub fn plugin(mut self, name: &'static str, plugin: InlinedPlugin) -> Self {
+    self.inlined_plugins.insert(name, plugin);
+    self
+  }
+
+  /// Adds the given list of plugins to the list of inlined plugins (a plugin that is part of your application).
+  ///
+  /// See [`InlinedPlugin`] for more information.
+  pub fn plugins<I>(mut self, plugins: I) -> Self
+  where
+    I: IntoIterator<Item = (&'static str, InlinedPlugin)>,
+  {
+    self.inlined_plugins.extend(plugins);
+    self
+  }
+
+  /// Sets the application manifest for the Access Control List.
+  ///
+  /// See [`AppManifest`] for more information.
+  pub fn app_manifest(mut self, manifest: AppManifest) -> Self {
+    self.app_manifest = manifest;
+    self
+  }
+
+  /// Generates the Tauri application context at build time instead of at macro expansion time.
+  ///
+  /// See [`Attributes::codegen`] for more information.
   #[cfg(feature = "codegen")]
   #[cfg_attr(docsrs, doc(cfg(feature = "codegen")))]
   #[must_use]
@@ -463,6 +724,22 @@ impl Attributes {
   }
 }
 
+/// Whether the app is being compiled for development (`tauri dev`) or not.
+///
+/// It reads the `DEP_TAURI_DEV` environment variable, which is set by the build script of the
+/// `tauri` crate from the `cargo:dev` instruction, and is `true` when the `tauri` crate is
+/// compiled without the `custom-protocol` Cargo feature.
+///
+/// [`try_build`] uses it to define the `dev` [cfg alias], so prefer `#[cfg(dev)]` on your app
+/// code; this function is meant for `build.rs` code that must branch on the development build.
+///
+/// # Panics
+///
+/// Panics if the `DEP_TAURI_DEV` environment variable is not set, which means the crate calling
+/// it does not depend on a `tauri` version that emits the `cargo:dev` instruction.
+/// Update the `tauri` dependency to the latest version to fix it.
+///
+/// [cfg alias]: https://doc.rust-lang.org/cargo/reference/build-scripts.html#cargorustc-cfgkeyvalue
 pub fn is_dev() -> bool {
   env::var_os("DEP_TAURI_DEV")
     .expect("missing `cargo:dev` instruction, please update tauri to latest")
@@ -507,6 +784,21 @@ pub fn build() {
   }
 }
 
+/// Parses the Tauri configuration from `config_root`, emitting a
+/// `rerun-if-changed` instruction for every config file it reads and applying
+/// the `TAURI_CONFIG` merge overlay.
+fn parse_tauri_config(target: tauri_utils::platform::Target, config_root: &Path) -> Result<Config> {
+  let (mut config, config_paths) = tauri_utils::config::parse::read_from(target, config_root)?;
+  for config_file_path in config_paths {
+    println!("cargo:rerun-if-changed={}", config_file_path.display());
+  }
+  if let Ok(env) = env::var("TAURI_CONFIG") {
+    let merge_config: serde_json::Value = serde_json::from_str(&env)?;
+    json_patch::merge(&mut config, &merge_config);
+  }
+  Ok(serde_json::from_value(config)?)
+}
+
 /// Same as [`build()`], but takes an extra configuration argument, and does not panic.
 #[allow(unused_variables)]
 pub fn try_build(attributes: Attributes) -> Result<()> {
@@ -533,16 +825,7 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
     &env::current_dir().unwrap()
   };
 
-  let (mut config, config_paths) = tauri_utils::config::parse::read_from(target, config_root)?;
-
-  for config_file_path in config_paths {
-    println!("cargo:rerun-if-changed={}", config_file_path.display());
-  }
-  if let Ok(env) = env::var("TAURI_CONFIG") {
-    let merge_config: serde_json::Value = serde_json::from_str(&env)?;
-    json_patch::merge(&mut config, &merge_config);
-  }
-  let config: Config = serde_json::from_value(config)?;
+  let config = parse_tauri_config(target, config_root)?;
   let static_vc_runtime = should_static_link_vc_runtime(&config, &attributes);
 
   let s = config.identifier.split('.');
@@ -580,7 +863,7 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
 
   manifest::check(&config, &mut manifest)?;
 
-  acl::build(&out_dir, target, &attributes)?;
+  acl::build(&out_dir, target, &config, &attributes.context_attributes())?;
 
   tauri_utils::plugin::save_global_api_scripts_paths(&out_dir, None);
 
@@ -589,57 +872,38 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
   // FIXME: This can be accessed from multiple threads
   unsafe { env::set_var("TAURI_ENV_TARGET_TRIPLE", &target_triple) };
 
-  let target_dir = target_dir_from_out_dir(&out_dir)
-    .with_context(|| format!("failed to resolve the target directory from {out_dir:?}"))?;
+  let build_profile_dir = build_profile_dir_from_out_dir(&out_dir)
+    .with_context(|| format!("failed to resolve the build profile directory from {out_dir:?}"))?;
+  let target_dir = artifact_profile_dir(build_profile_dir);
 
   if let Some(paths) = &config.bundle.external_bin {
     copy_binaries(
       ResourcePaths::new(&external_binaries(paths, &target_triple, &target), true),
       &target_triple,
-      target_dir,
+      &target_dir,
       manifest.package.as_ref().map(|p| p.name.as_ref()),
     )?;
   }
 
-  let mut resources = config
-    .bundle
-    .resources
-    .clone()
-    .unwrap_or(BundleResources::List(Vec::new()));
-  if target_triple.contains("windows") {
-    if let Some(fixed_webview2_runtime_path) = match &config.bundle.windows.webview_install_mode {
-      WebviewInstallMode::FixedRuntime { path } => Some(path),
-      _ => None,
-    } {
-      resources.push(fixed_webview2_runtime_path.display().to_string());
-    }
-  }
-  match resources {
-    BundleResources::List(res) => {
-      copy_resources(ResourcePaths::new(res.as_slice(), true), target_dir)?
-    }
-    BundleResources::Map(map) => copy_resources(ResourcePaths::from_map(&map, true), target_dir)?,
-  }
-
   if target_triple.contains("darwin") {
-    if let Some(frameworks) = &config.bundle.macos.frameworks {
-      if !frameworks.is_empty() {
-        let frameworks_dir = target_dir.parent().unwrap().join("Frameworks");
-        let _ = fs::remove_dir_all(&frameworks_dir);
-        // copy frameworks to the root `target` folder (instead of `target/debug` for instance)
-        // because the rpath is set to `@executable_path/../Frameworks`.
-        copy_frameworks(&frameworks_dir, frameworks)?;
+    if let Some(frameworks) = &config.bundle.macos.frameworks
+      && !frameworks.is_empty()
+    {
+      let frameworks_dir = target_dir.parent().unwrap().join("Frameworks");
+      let _ = fs::remove_dir_all(&frameworks_dir);
+      // copy frameworks to the root `target` folder (instead of `target/debug` for instance)
+      // because the rpath is set to `@executable_path/../Frameworks`.
+      copy_frameworks(&frameworks_dir, frameworks)?;
 
-        // If we have frameworks, we need to set the @rpath
-        // https://github.com/tauri-apps/tauri/issues/7710
-        println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
-      }
+      // If we have frameworks, we need to set the @rpath
+      // https://github.com/tauri-apps/tauri/issues/7710
+      println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
     }
 
-    if !is_dev() {
-      if let Some(version) = &config.bundle.macos.minimum_system_version {
-        println!("cargo:rustc-env=MACOSX_DEPLOYMENT_TARGET={version}");
-      }
+    if !is_dev()
+      && let Some(version) = &config.bundle.macos.minimum_system_version
+    {
+      println!("cargo:rustc-env=MACOSX_DEPLOYMENT_TARGET={version}");
     }
   }
 
@@ -650,6 +914,14 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
     );
   }
 
+  if target_triple.contains("unknown-linux-gnu") && uses_cef_runtime() {
+    // The executable links against libcef.so, which sits next to it: the
+    // cef-dll-sys build script copies the CEF distribution into the cargo
+    // target directory for dev, and the bundler ships it alongside the binary
+    // in packages. `$ORIGIN` makes the loader look there in both cases.
+    println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN");
+  }
+
   if target_triple.contains("windows") {
     use semver::Version;
     use tauri_winres::{VersionInfo, WindowsResource};
@@ -658,14 +930,16 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
       .windows_attributes
       .window_icon_path
       .unwrap_or_else(|| {
-        config
-          .bundle
-          .icon
-          .iter()
-          .find(|i| i.ends_with(".ico"))
-          .map(AsRef::as_ref)
-          .unwrap_or("icons/icon.ico")
-          .into()
+        // icon paths in the config are relative to the config file
+        config_root.join(
+          config
+            .bundle
+            .icon
+            .iter()
+            .find(|i| i.ends_with(".ico"))
+            .map(AsRef::as_ref)
+            .unwrap_or("icons/icon.ico"),
+        )
       });
 
     let mut res = WindowsResource::new();
@@ -678,14 +952,14 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
       res.append_rc_content(&content);
     }
 
-    if let Some(version_str) = &config.version {
-      if let Ok(v) = Version::parse(version_str) {
-        let version = to_winres_version(&v);
-        res.set_version_info(VersionInfo::FILEVERSION, version);
-        res.set_version_info(VersionInfo::PRODUCTVERSION, version);
-        res.set("FileVersion", version_str);
-        res.set("ProductVersion", version_str);
-      }
+    if let Some(version_str) = &config.version
+      && let Ok(v) = Version::parse(version_str)
+    {
+      let version = to_winres_version(&v);
+      res.set_version_info(VersionInfo::FILEVERSION, version);
+      res.set_version_info(VersionInfo::PRODUCTVERSION, version);
+      res.set("FileVersion", version_str);
+      res.set("ProductVersion", version_str);
     }
 
     if let Some(product_name) = &config.product_name {
@@ -715,7 +989,10 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
     }
 
     if window_icon_path.exists() {
-      res.set_icon_with_id(&window_icon_path.display().to_string(), "32512");
+      res.set_icon_with_id(
+        &window_icon_path.display().to_string(),
+        &tauri_utils::platform::WINDOWS_APP_ICON_RESOURCE_ID.to_string(),
+      );
     } else {
       return Err(anyhow!(format!(
         "`{}` not found; required for generating a Windows Resource file during tauri-build",
@@ -723,7 +1000,9 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
       )));
     }
 
-    res.compile().with_context(|| {
+    // link the resource into all targets (not only binaries) so test binaries that link Tauri
+    // also get the app manifest, otherwise they fail with `STATUS_ENTRYPOINT_NOT_FOUND`
+    res.compile_for_everything().with_context(|| {
       format!(
         "failed to compile `{}` into a Windows Resource file during tauri-build",
         window_icon_path.display()
@@ -740,14 +1019,31 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
           arch => None,
         };
         if let Some(target_arch) = target_arch {
-          for entry in fs::read_dir(target_dir.join("build"))? {
+          // the unit directory holding webview2-com-sys's build script output
+          // is `build/webview2-com-sys-<hash>` in the legacy layout and
+          // `build/webview2-com-sys/<hash>` under cargo's build-dir layout
+          // (the default since 1.100), so a bare `webview2-com-sys` package
+          // directory fans out to its hash subdirectories
+          let mut unit_dirs = Vec::new();
+          for entry in fs::read_dir(build_profile_dir.join("build"))? {
             let path = entry?.path();
-            let webview2_loader_path = path
+            let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+              continue;
+            };
+            if name.starts_with("webview2-com-sys-") {
+              unit_dirs.push(path);
+            } else if name == "webview2-com-sys" {
+              for entry in fs::read_dir(&path)? {
+                unit_dirs.push(entry?.path());
+              }
+            }
+          }
+          for unit_dir in unit_dirs {
+            let webview2_loader_path = unit_dir
               .join("out")
               .join(target_arch)
               .join("WebView2Loader.dll");
-            if path.to_string_lossy().contains("webview2-com-sys") && webview2_loader_path.exists()
-            {
+            if webview2_loader_path.exists() {
               fs::copy(webview2_loader_path, target_dir.join("WebView2Loader.dll"))?;
               break;
             }
@@ -755,7 +1051,7 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
         }
       }
       "msvc" if static_vc_runtime => {
-        static_vcruntime::build();
+        static_vcruntime::metabuild();
       }
       _ => (),
     }
@@ -766,6 +1062,73 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
     if codegen.config_path.is_none() {
       codegen.config_path = attributes.config_path;
     }
+    codegen.try_build()?;
+  }
+
+  Ok(())
+}
+
+/// Runs only the build time helpers that `tauri::generate_context!` (or
+/// [`CodegenContext`](https://docs.rs/tauri-build/latest/tauri_build/struct.CodegenContext.html))
+/// consumes, without staging any application artifacts.
+///
+/// Use this from the build script of a package that expands the context once
+/// and shares it with the rest of the workspace, so the expensive context
+/// codegen re-runs only when its real inputs change — the Tauri configuration,
+/// the capability files, and the permission manifests — instead of on every
+/// source edit of the application crate:
+///
+/// ```rust,no_run
+/// tauri_build::try_build_context(
+///   tauri_build::ContextAttributes::new()
+///     .app_manifest(tauri_build::AppManifest::new().commands(&["greet"])),
+/// )
+/// .expect("failed to run tauri-build");
+/// ```
+///
+/// This emits the `dev`/`desktop`/`mobile` cfg aliases and the
+/// `TAURI_ENV_TARGET_TRIPLE` environment variable, parses the Tauri
+/// configuration (declaring each config file as a build script input), and
+/// writes the resolved Access Control List artifacts and the global API script
+/// list to `OUT_DIR`.
+///
+/// It deliberately skips everything that belongs to the package owning the
+/// executable: Android project mutation, external binary staging, macOS
+/// framework staging, Windows resource compilation, and platform-specific link
+/// and deployment configuration. That package must keep calling [`build()`] or
+/// [`try_build`] from its own build script.
+///
+/// Everything path-shaped — the config files, the capabilities glob, the
+/// permission files — is resolved against the process working directory, just
+/// like [`try_build`]. A package that holds the context for an application in
+/// another directory should `std::env::set_current_dir` into the application's
+/// Tauri directory before calling this.
+pub fn try_build_context(attributes: ContextAttributes) -> Result<()> {
+  println!("cargo:rerun-if-env-changed=TAURI_CONFIG");
+
+  let target_os = env::var_os("CARGO_CFG_TARGET_OS").unwrap();
+  let mobile = target_os == "ios" || target_os == "android";
+  cfg_alias("desktop", !mobile);
+  cfg_alias("mobile", mobile);
+  cfg_alias("dev", is_dev());
+
+  let target_triple = env::var("TARGET").unwrap();
+  let target = tauri_utils::platform::Target::from_triple(&target_triple);
+
+  let config = parse_tauri_config(target, &env::current_dir().unwrap())?;
+
+  let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+
+  acl::build(&out_dir, target, &config, &attributes)?;
+
+  tauri_utils::plugin::save_global_api_scripts_paths(&out_dir, None);
+
+  println!("cargo:rustc-env=TAURI_ENV_TARGET_TRIPLE={target_triple}");
+  // when running codegen in this build script, we need to access the env var directly
+  unsafe { env::set_var("TAURI_ENV_TARGET_TRIPLE", &target_triple) };
+
+  #[cfg(feature = "codegen")]
+  if let Some(codegen) = attributes.codegen {
     codegen.try_build()?;
   }
 
@@ -798,32 +1161,43 @@ mod tests {
   use std::path::Path;
 
   #[test]
-  fn target_dir_from_stable_out_dir() {
+  fn context_attributes_collect_acl_inputs() {
+    let attributes = crate::ContextAttributes::new()
+      .capabilities_path_pattern("./caps/**/*")
+      .plugin("inlined", crate::InlinedPlugin::new().commands(&["cmd"]))
+      .app_manifest(crate::AppManifest::new().commands(&["greet"]));
+
+    assert_eq!(attributes.capabilities_path_pattern, Some("./caps/**/*"));
+    assert!(attributes.inlined_plugins.contains_key("inlined"));
+  }
+
+  #[test]
+  fn build_profile_dir_from_stable_out_dir() {
     let out_dir = Path::new("/app/target/debug/build/app-63ba68eead531e35/out");
 
     assert_eq!(
-      crate::target_dir_from_out_dir(out_dir),
+      crate::build_profile_dir_from_out_dir(out_dir),
       Some(Path::new("/app/target/debug"))
     );
   }
 
   #[test]
-  fn target_dir_from_nightly_out_dir() {
+  fn build_profile_dir_from_nightly_out_dir() {
     let out_dir = Path::new("/app/target/debug/build/app/63ba68eead531e35/out");
 
     assert_eq!(
-      crate::target_dir_from_out_dir(out_dir),
+      crate::build_profile_dir_from_out_dir(out_dir),
       Some(Path::new("/app/target/debug"))
     );
   }
 
   #[test]
-  fn target_dir_from_out_dir_with_triple() {
+  fn build_profile_dir_from_out_dir_with_triple() {
     let out_dir =
       Path::new("/app/target/aarch64-apple-darwin/release/build/app/63ba68eead531e35/out");
 
     assert_eq!(
-      crate::target_dir_from_out_dir(out_dir),
+      crate::build_profile_dir_from_out_dir(out_dir),
       Some(Path::new("/app/target/aarch64-apple-darwin/release"))
     );
   }
@@ -869,6 +1243,7 @@ mod tests {
   }
 
   #[test]
+  #[serial_test::serial]
   fn static_vc_runtime_chain() {
     // 1. Nothing is set, should default to true
     let config = tauri_utils::config::Config::default();

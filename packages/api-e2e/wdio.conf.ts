@@ -4,8 +4,11 @@
 
 import path from 'node:path'
 import fs from 'node:fs'
+import net from 'node:net'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { SevereServiceError } from 'webdriverio'
+import exitHook, { gracefulExit } from 'exit-hook'
 import { waitTauriDriverReady } from '@crabnebula/tauri-driver'
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -13,11 +16,25 @@ const repoRoot = path.resolve(dirname, '..', '..')
 const appDir = path.join(repoRoot, 'examples', 'api')
 const targetDir = process.env.CARGO_TARGET_DIR ?? path.join(repoRoot, 'target')
 
+// The webview runtime the app is built with: `wry` (the system webview, the
+// example's default) or `cef` (Chromium Embedded Framework, the example's `cef`
+// feature). Both builds land at the same output path, so a binary reused through
+// E2E_SKIP_BUILD must have been built for the selected runtime.
+const runtime = process.env.E2E_RUNTIME ?? 'wry'
+if (runtime !== 'wry' && runtime !== 'cef') {
+  throw new Error(`E2E_RUNTIME must be "wry" or "cef", got "${runtime}"`)
+}
+
 // macOS has no native WebDriver for WKWebView, so the CrabNebula Webdriver
 // (backed by tauri-plugin-automation + the test-runner-backend) is required there.
-// It can be opted into on the other platforms via E2E_CN_WEBDRIVER for parity.
+// The native drivers tauri-driver spawns elsewhere (WebKitWebDriver, msedgedriver)
+// only speak to the system webview, so a CEF app needs it on every platform: the
+// automation plugin drives the app through Tauri's own IPC and is runtime-agnostic.
+// It can be opted into for wry on Linux/Windows via E2E_CN_WEBDRIVER for parity.
 const useCrabNebulaWebdriver =
-  process.platform === 'darwin' || !!process.env.E2E_CN_WEBDRIVER
+  process.platform === 'darwin'
+  || runtime === 'cef'
+  || !!process.env.E2E_CN_WEBDRIVER
 
 // Path passed to the driver as `tauri:options.application`.
 const application =
@@ -28,6 +45,8 @@ const application =
       ? path.join(targetDir, 'debug', 'api.exe')
       : path.join(targetDir, 'debug', 'api'))
 
+const tauriDriverPort = 4444
+
 let tauriDriver: ChildProcess | undefined
 let killedTauriDriver = false
 let testRunnerBackend: ChildProcess | undefined
@@ -35,7 +54,7 @@ let killedTestRunnerBackend = false
 
 export const config: WebdriverIO.Config = {
   hostname: '127.0.0.1',
-  port: 4444,
+  port: tauriDriverPort,
   specs: ['./test/specs/**/*.spec.ts'],
   // The driver spawns a single app instance and speaks WebDriver to it, so the
   // suite must run serially.
@@ -56,13 +75,17 @@ export const config: WebdriverIO.Config = {
   connectionRetryCount: 0,
   specFileRetries: Number(process.env.E2E_SPEC_RETRIES ?? 0),
 
+  // Every failure here is a `SevereServiceError`: wdio merely logs a plain error
+  // thrown by a launcher hook and starts the workers anyway, which would then
+  // drive whatever binary happens to sit at the output path (or time out on a
+  // missing one) instead of failing on the actual cause.
   onPrepare: async () => {
     // The example resolves `@tauri-apps/api` from `packages/api/dist`, and its
     // frontend build (vite) needs it too. Fail early with a clear message.
     if (
       !fs.existsSync(path.join(repoRoot, 'packages', 'api', 'dist', 'index.js'))
     ) {
-      throw new Error(
+      throw new SevereServiceError(
         'packages/api/dist is missing — run `pnpm build:api` at the repo root before the e2e suite.'
       )
     }
@@ -91,7 +114,16 @@ export const config: WebdriverIO.Config = {
         overrideConfig,
         ...(process.platform === 'darwin'
           ? ['--bundles', 'app'] // the .app bundle is needed for tauri:options
-          : ['--no-bundle'])
+          : ['--no-bundle']),
+        // The example picks its runtime through Cargo features and defaults to
+        // `wry`, so CEF needs the default set off as well. `--no-default-features`
+        // is a cargo flag, which the CLI forwards from after `--`. The CLI detects
+        // the runtime from the enabled features and ships the CEF framework and
+        // helper apps in the macOS bundle; on Linux/Windows the cef build script
+        // lays the distribution out next to the bare binary in the target dir.
+        ...(runtime === 'cef'
+          ? ['--features', 'cef', '--', '--no-default-features']
+          : [])
       ]
       const build = spawnSync('pnpm', buildArgs, {
         cwd: appDir,
@@ -99,22 +131,43 @@ export const config: WebdriverIO.Config = {
         shell: true
       })
       if (build.status !== 0) {
-        throw new Error(
+        throw new SevereServiceError(
           `\`pnpm ${buildArgs.join(' ')}\` failed with status ${build.status}`
         )
       }
     }
 
     if (!fs.existsSync(application)) {
-      throw new Error(
+      throw new SevereServiceError(
         `app not found at ${application} — build it (unset E2E_SKIP_BUILD) or point E2E_APP_PATH at an existing build.`
+      )
+    }
+
+    // A CEF app on macOS only runs from a bundle that carries the framework: the
+    // executable aborts loading it otherwise. A stale CLI build (one predating the
+    // bundler's runtime detection) produces exactly such a bundle without failing,
+    // so catch it here rather than as an opaque driver timeout.
+    if (
+      runtime === 'cef'
+      && process.platform === 'darwin'
+      && !fs.existsSync(
+        path.join(
+          application,
+          'Contents',
+          'Frameworks',
+          'Chromium Embedded Framework.framework'
+        )
+      )
+    ) {
+      throw new SevereServiceError(
+        `${application} does not bundle the CEF framework — it was not built for the CEF runtime (or by a CLI that predates it: run \`pnpm build:cli\` and rebuild).`
       )
     }
 
     if (useCrabNebulaWebdriver) {
       if (!process.env.CN_API_KEY) {
-        throw new Error(
-          'CN_API_KEY is required for the CrabNebula Webdriver (mandatory on macOS, or when E2E_CN_WEBDRIVER=1).'
+        throw new SevereServiceError(
+          'CN_API_KEY is required for the CrabNebula Webdriver (mandatory on macOS and for E2E_RUNTIME=cef, or when E2E_CN_WEBDRIVER=1).'
         )
       }
       testRunnerBackend = spawn('pnpm', ['exec', 'test-runner-backend'], {
@@ -127,12 +180,12 @@ export const config: WebdriverIO.Config = {
       })
       testRunnerBackend.on('error', (error) => {
         console.error('test-runner-backend error:', error)
-        process.exit(1)
+        gracefulExit(1)
       })
       testRunnerBackend.on('exit', (code) => {
         if (!killedTestRunnerBackend) {
           console.error('test-runner-backend exited with code:', code)
-          process.exit(1)
+          gracefulExit(1)
         }
       })
       const { waitTestRunnerBackendReady } =
@@ -162,12 +215,12 @@ export const config: WebdriverIO.Config = {
     })
     tauriDriver.on('error', (error) => {
       console.error('tauri-driver error:', error)
-      process.exit(1)
+      gracefulExit(1)
     })
     tauriDriver.on('exit', (code) => {
       if (!killedTauriDriver) {
         console.error('tauri-driver exited with code:', code)
-        process.exit(1)
+        gracefulExit(1)
       }
     })
     await waitTauriDriverReady()
@@ -183,8 +236,8 @@ export const config: WebdriverIO.Config = {
     await browser.waitUntil(
       async () => {
         try {
-          return (await browser.executeAsync(
-            'var done = arguments[arguments.length - 1]; done(typeof window.__TAURI__ !== "undefined");'
+          return (await browser.execute(
+            'return typeof window.__TAURI__ !== "undefined";'
           )) as boolean
         } catch {
           // A command issued mid-navigation can fail on a stale execution
@@ -223,14 +276,16 @@ function killProcessTree(
   signal: NodeJS.Signals = 'SIGTERM'
 ): void {
   const pid = child?.pid
-  if (!pid || child?.exitCode !== null) return
+  if (!pid) return
   if (process.platform === 'win32') {
+    if (child?.exitCode !== null) return
     spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], {
       stdio: 'ignore'
     })
   } else {
     try {
-      // Negative pid targets the whole process group (see `detached` above).
+      // Negative pid targets the whole process group (see `detached` above),
+      // which can outlive the shell we hold a handle to.
       process.kill(-pid, signal)
     } catch {
       try {
@@ -242,55 +297,56 @@ function killProcessTree(
   }
 }
 
+/**
+ * Stops the driver and waits for its port to be free. Waiting on the child alone
+ * is not enough: it is only the shell wrapper, and tauri-driver can survive a
+ * SIGTERM to its process group when running on Node.js 26.
+ */
 async function closeTauriDriver(): Promise<void> {
   killedTauriDriver = true
   const driver = tauriDriver
   tauriDriver = undefined
-  if (!driver || driver.exitCode !== null) return
-  const exited = new Promise<void>((resolve) =>
-    driver.once('exit', () => resolve())
-  )
+  if (!driver) return
   killProcessTree(driver)
-  // Give it a moment to release the port, then escalate to SIGKILL.
-  let timer: ReturnType<typeof setTimeout> | undefined
-  await Promise.race([
-    exited,
-    new Promise<void>((resolve) => {
-      timer = setTimeout(() => {
-        killProcessTree(driver, 'SIGKILL')
-        resolve()
-      }, 5000)
+  if (await waitForDriverPortRelease(2000)) return
+  killProcessTree(driver, 'SIGKILL')
+  if (!(await waitForDriverPortRelease(5000))) {
+    throw new Error(`port ${tauriDriverPort} is still in use`)
+  }
+}
+
+async function waitForDriverPortRelease(timeout: number): Promise<boolean> {
+  const deadline = Date.now() + timeout
+  while (await isDriverPortInUse()) {
+    if (Date.now() >= deadline) return false
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  return true
+}
+
+function isDriverPortInUse(): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect(tauriDriverPort, '127.0.0.1')
+    socket.once('connect', () => {
+      socket.destroy()
+      resolve(true)
     })
-  ])
-  if (timer) clearTimeout(timer)
+    socket.once('error', () => resolve(false))
+  })
 }
 
 function closeAll() {
   killedTauriDriver = true
-  killProcessTree(tauriDriver)
+  // This runs on shutdown, so there is no time to escalate from SIGTERM.
+  killProcessTree(tauriDriver, 'SIGKILL')
   tauriDriver = undefined
   killedTestRunnerBackend = true
   killProcessTree(testRunnerBackend)
   testRunnerBackend = undefined
 }
 
-function onShutdown(fn: () => void) {
-  const cleanup = () => {
-    try {
-      fn()
-    } finally {
-      process.exit()
-    }
-  }
-  for (const signal of [
-    'exit',
-    'SIGINT',
-    'SIGTERM',
-    'SIGHUP',
-    'SIGBREAK'
-  ] as const) {
-    process.on(signal, cleanup)
-  }
-}
-
-onShutdown(closeAll)
+// Share WebdriverIO's exit-hook lifecycle so its asynchronous cleanup can finish.
+exitHook(closeAll)
+// exit-hook already handles SIGINT and SIGTERM.
+process.once('SIGHUP', () => gracefulExit(129))
+process.once('SIGBREAK', () => gracefulExit(149))

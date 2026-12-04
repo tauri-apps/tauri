@@ -7,8 +7,8 @@
 
 use tauri_runtime::{
   DeviceEventFilter, Error, EventLoopProxy, ExitRequestedEventAction, Icon, ProgressBarState,
-  Result, RunEvent, Runtime, RuntimeHandle, RuntimeInitArgs, UserAttentionType, UserEvent,
-  WebviewDispatch, WindowDispatch, WindowEventId,
+  Result, RunEvent, Runtime, RuntimeHandle, RuntimeInitArgs, RuntimeInitAttrs, UserAttentionType,
+  UserEvent, WebviewDispatch, WindowDispatch,
   dpi::{PhysicalPosition, PhysicalSize, Position, Size},
   monitor::Monitor,
   webview::{DetachedWebview, PendingWebview},
@@ -61,8 +61,6 @@ pub struct RuntimeContext {
   main_thread_id: std::thread::ThreadId,
   next_window_id: Arc<AtomicU32>,
   next_webview_id: Arc<AtomicU32>,
-  next_window_event_id: Arc<AtomicU32>,
-  next_webview_event_id: Arc<AtomicU32>,
 }
 
 // SAFETY: we ensure this type is only used on the main thread.
@@ -75,11 +73,11 @@ unsafe impl Sync for RuntimeContext {}
 
 impl RuntimeContext {
   fn send_message(&self, message: Message) -> Result<()> {
-    if std::thread::current().id() == self.main_thread_id {
-      if let Message::Task(task) = message {
-        task();
-        return Ok(());
-      }
+    if std::thread::current().id() == self.main_thread_id
+      && let Message::Task(task) = message
+    {
+      task();
+      return Ok(());
     }
     if self.is_running.load(Ordering::Relaxed) {
       self
@@ -103,14 +101,6 @@ impl RuntimeContext {
 
   fn next_webview_id(&self) -> u32 {
     self.next_webview_id.fetch_add(1, Ordering::Relaxed)
-  }
-
-  fn next_window_event_id(&self) -> WindowEventId {
-    self.next_window_event_id.fetch_add(1, Ordering::Relaxed)
-  }
-
-  fn next_webview_event_id(&self) -> WindowEventId {
-    self.next_webview_event_id.fetch_add(1, Ordering::Relaxed)
   }
 }
 
@@ -151,6 +141,14 @@ impl<T: UserEvent> RuntimeHandle<T> for MockRuntimeHandle {
     unimplemented!()
   }
 
+  fn custom_scheme_url(&self, scheme: &str, _https: bool) -> String {
+    format!("{scheme}://localhost")
+  }
+
+  fn webview_version(&self) -> Result<String> {
+    Ok("0.0.0".into())
+  }
+
   /// Create a new webview window.
   fn create_window<F: Fn(RawWindow<'_>) + Send + 'static>(
     &self,
@@ -173,17 +171,21 @@ impl<T: UserEvent> RuntimeHandle<T> for MockRuntimeHandle {
       },
     );
 
-    let webview = webview_id.map(|id| DetachedWindowWebview {
-      webview: DetachedWebview {
-        label: pending.label.clone(),
-        dispatcher: MockWebviewDispatcher {
-          id,
-          context: self.context.clone(),
-          url: Arc::new(Mutex::new(pending.webview.unwrap().url)),
-          last_evaluated_script: Default::default(),
+    let webview = webview_id.map(|id| {
+      let w = pending.webview.as_ref().unwrap();
+      DetachedWindowWebview {
+        webview: DetachedWebview {
+          label: pending.label.clone(),
+          dispatcher: MockWebviewDispatcher {
+            id,
+            context: self.context.clone(),
+            url: Arc::new(Mutex::new(w.url.clone())),
+            last_evaluated_script: Default::default(),
+          },
         },
-      },
-      use_https_scheme: false,
+        use_https_scheme: w.webview_attributes.use_https_scheme,
+        devtools: w.webview_attributes.devtools,
+      }
     });
 
     Ok(DetachedWindow {
@@ -318,6 +320,25 @@ impl<T: UserEvent> RuntimeHandle<T> for MockRuntimeHandle {
     todo!()
   }
 
+  #[cfg(any(target_os = "macos", target_os = "ios", windows))]
+  fn fetch_profile_identifiers<F: FnOnce(Vec<[u8; 16]>) + Send + 'static>(
+    &self,
+    data_directories: Vec<std::path::PathBuf>,
+    cb: F,
+  ) -> Result<()> {
+    todo!()
+  }
+
+  #[cfg(any(target_os = "macos", target_os = "ios", windows))]
+  fn remove_profile<F: FnOnce(Result<()>) + Send + 'static>(
+    &self,
+    data_directories: Vec<std::path::PathBuf>,
+    profile_identifier: [u8; 16],
+    cb: F,
+  ) -> Result<()> {
+    todo!()
+  }
+
   fn cursor_position(&self) -> Result<PhysicalPosition<f64>> {
     Ok(PhysicalPosition::new(0.0, 0.0))
   }
@@ -432,11 +453,6 @@ impl WindowBuilder for MockWindowBuilder {
     self
   }
 
-  #[cfg(any(not(target_os = "macos"), feature = "macos-private-api"))]
-  #[cfg_attr(
-    docsrs,
-    doc(cfg(any(not(target_os = "macos"), feature = "macos-private-api")))
-  )]
   fn transparent(self, transparent: bool) -> Self {
     self
   }
@@ -503,7 +519,7 @@ impl WindowBuilder for MockWindowBuilder {
     target_os = "netbsd",
     target_os = "openbsd"
   ))]
-  fn transient_for(self, parent: &impl gtk::glib::IsA<gtk::Window>) -> Self {
+  fn transient_for(self, parent: *mut std::ffi::c_void) -> Self {
     self
   }
 
@@ -558,6 +574,11 @@ impl WindowBuilder for MockWindowBuilder {
     self
   }
 
+  #[cfg(target_os = "android")]
+  fn activity_id(self, _activity_id: i32) -> Self {
+    self
+  }
+
   #[cfg(target_os = "ios")]
   fn requested_by_scene_identifier<S: Into<String>>(self, _identifier: S) -> Self {
     self
@@ -571,24 +592,32 @@ impl<T: UserEvent> WebviewDispatch<T> for MockWebviewDispatcher {
     self.context.send_message(Message::Task(Box::new(f)))
   }
 
-  fn on_webview_event<F: Fn(&tauri_runtime::window::WebviewEvent) + Send + 'static>(
-    &self,
-    f: F,
-  ) -> tauri_runtime::WebviewEventId {
-    self.context.next_window_event_id()
-  }
-
-  fn with_webview<F: FnOnce(Box<dyn std::any::Any>) + Send + 'static>(&self, f: F) -> Result<()> {
+  fn with_webview<F: FnOnce(()) + Send + 'static>(&self, _f: F) -> Result<()> {
     Ok(())
   }
 
-  #[cfg(any(debug_assertions, feature = "devtools"))]
+  #[cfg(target_os = "ios")]
+  fn with_ios_webview<F: FnOnce(tauri_runtime::webview::IosWebviewHandle) + Send + 'static>(
+    &self,
+    _f: F,
+  ) -> Result<()> {
+    Ok(())
+  }
+
+  #[cfg(target_os = "android")]
+  fn run_on_android_context<F>(&self, _f: F) -> Result<()>
+  where
+    F: FnOnce(&mut jni::JNIEnv<'_>, &jni::objects::JObject<'_>, &jni::objects::JObject<'_>)
+      + Send
+      + 'static,
+  {
+    Ok(())
+  }
+
   fn open_devtools(&self) {}
 
-  #[cfg(any(debug_assertions, feature = "devtools"))]
   fn close_devtools(&self) {}
 
-  #[cfg(any(debug_assertions, feature = "devtools"))]
   fn is_devtools_open(&self) -> Result<bool> {
     Ok(false)
   }
@@ -645,6 +674,22 @@ impl<T: UserEvent> WebviewDispatch<T> for MockWebviewDispatcher {
 
   fn reload(&self) -> Result<()> {
     Ok(())
+  }
+
+  fn go_back(&self) -> Result<()> {
+    Ok(())
+  }
+
+  fn can_go_back(&self) -> Result<bool> {
+    Ok(false)
+  }
+
+  fn go_forward(&self) -> Result<()> {
+    Ok(())
+  }
+
+  fn can_go_forward(&self) -> Result<bool> {
+    Ok(false)
   }
 
   fn print(&self) -> Result<()> {
@@ -719,10 +764,6 @@ impl<T: UserEvent> WindowDispatch<T> for MockWindowDispatcher {
 
   fn run_on_main_thread<F: FnOnce() + Send + 'static>(&self, f: F) -> Result<()> {
     self.context.send_message(Message::Task(Box::new(f)))
-  }
-
-  fn on_window_event<F: Fn(&WindowEvent) + Send + 'static>(&self, f: F) -> WindowEventId {
-    self.context.next_window_event_id()
   }
 
   fn scale_factor(&self) -> Result<f64> {
@@ -822,7 +863,7 @@ impl<T: UserEvent> WindowDispatch<T> for MockWindowDispatcher {
     target_os = "netbsd",
     target_os = "openbsd"
   ))]
-  fn gtk_window(&self) -> Result<gtk::ApplicationWindow> {
+  fn gtk_window(&self) -> Result<*mut std::ffi::c_void> {
     unimplemented!()
   }
 
@@ -833,7 +874,7 @@ impl<T: UserEvent> WindowDispatch<T> for MockWindowDispatcher {
     target_os = "netbsd",
     target_os = "openbsd"
   ))]
-  fn default_vbox(&self) -> Result<gtk::Box> {
+  fn default_vbox(&self) -> Result<*mut std::ffi::c_void> {
     unimplemented!()
   }
 
@@ -905,17 +946,21 @@ impl<T: UserEvent> WindowDispatch<T> for MockWindowDispatcher {
       },
     );
 
-    let webview = webview_id.map(|id| DetachedWindowWebview {
-      webview: DetachedWebview {
-        label: pending.label.clone(),
-        dispatcher: MockWebviewDispatcher {
-          id,
-          context: self.context.clone(),
-          url: Arc::new(Mutex::new(pending.webview.unwrap().url)),
-          last_evaluated_script: Default::default(),
+    let webview = webview_id.map(|id| {
+      let w = pending.webview.as_ref().unwrap();
+      DetachedWindowWebview {
+        webview: DetachedWebview {
+          label: pending.label.clone(),
+          dispatcher: MockWebviewDispatcher {
+            id,
+            context: self.context.clone(),
+            url: Arc::new(Mutex::new(w.url.clone())),
+            last_evaluated_script: Default::default(),
+          },
         },
-      },
-      use_https_scheme: false,
+        use_https_scheme: w.webview_attributes.use_https_scheme,
+        devtools: w.webview_attributes.devtools,
+      }
     });
 
     Ok(DetachedWindow {
@@ -1048,6 +1093,10 @@ impl<T: UserEvent> WindowDispatch<T> for MockWindowDispatcher {
     Ok(())
   }
 
+  fn set_fullscreen_on_monitor(&self, position: PhysicalPosition<f64>) -> Result<()> {
+    Ok(())
+  }
+
   #[cfg(target_os = "macos")]
   fn set_simple_fullscreen(&self, enable: bool) -> Result<()> {
     Ok(())
@@ -1177,8 +1226,6 @@ impl MockRuntime {
       main_thread_id: std::thread::current().id(),
       next_window_id: Default::default(),
       next_webview_id: Default::default(),
-      next_window_event_id: Default::default(),
-      next_webview_event_id: Default::default(),
     };
     Self {
       is_running,
@@ -1188,13 +1235,31 @@ impl MockRuntime {
   }
 }
 
+/// Selects the [`MockRuntime`], e.g. `tauri::Builder::default().runtime(MockRuntimeInitAttrs::default())`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MockRuntimeInitAttrs {}
+
+impl<T: UserEvent> RuntimeInitAttrs<T> for MockRuntimeInitAttrs {
+  type Runtime = MockRuntime;
+}
+
+impl<T: UserEvent> From<MockRuntimeInitAttrs> for tauri_runtime::dynamic::DynRuntimeInitAttrs<T> {
+  fn from(attrs: MockRuntimeInitAttrs) -> Self {
+    Self::new(attrs)
+  }
+}
+
 impl<T: UserEvent> Runtime<T> for MockRuntime {
   type WindowDispatcher = MockWindowDispatcher;
   type WebviewDispatcher = MockWebviewDispatcher;
   type Handle = MockRuntimeHandle;
   type EventLoopProxy = EventProxy;
+  type RuntimeWebviewAttributes = ();
+  type RuntimeInitAttrs = MockRuntimeInitAttrs;
+  type WindowOpener = ();
+  type Webview = ();
 
-  fn new(_args: RuntimeInitArgs) -> Result<Self> {
+  fn new(_args: RuntimeInitArgs<MockRuntimeInitAttrs>) -> Result<Self> {
     Ok(Self::init())
   }
 
@@ -1206,7 +1271,7 @@ impl<T: UserEvent> Runtime<T> for MockRuntime {
     target_os = "netbsd",
     target_os = "openbsd"
   ))]
-  fn new_any_thread(_args: RuntimeInitArgs) -> Result<Self> {
+  fn new_any_thread(_args: RuntimeInitArgs<MockRuntimeInitAttrs>) -> Result<Self> {
     Ok(Self::init())
   }
 
@@ -1241,17 +1306,21 @@ impl<T: UserEvent> Runtime<T> for MockRuntime {
       },
     );
 
-    let webview = webview_id.map(|id| DetachedWindowWebview {
-      webview: DetachedWebview {
-        label: pending.label.clone(),
-        dispatcher: MockWebviewDispatcher {
-          id,
-          context: self.context.clone(),
-          url: Arc::new(Mutex::new(pending.webview.unwrap().url)),
-          last_evaluated_script: Default::default(),
+    let webview = webview_id.map(|id| {
+      let w = pending.webview.as_ref().unwrap();
+      DetachedWindowWebview {
+        webview: DetachedWebview {
+          label: pending.label.clone(),
+          dispatcher: MockWebviewDispatcher {
+            id,
+            context: self.context.clone(),
+            url: Arc::new(Mutex::new(w.url.clone())),
+            last_evaluated_script: Default::default(),
+          },
         },
-      },
-      use_https_scheme: false,
+        use_https_scheme: w.webview_attributes.use_https_scheme,
+        devtools: w.webview_attributes.devtools,
+      }
     });
 
     Ok(DetachedWindow {
@@ -1313,6 +1382,10 @@ impl<T: UserEvent> Runtime<T> for MockRuntime {
 
   #[cfg(target_os = "macos")]
   #[cfg_attr(docsrs, doc(cfg(target_os = "macos")))]
+  fn set_activate_ignoring_other_apps(&mut self, ignore: bool) {}
+
+  #[cfg(target_os = "macos")]
+  #[cfg_attr(docsrs, doc(cfg(target_os = "macos")))]
   fn show(&self) {}
 
   #[cfg(target_os = "macos")]
@@ -1356,13 +1429,17 @@ impl<T: UserEvent> Runtime<T> for MockRuntime {
             if let Some(label) = label {
               let (tx, rx) = channel();
               callback(RunEvent::WindowEvent {
-                label,
+                label: label.clone(),
                 event: WindowEvent::CloseRequested { signal_tx: tx },
               });
 
               let should_prevent = matches!(rx.try_recv(), Ok(true));
               if !should_prevent {
                 self.context.windows.borrow_mut().remove(&id);
+                callback(RunEvent::WindowEvent {
+                  label,
+                  event: WindowEvent::Destroyed,
+                });
 
                 let is_empty = self.context.windows.borrow().is_empty();
                 if is_empty {
@@ -1380,8 +1457,19 @@ impl<T: UserEvent> Runtime<T> for MockRuntime {
             }
           }
           Message::DestroyWindow(id) => {
-            let removed = self.context.windows.borrow_mut().remove(&id).is_some();
-            if removed {
+            let label = self
+              .context
+              .windows
+              .borrow()
+              .get(&id)
+              .map(|w| w.label.clone());
+            if let Some(label) = label {
+              self.context.windows.borrow_mut().remove(&id);
+              callback(RunEvent::WindowEvent {
+                label,
+                event: WindowEvent::Destroyed,
+              });
+
               let is_empty = self.context.windows.borrow().is_empty();
               if is_empty {
                 let (tx, rx) = channel();

@@ -1,6 +1,6 @@
 [package]
 name = "tauri-runtime"
-version = "2.11.3"
+version = "3.0.0-alpha.5"
 description = "Runtime for Tauri applications"
 exclude = ["CHANGELOG.md", "/target"]
 authors.workspace = true
@@ -38,13 +38,6 @@ cookie = "0.18"
 version = "0.62"
 features = ["Win32_Foundation", "Win32_System_WinRT"]
 
-[target."cfg(windows)".dependencies]
-webview2-com = "0.39"
-
-[target."cfg(any(target_os = \"linux\", target_os = \"dragonfly\", target_os = \"freebsd\", target_os = \"openbsd\", target_os = \"netbsd\"))".dependencies]
-gtk = { version = "0.18", features = ["v3_24"] }
-webkit2gtk = { version = "=2.0", features = ["v2_40"] }
-
 [target."cfg(target_os = \"android\")".dependencies]
 jni = "0.21"
 
@@ -59,16 +52,10 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
 
 [target."cfg(target_os = \"macos\")".dependencies]
 url = "2"
-objc2 = "0.6"
-objc2-web-kit = { version = "0.3.2", default-features = false, features = [
-  "objc2-app-kit",
-  "WKWebView",
-  "WKWebViewConfiguration",
-] }
 
 [features]
+default = []
 devtools = []
-macos-private-api = []
 
 [lints]
 workspace = true

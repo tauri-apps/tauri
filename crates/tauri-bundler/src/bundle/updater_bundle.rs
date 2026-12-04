@@ -62,16 +62,14 @@ fn bundle_update_macos(bundles: &[Bundle]) -> crate::Result<Vec<PathBuf>> {
         .find(|path| path.extension() == Some(OsStr::new("app")))
     })
   {
-    // add .tar.gz to our path
-    let osx_archived = format!("{}.tar.gz", source_path.display());
-    let osx_archived_path = PathBuf::from(&osx_archived);
+    let osx_archived_path = source_path.with_added_extension("tar.gz");
 
     // Create our gzip file (need to send parent)
     // as we walk the source directory (source isnt added)
     create_tar(source_path, &osx_archived_path)
       .with_context(|| "Failed to tar.gz update directory")?;
 
-    log::info!(action = "Bundling"; "{} ({})", osx_archived, display_path(&osx_archived_path));
+    log::info!(action = "Bundling"; "{} ({})", osx_archived_path.display(), display_path(&osx_archived_path));
 
     Ok(vec![osx_archived_path])
   } else {
@@ -98,15 +96,13 @@ fn bundle_update_linux(bundles: &[Bundle]) -> crate::Result<Vec<PathBuf>> {
         .find(|path| path.extension() == Some(OsStr::new("AppImage")))
     })
   {
-    // add .tar.gz to our path
-    let appimage_archived = format!("{}.tar.gz", source_path.display());
-    let appimage_archived_path = PathBuf::from(&appimage_archived);
+    let appimage_archived_path = source_path.with_added_extension("tar.gz");
 
     // Create our gzip file
     create_tar(source_path, &appimage_archived_path)
       .with_context(|| "Failed to tar.gz update directory")?;
 
-    log::info!(action = "Bundling"; "{} ({})", appimage_archived, display_path(&appimage_archived_path));
+    log::info!(action = "Bundling"; "{} ({})", appimage_archived_path.display(), display_path(&appimage_archived_path));
 
     Ok(vec![appimage_archived_path])
   } else {
@@ -139,8 +135,9 @@ fn bundle_update_windows(settings: &Settings, bundles: &[Bundle]) -> crate::Resu
     Ok(())
   };
 
+  // installers that ship the WebView2 installer are rebuilt with the download bootstrapper for the updater package
   if matches!(
-    settings.windows().webview_install_mode,
+    settings.webview_install_mode(),
     WebviewInstallMode::OfflineInstaller { .. } | WebviewInstallMode::EmbedBootstrapper { .. }
   ) {
     rebuild_installers()?;
@@ -171,18 +168,18 @@ fn bundle_update_windows(settings: &Settings, bundles: &[Bundle]) -> crate::Resu
       source_path
         .components()
         .fold((PathBuf::new(), String::new()), |(mut p, mut b), c| {
-          if let std::path::Component::Normal(name) = c {
-            if let Some(name) = name.to_str() {
-              // installers bundled for updater should be put in a directory named `${bundle_name}-updater`
-              if name == WIX_UPDATER_OUTPUT_FOLDER_NAME || name == NSIS_UPDATER_OUTPUT_FOLDER_NAME {
-                b = name.strip_suffix("-updater").unwrap().to_string();
-                p.push(&b);
-                return (p, b);
-              }
+          if let std::path::Component::Normal(name) = c
+            && let Some(name) = name.to_str()
+          {
+            // installers bundled for updater should be put in a directory named `${bundle_name}-updater`
+            if name == WIX_UPDATER_OUTPUT_FOLDER_NAME || name == NSIS_UPDATER_OUTPUT_FOLDER_NAME {
+              b = name.strip_suffix("-updater").unwrap().to_string();
+              p.push(&b);
+              return (p, b);
+            }
 
-              if name == WIX_OUTPUT_FOLDER_NAME || name == NSIS_OUTPUT_FOLDER_NAME {
-                b = name.to_string();
-              }
+            if name == WIX_OUTPUT_FOLDER_NAME || name == NSIS_OUTPUT_FOLDER_NAME {
+              b = name.to_string();
             }
           }
           p.push(c);

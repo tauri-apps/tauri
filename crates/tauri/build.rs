@@ -19,6 +19,7 @@ const PLUGINS: &[(&str, &[(&str, bool)])] = &[
     "core:path",
     &[
       ("resolve_directory", true),
+      ("resolve_external_bin", true),
       ("resolve", true),
       ("normalize", true),
       ("join", true),
@@ -99,6 +100,7 @@ const PLUGINS: &[(&str, &[(&str, bool)])] = &[
       ("set_max_size", false),
       ("set_position", false),
       ("set_fullscreen", false),
+      ("set_fullscreen_on_monitor", false),
       ("set_simple_fullscreen", false),
       ("set_focus", false),
       ("set_focusable", false),
@@ -158,8 +160,11 @@ const PLUGINS: &[(&str, &[(&str, bool)])] = &[
       ("identifier", true),
       ("app_show", false),
       ("app_hide", false),
+      ("exit", false),
       ("fetch_data_store_identifiers", false),
       ("remove_data_store", false),
+      ("fetch_profile_identifiers", false),
+      ("remove_profile", false),
       ("default_window_icon", false),
       ("set_app_theme", false),
       ("set_dock_visibility", false),
@@ -219,9 +224,14 @@ const PLUGINS: &[(&str, &[(&str, bool)])] = &[
       ("set_title", true),
       ("set_visible", true),
       ("set_temp_dir_path", true),
+      ("set_icon_templated", true),
+      ("set_native_icon", true),
+      ("set_show_menu_on_left_click", true),
+      ("set_show_menu_on_right_click", true),
+      ("show_menu", true),
+      // TODO: Remove in v3
       ("set_icon_as_template", true),
       ("set_icon_with_as_template", true),
-      ("set_show_menu_on_left_click", true),
     ],
   ),
 ];
@@ -259,7 +269,22 @@ fn main() {
   alias("desktop", !mobile);
   alias("mobile", mobile);
 
-  let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+  // the `gtk` crate alias (`gtk` 0.18 for GTK3, `gtk4` for GTK4) only exists when one of the
+  // GTK features is enabled, so every `gtk::` usage must be gated on this alias instead of
+  // just on the target OS.
+  let gtk_target = matches!(
+    target_os.to_str().unwrap(),
+    "linux" | "dragonfly" | "freebsd" | "netbsd" | "openbsd"
+  );
+  let gtk3 = has_feature(&mut checked_features, "gtk3");
+  let gtk4 = has_feature(&mut checked_features, "gtk4");
+  let gtk = gtk_target && (gtk3 || gtk4);
+  alias("gtk", gtk);
+  // whether the menu APIs have a platform backend to talk to: muda falls back to a no-op
+  // implementation on Linux/BSD when no GTK version is selected.
+  alias("menu_backend", !mobile && (!gtk_target || gtk));
+
+  let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
   let checked_features_out_path = out_dir.join("checked_features");
   // file is used by a unit test in src/lib.rs to check that the features checked do exist in the Cargo.toml
@@ -346,11 +371,6 @@ fn main() {
     .canonicalize()
     .expect("failed to canonicalize tauri global API script path");
   tauri_utils::plugin::define_global_api_script_path(&tauri_global_scripts);
-  // This should usually be done in `tauri-build`,
-  // but we need to do this here for the examples in this workspace to work as they don't have build scripts
-  if is_tauri_workspace {
-    tauri_utils::plugin::save_global_api_scripts_paths(&out_dir, Some(tauri_global_scripts));
-  }
 
   let permissions = define_permissions(&out_dir);
   tauri_utils::acl::build::generate_allowed_commands(&out_dir, None, permissions).unwrap();

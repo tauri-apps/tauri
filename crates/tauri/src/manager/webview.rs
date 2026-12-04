@@ -3,10 +3,8 @@
 // SPDX-License-Identifier: MIT
 
 use std::{
-  borrow::Cow,
   collections::{HashMap, HashSet},
   fmt,
-  fs::create_dir_all,
   sync::{Arc, Mutex, MutexGuard},
 };
 
@@ -28,10 +26,10 @@ use crate::{
   webview::PageLoadPayload,
 };
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
 use crate::app::OnWebContentProcessTerminate;
 
 use super::{
+  scoped_listener::ScopedEventListeners,
   window::{DRAG_DROP_EVENT, DRAG_ENTER_EVENT, DRAG_LEAVE_EVENT, DRAG_OVER_EVENT, DragDropPayload},
   {AppManager, EmitPayload},
 };
@@ -40,7 +38,7 @@ use super::{
 // and we do not get a secure context without the custom protocol that proxies to the dev server
 // additionally, we need the custom protocol to inject the initialization scripts on Android
 // must also keep in sync with the `let mut response` assignment in prepare_uri_scheme_protocol
-pub(crate) const PROXY_DEV_SERVER: bool = cfg!(all(dev, mobile));
+pub(crate) const PROXY_DEV_SERVER: bool = cfg!(all(dev, any(mobile)));
 
 pub(crate) const PROCESS_IPC_MESSAGE_FN: &str =
   include_str!("../../scripts/process-ipc-message-fn.js");
@@ -76,18 +74,21 @@ pub struct WebviewManager<R: Runtime> {
   /// The permission request hook, invoked when the webview requests a permission.
   pub on_permission_request: Option<Arc<crate::webview::PermissionRequestHandler<R>>>,
   /// The web content process termination hook.
-  #[cfg(any(target_os = "macos", target_os = "ios"))]
   pub on_web_content_process_terminate: Option<Arc<OnWebContentProcessTerminate<R>>>,
   /// The webview protocols available to all webviews.
   pub uri_scheme_protocols: Mutex<HashMap<String, Arc<UriSchemeProtocol<R>>>>,
   /// Webview event listeners to all webviews.
   pub event_listeners: Arc<Vec<GlobalWebviewEventListener<R>>>,
+  /// Webview event listeners to a single webview, registered through
+  /// [`Webview::on_webview_event`].
+  pub(crate) scoped_event_listeners: ScopedEventListeners<WebviewEvent>,
 
   /// The script that initializes the invoke system.
   pub invoke_initialization_script: String,
 
-  /// A runtime generated invoke key.
-  pub(crate) invoke_key: String,
+  /// Data directories of the webviews created so far, where their profiles are stored.
+  #[cfg(windows)]
+  pub(crate) data_directories: Mutex<HashSet<std::path::PathBuf>>,
 }
 
 impl<R: Runtime> fmt::Debug for WebviewManager<R> {
@@ -97,7 +98,6 @@ impl<R: Runtime> fmt::Debug for WebviewManager<R> {
         "invoke_initialization_script",
         &self.invoke_initialization_script,
       )
-      .field("invoke_key", &self.invoke_key)
       .finish()
   }
 }
@@ -130,11 +130,7 @@ impl<R: Runtime> WebviewManager<R> {
   ) -> crate::Result<PendingWebview<EventLoopMessage, R>> {
     let app_manager = manager.manager();
 
-    let plugin_init_scripts = app_manager
-      .plugins
-      .lock()
-      .expect("poisoned plugin store")
-      .initialization_script();
+    let plugin_init_scripts = app_manager.plugins.initialization_script();
 
     let pattern_init = PatternJavascript {
       pattern: (&*app_manager.pattern).into(),
@@ -149,7 +145,7 @@ impl<R: Runtime> WebviewManager<R> {
       isolation_origin: &match &*app_manager.pattern {
         #[cfg(feature = "isolation")]
         crate::Pattern::Isolation { schema, .. } => {
-          crate::pattern::format_real_schema(schema, use_https_scheme)
+          app_manager.custom_scheme_url(schema, use_https_scheme)
         }
         _ => "".to_owned(),
       },
@@ -207,7 +203,9 @@ impl<R: Runtime> WebviewManager<R> {
     if let crate::Pattern::Isolation { schema, .. } = &*app_manager.pattern {
       all_initialization_scripts.push(main_frame_script(
         IsolationJavascript {
-          isolation_src: &crate::pattern::format_real_schema(schema, use_https_scheme),
+          isolation_src: app_manager
+            .custom_scheme_url(schema, use_https_scheme)
+            .as_str(),
           style: tauri_utils::pattern::isolation::IFRAME_STYLE,
         }
         .render_default(&Default::default())?
@@ -229,6 +227,7 @@ impl<R: Runtime> WebviewManager<R> {
 
     let mut registered_scheme_protocols = Vec::new();
 
+    let mut custom_uri_schemes = Vec::new();
     for (uri_scheme, protocol) in &*self.uri_scheme_protocols.lock().unwrap() {
       registered_scheme_protocols.push(uri_scheme.clone());
       let protocol = protocol.clone();
@@ -241,17 +240,19 @@ impl<R: Runtime> WebviewManager<R> {
         };
         (protocol.handler)(context, request, UriSchemeResponder(responder))
       });
+
+      custom_uri_schemes.push(uri_scheme.clone());
     }
 
     let window_url = Url::parse(&pending.url).unwrap();
     let window_origin = if window_url.scheme() == "data" {
       "null".into()
-    } else if (cfg!(windows) || cfg!(target_os = "android"))
-      && window_url.scheme() != "http"
-      && window_url.scheme() != "https"
-    {
-      let https = if use_https_scheme { "https" } else { "http" };
-      format!("{https}://{}.localhost", window_url.scheme())
+    } else if custom_uri_schemes.contains(&window_url.scheme().to_string()) {
+      // when we're referencing a custom scheme, make sure it's using the actual window origin
+      // this will convert tauri://localhost to http://tauri.localhost (or any other scheme format) to match the runtime given URL
+      manager
+        .manager()
+        .custom_scheme_url(window_url.scheme(), use_https_scheme)
     } else if let Some(host) = window_url.host() {
       format!(
         "{}://{}{}",
@@ -268,6 +269,11 @@ impl<R: Runtime> WebviewManager<R> {
 
     if !registered_scheme_protocols.contains(&"tauri".into()) {
       let web_resource_request_handler = pending.web_resource_request_handler.take();
+      // The asset and isolation protocols below take the origin too.
+      #[cfg_attr(
+        not(any(feature = "protocol-asset", feature = "isolation")),
+        allow(clippy::redundant_clone)
+      )]
       let protocol = crate::protocol::tauri::get(
         manager.manager_owned(),
         window_origin.clone(),
@@ -300,11 +306,7 @@ impl<R: Runtime> WebviewManager<R> {
             on_page_load(&w, &payload);
           }
 
-          app_manager_
-            .plugins
-            .lock()
-            .unwrap()
-            .on_page_load(&w, &payload);
+          app_manager_.plugins.on_page_load(&w, &payload);
         }
 
         if let Some(handler) = &on_page_load_handler {
@@ -326,17 +328,16 @@ impl<R: Runtime> WebviewManager<R> {
             }
           }
 
-          if let Some(w) = app_manager_.get_webview(&label_) {
-            if let Some(on_permission_request) = &app_manager_.webview.on_permission_request {
-              return on_permission_request(w, kind);
-            }
+          if let Some(w) = app_manager_.get_webview(&label_)
+            && let Some(on_permission_request) = &app_manager_.webview.on_permission_request
+          {
+            return on_permission_request(w, kind);
           }
 
           crate::webview::PermissionResponse::Default
         }));
     }
 
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
     if pending.on_web_content_process_terminate_handler.is_none() {
       let app_manager_ = manager.manager_owned();
       if app_manager_
@@ -347,13 +348,12 @@ impl<R: Runtime> WebviewManager<R> {
         let label_ = pending.label.clone();
         pending
           .on_web_content_process_terminate_handler
-          .replace(Box::new(move || {
-            if let Some(w) = app_manager_.get_webview(&label_) {
-              if let Some(on_web_content_process_terminate) =
+          .replace(Box::new(move |termination| {
+            if let Some(w) = app_manager_.get_webview(&label_)
+              && let Some(on_web_content_process_terminate) =
                 &app_manager_.webview.on_web_content_process_terminate
-              {
-                on_web_content_process_terminate(&w);
-              }
+            {
+              on_web_content_process_terminate(&w, &termination);
             }
           }));
       }
@@ -420,10 +420,9 @@ impl<R: Runtime> WebviewManager<R> {
 
     #[derive(Template)]
     #[default_template("../../scripts/core.js")]
-    struct CoreJavascript<'a> {
-      os_name: &'a str,
-      protocol_scheme: &'a str,
-      invoke_key: &'a str,
+    struct CoreJavascript {
+      /// The custom scheme URL format of the runtime, with `{protocol}` as the scheme placeholder.
+      custom_scheme_url_template: String,
     }
 
     let freeze_prototype = if app_manager.config.app.security.freeze_prototype {
@@ -436,9 +435,10 @@ impl<R: Runtime> WebviewManager<R> {
       pattern_script,
       ipc_script,
       core_script: &CoreJavascript {
-        os_name: std::env::consts::OS,
-        protocol_scheme: if use_https_scheme { "https" } else { "http" },
-        invoke_key: self.invoke_key(),
+        custom_scheme_url_template: app_manager
+          .custom_scheme_url("{protocol}", use_https_scheme)
+          .trim_end_matches('/')
+          .to_string(),
       }
       .render_default(&Default::default())?
       .into_string(),
@@ -465,12 +465,15 @@ impl<R: Runtime> WebviewManager<R> {
 
     let app_manager = manager.manager();
 
-    #[allow(unused_mut)] // mut url only for the data-url parsing
     let mut url = match &pending.webview_attributes.url {
       WebviewUrl::App(path) => {
         let app_url = app_manager.get_app_url(pending.webview_attributes.use_https_scheme);
-        let url = if PROXY_DEV_SERVER && is_local_network_url(&app_url) {
-          Cow::Owned(Url::parse("tauri://localhost").unwrap())
+        let url = if PROXY_DEV_SERVER
+          && is_local_network_url(&app_url)
+          // only proxy the dev server when we're not using embedded assets
+          && app_manager.assets.iter().next().is_none()
+        {
+          app_manager.tauri_protocol_url(pending.webview_attributes.use_https_scheme)
         } else {
           app_url
         };
@@ -488,17 +491,37 @@ impl<R: Runtime> WebviewManager<R> {
       WebviewUrl::External(url) => {
         let config_url = app_manager.get_app_url(pending.webview_attributes.use_https_scheme);
         let is_app_url = config_url.make_relative(url).is_some();
-        let mut url = url.clone();
-        if is_app_url && PROXY_DEV_SERVER && is_local_network_url(&url) {
-          Url::parse("tauri://localhost").unwrap()
+        if is_app_url
+          && PROXY_DEV_SERVER
+          && is_local_network_url(url)
+          // only proxy the dev server when we're not using embedded assets
+          && app_manager.assets.iter().next().is_none()
+        {
+          app_manager
+            .tauri_protocol_url(pending.webview_attributes.use_https_scheme)
+            .into_owned()
         } else {
-          url
+          url.clone()
         }
       }
 
       WebviewUrl::CustomProtocol(url) => url.clone(),
       _ => unimplemented!(),
     };
+
+    if let Some(origin) = &app_manager.custom_app_origin {
+      // the dev server proxy would fetch the app from the real host
+      if PROXY_DEV_SERVER && app_manager.get_app_url(true).origin() == origin.origin() {
+        return Err(crate::Error::InvalidWebviewUrl(
+          "`app > androidTauriProtocolHostname` requires `build > devUrl` in development",
+        ));
+      }
+      pending
+        .webview_attributes
+        .android_tauri_protocol_hostname
+        .clone_from(&app_manager.config.app.android_tauri_protocol_hostname);
+      url = crate::protocol::with_custom_app_origin(url, origin);
+    }
 
     #[cfg(not(feature = "webview-data-url"))]
     if url.scheme() == "data" {
@@ -508,18 +531,21 @@ impl<R: Runtime> WebviewManager<R> {
     }
 
     #[cfg(feature = "webview-data-url")]
-    if let Some(csp) = app_manager.csp() {
-      if url.scheme() == "data" {
-        if let Ok(data_url) = data_url::DataUrl::process(url.as_str()) {
-          let (body, _) = data_url.decode_to_vec().unwrap();
-          let html = String::from_utf8_lossy(&body).into_owned();
-          // naive way to check if it's an html
-          if html.contains('<') && html.contains('>') {
-            let document = tauri_utils::html2::parse_doc(html);
-            tauri_utils::html2::inject_csp(&document, &csp.to_string());
-            url.set_path(&format!("{},{}", mime::TEXT_HTML, document.html()));
-          }
-        }
+    if let Some(csp) = app_manager.csp()
+      && url.scheme() == "data"
+      && let Ok(data_url) = data_url::DataUrl::process(url.as_str())
+    {
+      let (body, _) = data_url.decode_to_vec().unwrap();
+      let html = String::from_utf8_lossy(&body).into_owned();
+      // naive way to check if it's an html
+      if html.contains('<') && html.contains('>') {
+        let document = tauri_utils::html::parse_doc(html);
+        tauri_utils::html::inject_csp(&document, &csp.to_string());
+        url.set_path(&format!(
+          "{},{}",
+          mime::TEXT_HTML,
+          String::from_utf8_lossy(&tauri_utils::html::serialize_doc(&document))
+        ));
       }
     }
 
@@ -561,22 +587,22 @@ impl<R: Runtime> WebviewManager<R> {
     // but we do respect user-specification
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     if pending.webview_attributes.data_directory.is_none() {
-      let local_app_data = manager.path().resolve(
-        &app_manager.config.identifier,
-        crate::path::BaseDirectory::LocalData,
-      );
-      if let Ok(user_data_dir) = local_app_data {
-        pending.webview_attributes.data_directory = Some(user_data_dir);
+      match manager.path().app_local_data_dir() {
+        Ok(user_data_dir) => pending.webview_attributes.data_directory = Some(user_data_dir),
+        Err(e) => log::error!(
+          "failed to resolve the app local data directory, the webview falls back to its default data directory: {e}"
+        ),
       }
     }
 
-    // make sure the directory is created and available to prevent a panic
+    #[cfg(windows)]
     if let Some(user_data_dir) = &pending.webview_attributes.data_directory {
-      if !user_data_dir.exists() {
-        create_dir_all(user_data_dir)?;
-      }
+      self
+        .data_directories
+        .lock()
+        .unwrap()
+        .insert(user_data_dir.clone());
     }
-
     #[cfg(all(desktop, not(target_os = "windows")))]
     if pending.webview_attributes.zoom_hotkeys_enabled {
       #[derive(Template)]
@@ -603,28 +629,36 @@ impl<R: Runtime> WebviewManager<R> {
     let navigation_handler = pending.navigation_handler.take();
     let app_manager = manager.manager_owned();
     let label = pending.label.clone();
+
+    #[cfg(feature = "isolation")]
+    let isolation_frame_url = if let crate::Pattern::Isolation { schema, .. } = &*pattern {
+      Some(
+        Url::parse(
+          &app_manager.custom_scheme_url(schema, pending.webview_attributes.use_https_scheme),
+        )
+        .unwrap(),
+      )
+    } else {
+      None
+    };
+
     pending.navigation_handler = Some(Box::new(move |url| {
       // always allow navigation events for the isolation iframe and do not emit them for consumers
       #[cfg(feature = "isolation")]
-      if let crate::Pattern::Isolation { schema, .. } = &*pattern {
-        if url.scheme() == schema
-          && url.domain() == Some(crate::pattern::ISOLATION_IFRAME_SRC_DOMAIN)
-        {
-          return true;
-        }
+      if let Some(isolation_frame_url) = &isolation_frame_url
+        && url.scheme() == isolation_frame_url.scheme()
+        && url.domain() == isolation_frame_url.domain()
+      {
+        return true;
       }
-      if let Some(handler) = &navigation_handler {
-        if !handler(url) {
-          return false;
-        }
+      if let Some(handler) = &navigation_handler
+        && !handler(url)
+      {
+        return false;
       }
       let webview = app_manager.webview.webviews_lock().get(&label).cloned();
       if let Some(w) = webview {
-        app_manager
-          .plugins
-          .lock()
-          .expect("poisoned plugin store")
-          .on_navigation(&w, url)
+        app_manager.plugins.on_navigation(&w, url)
       } else {
         true
       }
@@ -638,8 +672,9 @@ impl<R: Runtime> WebviewManager<R> {
     window: Window<R>,
     webview: DetachedWebview<EventLoopMessage, R>,
     use_https_scheme: bool,
+    devtools: Option<bool>,
   ) -> Webview<R> {
-    let webview = Webview::new(window, webview, use_https_scheme);
+    let webview = Webview::new(window, webview, use_https_scheme, devtools);
 
     let webview_event_listeners = self.event_listeners.clone();
     let webview_ = webview.clone();
@@ -660,20 +695,19 @@ impl<R: Runtime> WebviewManager<R> {
     // let plugins know that a new webview has been added to the manager
     let manager = webview.manager_owned();
     let webview_ = webview.clone();
-    // run on main thread so the plugin store doesn't dead lock with the event loop handler in App
+    // plugins receive the created hooks on the main thread
     let _ = webview.run_on_main_thread(move || {
-      manager
-        .plugins
-        .lock()
-        .expect("poisoned plugin store")
-        .webview_created(webview_);
+      manager.plugins.webview_created(webview_);
     });
 
-    #[cfg(all(target_os = "ios", feature = "wry"))]
+    #[cfg(target_os = "ios")]
     {
+      use tauri_runtime::WebviewDispatch;
       webview
-        .with_webview(|w| {
-          unsafe { crate::ios::on_webview_created(w.inner() as _, w.view_controller() as _) };
+        .webview
+        .dispatcher
+        .with_ios_webview(|w| unsafe {
+          crate::ios::on_webview_created(w.webview as _, w.view_controller as _)
         })
         .expect("failed to run on_webview_created hook");
     }
@@ -700,10 +734,6 @@ impl<R: Runtime> WebviewManager<R> {
 
   pub fn labels(&self) -> HashSet<String> {
     self.webviews_lock().keys().cloned().collect()
-  }
-
-  pub(crate) fn invoke_key(&self) -> &str {
-    &self.invoke_key
   }
 }
 

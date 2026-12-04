@@ -23,6 +23,15 @@ use webview::{DetachedWebview, PendingWebview};
 
 /// UI scaling utilities.
 pub mod dpi;
+pub mod dynamic;
+#[cfg(any(
+  target_os = "linux",
+  target_os = "dragonfly",
+  target_os = "freebsd",
+  target_os = "netbsd",
+  target_os = "openbsd"
+))]
+pub mod gtk;
 /// Types useful for interacting with a user's monitors.
 pub mod monitor;
 pub mod webview;
@@ -45,9 +54,6 @@ use http::{
 
 /// Cookie extraction
 pub use cookie::Cookie;
-
-pub type WindowEventId = u32;
-pub type WebviewEventId = u32;
 
 /// Progress bar status.
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -91,6 +97,15 @@ pub enum UserAttentionType {
   Informational,
 }
 
+/// Defines which device events (raw input from mice, keyboards and other HID devices that is not
+/// bound to a specific window) the event loop should deliver to the application.
+///
+/// Listening to device events can be expensive, so the runtime filters them out by default
+/// while the application has no focused window. See [`crate::Runtime::set_device_event_filter`].
+///
+/// ## Platform-specific
+///
+/// - **Linux / macOS / iOS / Android**: Unsupported, device events are always filtered out.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type")]
 pub enum DeviceEventFilter {
@@ -116,16 +131,21 @@ pub enum ResizeDirection {
   West,
 }
 
+/// Errors returned by the webview runtime.
+///
+/// These are surfaced to Tauri applications wrapped in
+/// [`tauri::Error::Runtime`](https://docs.rs/tauri/latest/tauri/enum.Error.html).
+///
+/// This enum is `#[non_exhaustive]`: new variants can be added in minor releases.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
   /// Failed to create webview.
   #[error("failed to create webview: {0}")]
   CreateWebview(Box<dyn std::error::Error + Send + Sync>),
-  // TODO: Make it take an error like `CreateWebview` in v3
   /// Failed to create window.
-  #[error("failed to create window")]
-  CreateWindow,
+  #[error("failed to create window: {0}")]
+  CreateWindow(Box<dyn std::error::Error + Send + Sync>),
   /// The given window label is invalid.
   #[error("Window labels must only include alphanumeric characters, `-`, `/`, `:` and `_`.")]
   InvalidWindowLabel,
@@ -166,8 +186,25 @@ pub enum Error {
   #[cfg(any(target_os = "macos", target_os = "ios"))]
   #[error("failed to remove data store")]
   FailedToRemoveDataStore,
+  /// The profile cannot be removed because a webview is still using it.
+  #[error("profile is in use by webview `{0}`")]
+  ProfileInUse(String),
+  /// Failed to remove the profile directory.
+  #[error("failed to remove profile: {0}")]
+  FailedToRemoveProfile(std::io::Error),
   #[error("Could not find the webview runtime, make sure it is installed")]
   WebviewRuntimeNotInstalled,
+  /// The type-erased runtime was initialized without selecting a concrete runtime.
+  #[error(
+    "no runtime was configured; select one with e.g. `tauri::Builder::default().runtime(tauri_runtime_wry::Wry::default())`"
+  )]
+  RuntimeNotConfigured,
+  /// A runtime-specific value was given to a different runtime than the one it belongs to.
+  #[error("runtime type mismatch: {0}")]
+  RuntimeTypeMismatch(String),
+  /// Failed to determine the webview version.
+  #[error("failed to get the webview version: {0}")]
+  WebviewVersion(Box<dyn std::error::Error + Send + Sync>),
 }
 
 /// Result type.
@@ -182,6 +219,16 @@ pub struct Icon<'a> {
   pub width: u32,
   /// Icon height.
   pub height: u32,
+}
+
+impl<'a> Icon<'a> {
+  pub fn into_owned(self) -> Icon<'static> {
+    Icon {
+      rgba: std::borrow::Cow::Owned(self.rgba.into_owned()),
+      width: self.width,
+      height: self.height,
+    }
+  }
 }
 
 /// A type that can be used as an user event.
@@ -224,7 +271,6 @@ pub enum RunEvent<T: UserEvent> {
   /// This event is useful as a place to put your code that should be run after all state-changing events have been handled and you want to do stuff (updating state, performing calculations, etc) that happens as the "main body" of your event loop.
   MainEventsCleared,
   /// Emitted when the user wants to open the specified resource with the app.
-  #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
   Opened { urls: Vec<url::Url> },
   /// Emitted when the NSApplicationDelegate's applicationShouldHandleReopen gets called
   #[cfg(target_os = "macos")]
@@ -247,6 +293,21 @@ pub enum RunEvent<T: UserEvent> {
     ///
     /// This lets you determine why the scene was requested.
     options: objc2::rc::Retained<objc2_ui_kit::UISceneConnectionOptions>,
+  },
+  /// Emitted when the system created an activity that is not attached to any window.
+  ///
+  /// This happens when the app is launched again while its process is still alive
+  /// but all of its activities were destroyed - for instance when a foreground service keeps
+  /// the process running after the user removed the app from the recents screen.
+  ///
+  /// Not emitted for the activity that launched the app, for activities created for a new window
+  /// or for activities that are recreated due to a configuration change.
+  #[cfg(target_os = "android")]
+  ActivityRequested {
+    /// Identifier of the activity, used to attach a window to it with [`window::WindowBuilder::activity_id`].
+    activity_id: i32,
+    /// Name of the activity class, relative to the app package.
+    activity_name: String,
   },
 }
 
@@ -348,6 +409,25 @@ pub trait RuntimeHandle<T: UserEvent>: Debug + Clone + Send + Sync + Sized + 'st
   /// See [Runtime::set_device_event_filter] for details.
   fn set_device_event_filter(&self, filter: DeviceEventFilter);
 
+  /// Returns the URL a custom scheme is served from,
+  /// e.g. `tauri://localhost` or `http://tauri.localhost`.
+  ///
+  /// The format is entirely up to the runtime. Tauri never assumes a particular scheme or host
+  /// layout: every custom protocol URL it builds or compares against goes through this function,
+  /// and the asset path of an incoming custom protocol request is always taken from its URI path.
+  ///
+  /// `scheme` is usually a registered protocol name such as `tauri`, `ipc` or `asset`, but it can
+  /// also be the literal placeholder `{protocol}`, which Tauri uses to build the URL template
+  /// injected into the webview (the frontend expands it in `convertFileSrc`). Implementations must
+  /// therefore interpolate `scheme` verbatim, without validating, escaping or normalizing it.
+  ///
+  /// `https` reflects [`crate::webview::WebviewAttributes::use_https_scheme`]; runtimes that do not
+  /// serve custom protocols over `http(s)` can ignore it.
+  fn custom_scheme_url(&self, scheme: &str, https: bool) -> String;
+
+  /// Returns the version of the underlying webview engine.
+  fn webview_version(&self) -> Result<String>;
+
   /// Finds an Android class in the project scope.
   #[cfg(target_os = "android")]
   fn find_class<'a>(
@@ -379,6 +459,31 @@ pub trait RuntimeHandle<T: UserEvent>: Debug + Clone + Send + Sync + Sized + 'st
     uuid: [u8; 16],
     cb: F,
   ) -> Result<()>;
+
+  /// Fetches the identifiers of the browsing data profiles created with [`WebviewAttributes::profile_identifier`](crate::webview::WebviewAttributes::profile_identifier).
+  ///
+  /// `data_directories` lists the webview data directories to look for profiles in. It is only used on Windows,
+  /// where profiles are stored inside the data directory.
+  #[cfg(any(target_os = "macos", target_os = "ios", windows))]
+  #[cfg_attr(docsrs, doc(cfg(any(target_os = "macos", target_os = "ios", windows))))]
+  fn fetch_profile_identifiers<F: FnOnce(Vec<[u8; 16]>) + Send + 'static>(
+    &self,
+    data_directories: Vec<std::path::PathBuf>,
+    cb: F,
+  ) -> Result<()>;
+
+  /// Removes the browsing data profile with the given identifier.
+  ///
+  /// `data_directories` lists the webview data directories to remove the profile from. It is only used on Windows,
+  /// where profiles are stored inside the data directory.
+  #[cfg(any(target_os = "macos", target_os = "ios", windows))]
+  #[cfg_attr(docsrs, doc(cfg(any(target_os = "macos", target_os = "ios", windows))))]
+  fn remove_profile<F: FnOnce(Result<()>) + Send + 'static>(
+    &self,
+    data_directories: Vec<std::path::PathBuf>,
+    profile_identifier: [u8; 16],
+    cb: F,
+  ) -> Result<()>;
 }
 
 pub trait EventLoopProxy<T: UserEvent>: Debug + Clone + Send + Sync {
@@ -386,7 +491,7 @@ pub trait EventLoopProxy<T: UserEvent>: Debug + Clone + Send + Sync {
 }
 
 #[derive(Default)]
-pub struct RuntimeInitArgs {
+pub struct RuntimeInitArgs<A> {
   #[cfg(any(
     target_os = "linux",
     target_os = "dragonfly",
@@ -397,6 +502,70 @@ pub struct RuntimeInitArgs {
   pub app_id: Option<String>,
   #[cfg(windows)]
   pub msg_hook: Option<Box<dyn FnMut(*const std::ffi::c_void) -> bool + 'static>>,
+  pub identifier: String,
+  pub custom_schemes: Vec<String>,
+  pub runtime_init_attrs: A,
+}
+
+impl<A> RuntimeInitArgs<A> {
+  /// Replaces the runtime-specific attributes, returning the new arguments and the previous attributes.
+  ///
+  /// Used by the type-erased [`dynamic::DynRuntime`] to move the attributes of the selected runtime
+  /// in and out of the arguments, since the erased layer only carries `RuntimeInitArgs<()>`.
+  pub(crate) fn with_attrs<B>(self, runtime_init_attrs: B) -> (RuntimeInitArgs<B>, A) {
+    let RuntimeInitArgs {
+      #[cfg(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+      ))]
+      app_id,
+      #[cfg(windows)]
+      msg_hook,
+      identifier,
+      custom_schemes,
+      runtime_init_attrs: previous,
+    } = self;
+    (
+      RuntimeInitArgs {
+        #[cfg(any(
+          target_os = "linux",
+          target_os = "dragonfly",
+          target_os = "freebsd",
+          target_os = "netbsd",
+          target_os = "openbsd"
+        ))]
+        app_id,
+        #[cfg(windows)]
+        msg_hook,
+        identifier,
+        custom_schemes,
+        runtime_init_attrs,
+      },
+      previous,
+    )
+  }
+}
+
+/// Runtime-specific initialization attributes.
+///
+/// Every [`Runtime`] defines its own attributes type. That type is also what *selects* the runtime
+/// when the application uses the type-erased [`dynamic::DynRuntime`]: passing the attributes
+/// (e.g. `tauri_runtime_wry::Wry::default()` or `tauri_runtime_cef::Cef::default()`) to
+/// `tauri::Builder::runtime` picks the runtime they belong to.
+///
+/// For that to work, runtime crates also implement `From<Self>` for [`dynamic::DynRuntimeInitAttrs`]
+/// (wrapping the attributes with [`dynamic::DynRuntimeInitAttrs::new`]).
+pub trait RuntimeInitAttrs<T: UserEvent>: Default + Send + Sync + 'static {
+  /// The runtime initialized with these attributes.
+  type Runtime: Runtime<T, RuntimeInitAttrs = Self>;
+
+  /// Applies attributes derived from the application configuration.
+  fn apply_config(&mut self, _config: &tauri_utils::config::Config) -> Result<()> {
+    Ok(())
+  }
 }
 
 /// The webview runtime interface.
@@ -409,9 +578,22 @@ pub trait Runtime<T: UserEvent>: Debug + Sized + 'static {
   type Handle: RuntimeHandle<T, Runtime = Self>;
   /// The proxy type.
   type EventLoopProxy: EventLoopProxy<T>;
+  /// The runtime-specific webview attributes, set on the webview builders through the runtime's extension traits.
+  ///
+  /// The default value is used when the application sets none.
+  type RuntimeWebviewAttributes: Default + Send + Sync + 'static;
+  /// The platform webview handle exposed through [`WebviewDispatch::with_webview`].
+  ///
+  /// This is the runtime-specific type the user interacts with to reach the
+  /// underlying platform webview APIs.
+  type Webview: 'static;
+  /// Runtime-specific initialization attributes. Also used to select this runtime, see [`RuntimeInitAttrs`].
+  type RuntimeInitAttrs: RuntimeInitAttrs<T, Runtime = Self>;
+  /// Data about the window that requested the new window for [`PendingWebview::new_window_handler`].
+  type WindowOpener: Send + Sync + Debug + 'static;
 
   /// Creates a new webview runtime. Must be used on the main thread.
-  fn new(args: RuntimeInitArgs) -> Result<Self>;
+  fn new(args: RuntimeInitArgs<Self::RuntimeInitAttrs>) -> Result<Self>;
 
   /// Creates a new webview runtime on any thread.
   #[cfg(any(
@@ -433,7 +615,7 @@ pub trait Runtime<T: UserEvent>: Debug + Sized + 'static {
       target_os = "openbsd"
     )))
   )]
-  fn new_any_thread(args: RuntimeInitArgs) -> Result<Self>;
+  fn new_any_thread(args: RuntimeInitArgs<Self::RuntimeInitAttrs>) -> Result<Self>;
 
   /// Creates an `EventLoopProxy` that can be used to dispatch user events to the main event loop.
   fn create_proxy(&self) -> Self::EventLoopProxy;
@@ -476,6 +658,16 @@ pub trait Runtime<T: UserEvent>: Debug + Sized + 'static {
   #[cfg(target_os = "macos")]
   #[cfg_attr(docsrs, doc(cfg(target_os = "macos")))]
   fn set_activation_policy(&mut self, activation_policy: ActivationPolicy);
+
+  /// Sets whether the application activates when launched while another application is already active.
+  ///
+  /// This API must be called before the event loop starts.
+  ///
+  /// If `false`, the app activates only if no other app is currently active.
+  /// If `true`, the app activates regardless.
+  #[cfg(target_os = "macos")]
+  #[cfg_attr(docsrs, doc(cfg(target_os = "macos")))]
+  fn set_activate_ignoring_other_apps(&mut self, ignore: bool);
 
   /// Sets the dock visibility for the application.
   #[cfg(target_os = "macos")]
@@ -524,22 +716,42 @@ pub trait WebviewDispatch<T: UserEvent>: Debug + Clone + Send + Sync + Sized + '
   /// Run a task on the main thread.
   fn run_on_main_thread<F: FnOnce() + Send + 'static>(&self, f: F) -> Result<()>;
 
-  /// Registers a webview event handler.
-  fn on_webview_event<F: Fn(&WebviewEvent) + Send + 'static>(&self, f: F) -> WebviewEventId;
-
   /// Runs a closure with the platform webview object as argument.
-  fn with_webview<F: FnOnce(Box<dyn std::any::Any>) + Send + 'static>(&self, f: F) -> Result<()>;
+  fn with_webview<F: FnOnce(<Self::Runtime as Runtime<T>>::Webview) + Send + 'static>(
+    &self,
+    f: F,
+  ) -> Result<()>;
+
+  /// Runs a closure with the iOS handles of the webview (the `WKWebView`, its user content controller and view controller).
+  ///
+  /// The closure is executed on the main thread.
+  #[cfg(target_os = "ios")]
+  fn with_ios_webview<F: FnOnce(webview::IosWebviewHandle) + Send + 'static>(
+    &self,
+    f: F,
+  ) -> Result<()>;
+
+  /// Dispatch a closure to run on the Android context of the webview.
+  ///
+  /// The closure takes the JNI env, the Android activity hosting the webview and the webview.
+  #[cfg(target_os = "android")]
+  fn run_on_android_context<F>(&self, f: F) -> Result<()>
+  where
+    F: FnOnce(&mut jni::JNIEnv, &jni::objects::JObject, &jni::objects::JObject) + Send + 'static;
 
   /// Open the web inspector which is usually called devtools.
-  #[cfg(any(debug_assertions, feature = "devtools"))]
+  ///
+  /// Runtimes compiled without devtools support (release builds without their `devtools` feature) do nothing.
   fn open_devtools(&self);
 
   /// Close the web inspector which is usually called devtools.
-  #[cfg(any(debug_assertions, feature = "devtools"))]
+  ///
+  /// Runtimes compiled without devtools support (release builds without their `devtools` feature) do nothing.
   fn close_devtools(&self);
 
   /// Gets the devtools window's current open state.
-  #[cfg(any(debug_assertions, feature = "devtools"))]
+  ///
+  /// Runtimes compiled without devtools support (release builds without their `devtools` feature) return `false`.
   fn is_devtools_open(&self) -> Result<bool>;
 
   // GETTERS
@@ -563,6 +775,14 @@ pub trait WebviewDispatch<T: UserEvent>: Debug + Clone + Send + Sync + Sized + '
 
   /// Reloads the current page.
   fn reload(&self) -> Result<()>;
+
+  fn go_back(&self) -> Result<()>;
+
+  fn can_go_back(&self) -> Result<bool>;
+
+  fn go_forward(&self) -> Result<()>;
+
+  fn can_go_forward(&self) -> Result<bool>;
 
   /// Opens the dialog to prints the contents of the webview.
   fn print(&self) -> Result<()>;
@@ -657,9 +877,6 @@ pub trait WindowDispatch<T: UserEvent>: Debug + Clone + Send + Sync + Sized + 's
   /// Run a task on the main thread.
   fn run_on_main_thread<F: FnOnce() + Send + 'static>(&self, f: F) -> Result<()>;
 
-  /// Registers a window event handler.
-  fn on_window_event<F: Fn(&WindowEvent) + Send + 'static>(&self, f: F) -> WindowEventId;
-
   // GETTERS
 
   /// Returns the scale factor that can be used to map logical pixels to physical pixels, and vice versa.
@@ -752,7 +969,20 @@ pub trait WindowDispatch<T: UserEvent>: Debug + Clone + Send + Sync + Sized + 's
   /// Returns the list of all the monitors available on the system.
   fn available_monitors(&self) -> Result<Vec<Monitor>>;
 
-  /// Returns the `ApplicationWindow` from gtk crate that is used by this window.
+  /// Returns the GTK application window pointer (`GtkApplicationWindow*`) that is used by this window.
+  ///
+  /// # Ownership
+  ///
+  /// The pointer is *transfer full*: implementations must hand out a strong reference
+  /// (`g_object_ref`, i.e. glib's `to_glib_full`) and the caller is responsible for releasing it
+  /// (`g_object_unref`, i.e. glib's `from_glib_full`). It is never null on success.
+  ///
+  /// The GTK major version of the object is the one the runtime was built against, so callers must
+  /// wrap it with matching bindings - the `tauri` crate selects them through its `gtk3`/`gtk4`
+  /// features, which the runtime crate enables. Runtimes must report that version with
+  /// [`gtk::declare_version`] so a mismatch can be detected instead of reinterpreting the object.
+  ///
+  /// The object may only be used on the main thread.
   #[cfg(any(
     target_os = "linux",
     target_os = "dragonfly",
@@ -760,9 +990,14 @@ pub trait WindowDispatch<T: UserEvent>: Debug + Clone + Send + Sync + Sized + 's
     target_os = "netbsd",
     target_os = "openbsd"
   ))]
-  fn gtk_window(&self) -> Result<gtk::ApplicationWindow>;
+  fn gtk_window(&self) -> Result<*mut std::ffi::c_void>;
 
-  /// Returns the vertical [`gtk::Box`] that is added by default as the sole child of this window.
+  /// Returns the vertical GTK box pointer (`GtkBox*`) that is added by default as the sole child of this window.
+  ///
+  /// # Ownership
+  ///
+  /// Same contract as [`WindowDispatch::gtk_window`]: *transfer full*, never null on success, main
+  /// thread only.
   #[cfg(any(
     target_os = "linux",
     target_os = "dragonfly",
@@ -770,7 +1005,7 @@ pub trait WindowDispatch<T: UserEvent>: Debug + Clone + Send + Sync + Sized + 's
     target_os = "netbsd",
     target_os = "openbsd"
   ))]
-  fn default_vbox(&self) -> Result<gtk::Box>;
+  fn default_vbox(&self) -> Result<*mut std::ffi::c_void>;
 
   /// Returns the name of the Android activity associated with this window.
   #[cfg(target_os = "android")]
@@ -910,6 +1145,11 @@ pub trait WindowDispatch<T: UserEvent>: Debug + Clone + Send + Sync + Sized + 's
 
   /// Updates the window fullscreen state.
   fn set_fullscreen(&self, fullscreen: bool) -> Result<()>;
+
+  /// Sets the window as fullscreen on the monitor that contains the given physical position.
+  ///
+  /// Does nothing if no monitor contains the position.
+  fn set_fullscreen_on_monitor(&self, position: PhysicalPosition<f64>) -> Result<()>;
 
   #[cfg(target_os = "macos")]
   fn set_simple_fullscreen(&self, enable: bool) -> Result<()>;

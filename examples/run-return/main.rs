@@ -4,8 +4,14 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg_attr(feature = "cef", tauri_runtime_cef::cef_entry_point)]
 fn main() {
-  let app = tauri::Builder::default()
+  #[cfg(feature = "cef")]
+  let builder = tauri::Builder::default().runtime(tauri_runtime_cef::Cef::default());
+  #[cfg(not(feature = "cef"))]
+  let builder = tauri::Builder::default().runtime(tauri_runtime_wry::Wry::default());
+
+  let app = builder
     .build(tauri::generate_context!(
       "../../examples/run-return/tauri.conf.json"
     ))

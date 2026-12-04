@@ -3,7 +3,7 @@ name = "bench_files_transfer"
 version = "0.1.0"
 description = "A very simple Tauri Application"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.95"
 
 [build-dependencies]
 tauri-build = { workspace = true, default-features = true, features = [
@@ -14,6 +14,13 @@ tauri-build = { workspace = true, default-features = true, features = [
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 tauri = { workspace = true, default-features = true }
+tauri-runtime-wry = { workspace = true, default-features = true, optional = true }
+tauri-runtime-cef = { workspace = true, default-features = true, optional = true }
+
+[features]
+default = ["wry"]
+cef = ["dep:tauri-runtime-cef"]
+wry = ["dep:tauri-runtime-wry"]
 
 [lints]
 workspace = true

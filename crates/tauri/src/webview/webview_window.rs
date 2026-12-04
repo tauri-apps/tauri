@@ -37,8 +37,6 @@ use crate::{
   window::WindowBuilder,
 };
 
-use tauri_macros::default_runtime;
-
 #[cfg(windows)]
 use windows::Win32::Foundation::HWND;
 
@@ -48,6 +46,15 @@ use super::{DownloadEvent, ResolvedScope};
 pub struct WebviewWindowBuilder<'a, R: Runtime, M: Manager<R>> {
   window_builder: WindowBuilder<'a, R, M>,
   webview_builder: WebviewBuilder<R>,
+}
+
+impl<'a, R: Runtime, M: Manager<R>> WebviewWindowBuilder<'a, R, M> {
+  /// Returns a mutable reference to the runtime-specific webview attributes.
+  ///
+  /// Mostly useful for runtime-specific extension traits (e.g. sharing a WebView2 environment with wry).
+  pub fn runtime_specific_attributes_mut(&mut self) -> &mut R::RuntimeWebviewAttributes {
+    self.webview_builder.runtime_specific_attributes_mut()
+  }
 }
 
 impl<'a, R: Runtime, M: Manager<R>> WebviewWindowBuilder<'a, R, M> {
@@ -312,7 +319,12 @@ impl<'a, R: Runtime, M: Manager<R>> WebviewWindowBuilder<'a, R, M> {
   /// - **Android / iOS**: Not supported.
   ///
   /// [window.open]: https://developer.mozilla.org/en-US/docs/Web/API/Window/open
-  pub fn on_new_window<F: Fn(Url, NewWindowFeatures) -> NewWindowResponse<R> + Send + 'static>(
+  pub fn on_new_window<
+    F: Fn(Url, NewWindowFeatures<crate::EventLoopMessage, R>) -> NewWindowResponse<R>
+      + Send
+      + Sync
+      + 'static,
+  >(
     mut self,
     f: F,
   ) -> Self {
@@ -760,15 +772,12 @@ impl<'a, R: Runtime, M: Manager<R>> WebviewWindowBuilder<'a, R, M> {
   /// Sets the window to be created transient for parent.
   ///
   /// See <https://docs.gtk.org/gtk3/method.Window.set_transient_for.html>
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-  ))]
+  ///
+  /// Requires the `gtk3` or `gtk4` feature, which is enabled by the runtime crate in use.
+  #[cfg(gtk)]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "gtk3", feature = "gtk4"))))]
   #[must_use]
-  pub fn transient_for_raw(mut self, parent: &impl gtk::glib::IsA<gtk::Window>) -> Self {
+  pub fn transient_for_raw(mut self, parent: &impl gtk::prelude::IsA<gtk::Window>) -> Self {
     self.window_builder = self.window_builder.transient_for_raw(parent);
     self
   }
@@ -797,10 +806,14 @@ impl<'a, R: Runtime, M: Manager<R>> WebviewWindowBuilder<'a, R, M> {
   #[cfg(target_os = "macos")]
   #[must_use]
   pub fn traffic_light_position<P: Into<Position>>(mut self, position: P) -> Self {
+    let position = position.into();
+
+    self.window_builder = self.window_builder.traffic_light_position(position);
+
     self.webview_builder.webview_attributes = self
       .webview_builder
       .webview_attributes
-      .traffic_light_position(position.into());
+      .traffic_light_position(position);
     self
   }
 
@@ -813,6 +826,7 @@ impl<'a, R: Runtime, M: Manager<R>> WebviewWindowBuilder<'a, R, M> {
   /// ## Platform-specific
   ///
   /// - **Linux / Windows / Android:** Unsupported.
+  /// - **CEF runtime:** Not applicable, Chromium has no link previews.
   #[cfg(target_os = "macos")]
   #[must_use]
   pub fn allow_link_preview(mut self, allow_link_preview: bool) -> Self {
@@ -958,6 +972,12 @@ impl<'a, R: Runtime, M: Manager<R>> WebviewWindowBuilder<'a, R, M> {
 /// Webview attributes.
 impl<R: Runtime, M: Manager<R>> WebviewWindowBuilder<'_, R, M> {
   /// Sets whether clicking an inactive window also clicks through to the webview.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **CEF runtime:** Unsupported. Chromium decides on its own whether the click that activates
+  ///   the window reaches the page: it is swallowed on regular windows and only clicks through on
+  ///   always-on-top windows or while a DevTools debugger is attached.
   #[must_use]
   pub fn accept_first_mouse(mut self, accept: bool) -> Self {
     self.webview_builder = self.webview_builder.accept_first_mouse(accept);
@@ -1069,6 +1089,9 @@ impl<R: Runtime, M: Manager<R>> WebviewWindowBuilder<'_, R, M> {
   /// ## Platform-specific
   ///
   /// - **macOS / Linux / Android / iOS**: Unsupported.
+  /// - **CEF runtime**: Unsupported. Chromium's command line is per process, not per webview,
+  ///   so pass switches through `Cef::command_line_arg` instead; the runtime logs a warning
+  ///   when a webview sets this.
   ///
   /// ## Warning
   ///
@@ -1142,11 +1165,6 @@ impl<R: Runtime, M: Manager<R>> WebviewWindowBuilder<'_, R, M> {
   ///
   /// On Windows, using `no_redirection_bitmap` can help avoid a white flash when
   /// creating a transparent window.
-  #[cfg(any(not(target_os = "macos"), feature = "macos-private-api"))]
-  #[cfg_attr(
-    docsrs,
-    doc(cfg(any(not(target_os = "macos"), feature = "macos-private-api")))
-  )]
   #[must_use]
   pub fn transparent(mut self, transparent: bool) -> Self {
     #[cfg(desktop)]
@@ -1178,9 +1196,24 @@ impl<R: Runtime, M: Manager<R>> WebviewWindowBuilder<'_, R, M> {
   ///
   /// - **Windows**: Enables the WebView2 environment's [`AreBrowserExtensionsEnabled`](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/winrt/microsoft_web_webview2_core/corewebview2environmentoptions?view=webview2-winrt-1.0.2739.15#arebrowserextensionsenabled)
   /// - **MacOS / Linux / iOS / Android** - Unsupported.
+  /// - **CEF runtime**: Unsupported. CEF removed its extension loading API; the runtime logs a warning.
   #[must_use]
   pub fn browser_extensions_enabled(mut self, enabled: bool) -> Self {
     self.webview_builder = self.webview_builder.browser_extensions_enabled(enabled);
+    self
+  }
+
+  /// Whether browser keyboard shortcuts (such as F5, Ctrl+R, Ctrl+F, Ctrl+P) are enabled.
+  ///
+  /// Defaults to `true`.
+  ///
+  /// ## Platform-specific:
+  ///
+  /// - **Windows**: Maps to [`ICoreWebView2Settings3::AreBrowserAcceleratorKeysEnabled`](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/winrt/microsoft_web_webview2_core/corewebview2settings#arebrowseracceleratorkeysenabled).
+  /// - **Linux / macOS / Android / iOS**: Unsupported.
+  #[must_use]
+  pub fn browser_accelerator_keys(mut self, enabled: bool) -> Self {
+    self.webview_builder = self.webview_builder.browser_accelerator_keys(enabled);
     self
   }
 
@@ -1190,6 +1223,7 @@ impl<R: Runtime, M: Manager<R>> WebviewWindowBuilder<'_, R, M> {
   ///
   /// - **Windows**: Browser extensions must first be enabled. See [`browser_extensions_enabled`](Self::browser_extensions_enabled)
   /// - **MacOS / iOS / Android** - Unsupported.
+  /// - **CEF runtime**: Unsupported. CEF removed its extension loading API; the runtime logs a warning.
   #[must_use]
   pub fn extensions_path(mut self, path: impl AsRef<Path>) -> Self {
     self.webview_builder = self.webview_builder.extensions_path(path);
@@ -1201,11 +1235,37 @@ impl<R: Runtime, M: Manager<R>> WebviewWindowBuilder<'_, R, M> {
   ///
   /// - **macOS / iOS**: Available on macOS >= 14 and iOS >= 17
   /// - **Windows / Linux / Android**: Unsupported.
+  /// - **CEF runtime**: Supported. The identifier names a profile directory under the runtime's cache path, the same isolation [`data_directory`](Self::data_directory) gives; `data_directory` wins when both are set.
+  ///
+  /// Note: Enable incognito mode to use the `nonPersistent` DataStore.
   #[must_use]
+  #[deprecated(
+    since = "2.13.0",
+    note = "Use `profile_identifier` instead, which is also supported on Windows."
+  )]
   pub fn data_store_identifier(mut self, data_store_identifier: [u8; 16]) -> Self {
-    self.webview_builder = self
-      .webview_builder
-      .data_store_identifier(data_store_identifier);
+    #[allow(deprecated)]
+    {
+      self.webview_builder = self
+        .webview_builder
+        .data_store_identifier(data_store_identifier);
+    }
+    self
+  }
+
+  /// Isolates the webview's browsing data (cookies, local storage, IndexedDB, cache, etc.)
+  /// in a profile identified by the given 16 bytes, usually a UUID.
+  ///
+  /// See [`WebviewBuilder::profile_identifier`] for details.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **macOS / iOS**: Available on macOS >= 14 and iOS >= 17.
+  /// - **Windows**: Requires WebView2 Runtime 101+.
+  /// - **Linux / Android**: Unsupported.
+  #[must_use]
+  pub fn profile_identifier(mut self, profile_identifier: [u8; 16]) -> Self {
+    self.webview_builder = self.webview_builder.profile_identifier(profile_identifier);
     self
   }
 
@@ -1218,6 +1278,11 @@ impl<R: Runtime, M: Manager<R>> WebviewWindowBuilder<'_, R, M> {
   /// ## Warning
   ///
   /// Changing this value between releases will change the IndexedDB, cookies and localstorage location and your app will not be able to access the old data.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **Android**: When `app > androidTauriProtocolHostname` is set, the app itself is always served from
+  ///   `https://<androidTauriProtocolHostname>`; this setting only applies to the other custom protocols.
   #[must_use]
   pub fn use_https_scheme(mut self, enabled: bool) -> Self {
     self.webview_builder = self.webview_builder.use_https_scheme(enabled);
@@ -1268,6 +1333,7 @@ impl<R: Runtime, M: Manager<R>> WebviewWindowBuilder<'_, R, M> {
   /// - **Linux / Windows / Android**: Unsupported. Workarounds like a pending WebLock transaction might suffice.
   /// - **iOS**: Supported since version 17.0+.
   /// - **macOS**: Supported since version 14.0+.
+  /// - **CEF runtime**: Unsupported per webview. Chromium throttles hidden pages process-wide; pass `--disable-background-timer-throttling` through `Cef::command_line_arg` to turn that off for every webview.
   ///
   /// see <https://github.com/tauri-apps/tauri/issues/5250#issuecomment-2569380578>
   #[must_use]
@@ -1296,6 +1362,7 @@ impl<R: Runtime, M: Manager<R>> WebviewWindowBuilder<'_, R, M> {
   ///   - This option must be given the same value for all webviews that target the same data directory. Use
   ///     [`WebviewWindowBuilder::data_directory`] to change data directories if needed.
   /// - **Linux / Android / iOS / macOS**: Unsupported. Only supports `Default` and performs no operation.
+  /// - **CEF runtime**: Unsupported per webview. Overlay scrollbars are a process-wide Chromium feature; enable them for every webview with `Cef::enable_features(["OverlayScrollbar"])`.
   #[must_use]
   pub fn scroll_bar_style(mut self, style: ScrollBarStyle) -> Self {
     self.webview_builder = self.webview_builder.scroll_bar_style(style);
@@ -1319,6 +1386,7 @@ impl<R: Runtime, M: Manager<R>> WebviewWindowBuilder<'_, R, M> {
   ///   elements in some cases.
   /// - **Linux / Android / iOS / macOS**: Unsupported and performs no
   ///   operation.
+  /// - **CEF runtime**: Autofill is already off on this runtime (it disables `autofill.profile_enabled` on every profile), so `false` is the state you get; turn it on with `Cef::profile_preference("autofill.profile_enabled", true)`.
   #[must_use]
   pub fn general_autofill_enabled(mut self, enabled: bool) -> Self {
     self.webview_builder = self.webview_builder.general_autofill_enabled(enabled);
@@ -1431,47 +1499,6 @@ impl<R: Runtime, M: Manager<R>> WebviewWindowBuilder<'_, R, M> {
     self
   }
 
-  /// Set the environment for the webview.
-  /// Useful if you need to share the same environment, for instance when using the [`Self::on_new_window`].
-  #[cfg(all(feature = "wry", windows))]
-  pub fn with_environment(
-    mut self,
-    environment: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment,
-  ) -> Self {
-    self.webview_builder = self.webview_builder.with_environment(environment);
-    self
-  }
-
-  /// Creates a new webview sharing the same web process with the provided webview.
-  /// Useful if you need to link a webview to another, for instance when using the [`Self::on_new_window`].
-  #[cfg(all(
-    feature = "wry",
-    any(
-      target_os = "linux",
-      target_os = "dragonfly",
-      target_os = "freebsd",
-      target_os = "netbsd",
-      target_os = "openbsd",
-    )
-  ))]
-  pub fn with_related_view(mut self, related_view: webkit2gtk::WebView) -> Self {
-    self.webview_builder = self.webview_builder.with_related_view(related_view);
-    self
-  }
-
-  /// Set the webview configuration.
-  /// Useful if you need to share the same webview configuration, for instance when using the [`Self::on_new_window`].
-  #[cfg(target_os = "macos")]
-  pub fn with_webview_configuration(
-    mut self,
-    webview_configuration: objc2::rc::Retained<objc2_web_kit::WKWebViewConfiguration>,
-  ) -> Self {
-    self.webview_builder = self
-      .webview_builder
-      .with_webview_configuration(webview_configuration);
-    self
-  }
-
   /// Set the window features.
   /// Useful if you need to share the same window features, for instance when using the [`Self::on_new_window`].
   #[cfg(any(
@@ -1483,7 +1510,10 @@ impl<R: Runtime, M: Manager<R>> WebviewWindowBuilder<'_, R, M> {
     target_os = "netbsd",
     target_os = "openbsd"
   ))]
-  pub fn window_features(mut self, features: NewWindowFeatures) -> Self {
+  pub fn window_features(
+    mut self,
+    features: NewWindowFeatures<crate::EventLoopMessage, R>,
+  ) -> Self {
     if let Some(position) = features.position() {
       self.window_builder = self.window_builder.position(position.x, position.y);
     }
@@ -1492,35 +1522,8 @@ impl<R: Runtime, M: Manager<R>> WebviewWindowBuilder<'_, R, M> {
       self.window_builder = self.window_builder.inner_size(size.width, size.height);
     }
 
-    #[cfg(target_os = "macos")]
-    {
-      self.webview_builder = self
-        .webview_builder
-        .with_webview_configuration(features.opener().target_configuration.clone());
-    }
+    self.webview_builder = self.webview_builder.opener(features.into_opener());
 
-    #[cfg(all(feature = "wry", windows))]
-    {
-      self.webview_builder = self
-        .webview_builder
-        .with_environment(features.opener().environment.clone());
-    }
-
-    #[cfg(all(
-      feature = "wry",
-      any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd",
-      )
-    ))]
-    {
-      self.webview_builder = self
-        .webview_builder
-        .with_related_view(features.opener().webview.clone());
-    }
     self
   }
 }
@@ -1539,6 +1542,17 @@ impl<R: Runtime, M: Manager<R>> WebviewWindowBuilder<'_, R, M> {
   /// This is important to determine which stack the activity will belong to.
   pub fn created_by_activity_name<S: Into<String>>(mut self, class_name: S) -> Self {
     self.window_builder = self.window_builder.created_by_activity_name(class_name);
+    self
+  }
+
+  /// Attaches the window to an existing activity that is not attached to a window yet,
+  /// such as the one from [`RunEvent::ActivityRequested`](crate::RunEvent::ActivityRequested).
+  ///
+  /// By default the window is attached to the first activity that is not attached to a window,
+  /// or a new activity is created if [`Self::activity_name`] is set.
+  /// This takes precedence over [`Self::activity_name`].
+  pub fn activity_id(mut self, activity_id: i32) -> Self {
+    self.window_builder = self.window_builder.activity_id(activity_id);
     self
   }
 }
@@ -1560,9 +1574,8 @@ impl<R: Runtime, M: Manager<R>> WebviewWindowBuilder<'_, R, M> {
 }
 
 /// A type that wraps a [`Window`] together with a [`Webview`].
-#[default_runtime(crate::Wry, wry)]
 #[derive(Debug)]
-pub struct WebviewWindow<R: Runtime> {
+pub struct WebviewWindow<R: Runtime = crate::DynRuntime> {
   pub(crate) window: Window<R>,
   pub(crate) webview: Webview<R>,
 }
@@ -1632,11 +1645,6 @@ impl<R: Runtime> WebviewWindow<R> {
     url: WebviewUrl,
   ) -> WebviewWindowBuilder<'_, R, M> {
     WebviewWindowBuilder::new(manager, label, url)
-  }
-
-  /// Runs the given closure on the main thread.
-  pub fn run_on_main_thread<F: FnOnce() + Send + 'static>(&self, f: F) -> crate::Result<()> {
-    self.webview.run_on_main_thread(f)
   }
 
   /// The webview label.
@@ -1975,13 +1983,10 @@ impl<R: Runtime> WebviewWindow<R> {
   /// Returns the `ApplicationWindow` from gtk crate that is used by this window.
   ///
   /// Note that this type can only be used on the main thread.
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-  ))]
+  ///
+  /// Requires the `gtk3` or `gtk4` feature, which is enabled by the runtime crate in use.
+  #[cfg(gtk)]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "gtk3", feature = "gtk4"))))]
   pub fn gtk_window(&self) -> crate::Result<gtk::ApplicationWindow> {
     self.window.gtk_window()
   }
@@ -1989,13 +1994,10 @@ impl<R: Runtime> WebviewWindow<R> {
   /// Returns the vertical [`gtk::Box`] that is added by default as the sole child of this window.
   ///
   /// Note that this type can only be used on the main thread.
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-  ))]
+  ///
+  /// Requires the `gtk3` or `gtk4` feature, which is enabled by the runtime crate in use.
+  #[cfg(gtk)]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "gtk3", feature = "gtk4"))))]
   pub fn default_vbox(&self) -> crate::Result<gtk::Box> {
     self.window.default_vbox()
   }
@@ -2189,6 +2191,14 @@ impl<R: Runtime> WebviewWindow<R> {
     self.window.set_fullscreen(fullscreen)
   }
 
+  /// Sets the window as fullscreen on the monitor that contains the given physical position,
+  /// such as a [`Monitor::position`](crate::Monitor::position).
+  ///
+  /// Does nothing if no monitor contains the position.
+  pub fn set_fullscreen_on_monitor(&self, position: PhysicalPosition<f64>) -> crate::Result<()> {
+    self.window.set_fullscreen_on_monitor(position)
+  }
+
   /// Toggles a fullscreen mode that doesn't require a new macOS space.
   /// Returns a boolean indicating whether the transition was successful (this won't work if the window was already in the native fullscreen).
   ///
@@ -2272,16 +2282,6 @@ impl<R: Runtime> WebviewWindow<R> {
     self.window.set_overlay_icon(icon)
   }
 
-  /// Sets the taskbar badge count. Using `0` or `None` will remove the badge
-  ///
-  /// ## Platform-specific
-  /// - **Windows:** Unsupported, use [`WebviewWindow::set_overlay_icon`] instead.
-  /// - **iOS:** iOS expects i32, the value will be clamped to i32::MIN, i32::MAX.
-  /// - **Android:** Unsupported.
-  pub fn set_badge_count(&self, count: Option<i64>) -> crate::Result<()> {
-    self.window.set_badge_count(count)
-  }
-
   /// Sets the taskbar badge label **macOS only**. Using `None` will remove the badge
   #[cfg(target_os = "macos")]
   #[cfg_attr(docsrs, doc(cfg(target_os = "macos")))]
@@ -2306,6 +2306,15 @@ impl<R: Runtime> WebviewWindow<R> {
   /// Sets the title bar style. **macOS only**.
   pub fn set_title_bar_style(&self, style: tauri_utils::TitleBarStyle) -> crate::Result<()> {
     self.window.set_title_bar_style(style)
+  }
+
+  /// Sets the position of the traffic light buttons. **macOS only**.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **macOS only**.
+  pub fn set_traffic_light_position(&self, position: Position) -> crate::Result<()> {
+    self.window.set_traffic_light_position(position)
   }
 }
 
@@ -2419,6 +2428,16 @@ impl<R: Runtime> WebviewWindow<R> {
   pub fn set_theme(&self, theme: Option<tauri_utils::Theme>) -> crate::Result<()> {
     self.window.set_theme(theme)
   }
+
+  /// Sets the taskbar badge count. Using `0` or `None` will remove the badge
+  ///
+  /// ## Platform-specific
+  /// - **Windows:** Unsupported, use [`WebviewWindow::set_overlay_icon`] instead.
+  /// - **iOS:** Sets the app icon badge. The value is clamped to the `i32` range.
+  /// - **Android:** Unsupported.
+  pub fn set_badge_count(&self, count: Option<i64>) -> crate::Result<()> {
+    self.window.set_badge_count(count)
+  }
 }
 
 /// Desktop webview APIs.
@@ -2438,61 +2457,67 @@ impl<R: Runtime> WebviewWindow<R> {
   ///
   /// The closure is executed on the main thread.
   ///
-  /// Note that `webview2-com`, `webkit2gtk`, `objc2_web_kit` and similar crates may be updated in minor releases of Tauri.
+  /// Note that `webview2-com`, `webkit2gtk`, `objc2_web_kit`, `cef` (in case of CEF runtime) and similar crates may be updated in minor releases of Tauri.
   /// Therefore it's recommended to pin Tauri to at least a minor version when you're using `with_webview`.
+  ///
+  /// The closure receives a [`PlatformWebview`](crate::webview::PlatformWebview), which dereferences
+  /// to the webview type defined by the runtime in use (e.g. `tauri_runtime_wry::Webview`).
+  /// When using the type-erased [`DynRuntime`](crate::DynRuntime) (the default), use
+  /// [`PlatformWebview::downcast_ref`](crate::webview::PlatformWebview::downcast_ref) to reach it,
+  /// or the extension traits provided by the runtime crate (e.g. `tauri_runtime_wry::WebviewWryExt::with_wry_webview`).
   ///
   /// # Examples
   ///
-  /// ```rust,no_run
+  /// ```rust,ignore
   /// use tauri::Manager;
   ///
-  /// fn main() {
-  ///   tauri::Builder::default()
-  ///     .setup(|app| {
-  ///       let main_webview = app.get_webview_window("main").unwrap();
-  ///       main_webview.with_webview(|webview| {
-  ///         #[cfg(target_os = "linux")]
-  ///         {
-  ///           // see <https://docs.rs/webkit2gtk/2.0.0/webkit2gtk/struct.WebView.html>
-  ///           // and <https://docs.rs/webkit2gtk/2.0.0/webkit2gtk/trait.WebViewExt.html>
-  ///           use webkit2gtk::WebViewExt;
-  ///           webview.inner().set_zoom_level(4.);
-  ///         }
+  /// tauri::Builder::default()
+  ///   .runtime(tauri_runtime_wry::Wry::default())
+  ///   .setup(|app| {
+  ///     let main_webview = app.get_webview_window("main").unwrap();
+  ///     main_webview.with_webview(|webview| {
+  ///       let Some(webview) = webview.downcast_ref::<tauri_runtime_wry::Webview>() else {
+  ///         return;
+  ///       };
   ///
-  ///         #[cfg(windows)]
-  ///         unsafe {
-  ///           // see <https://docs.rs/webview2-com/0.19.1/webview2_com/Microsoft/Web/WebView2/Win32/struct.ICoreWebView2Controller.html>
-  ///           webview.controller().SetZoomFactor(4.).unwrap();
-  ///         }
+  ///       #[cfg(target_os = "linux")]
+  ///       {
+  ///         // see <https://docs.rs/webkit2gtk/2.0.0/webkit2gtk/struct.WebView.html>
+  ///         // and <https://docs.rs/webkit2gtk/2.0.0/webkit2gtk/trait.WebViewExt.html>
+  ///         use webkit2gtk::WebViewExt;
+  ///         webview.inner().set_zoom_level(4.);
+  ///       }
   ///
-  ///         #[cfg(target_os = "macos")]
-  ///         unsafe {
-  ///           let view: &objc2_web_kit::WKWebView = &*webview.inner().cast();
-  ///           let controller: &objc2_web_kit::WKUserContentController = &*webview.controller().cast();
-  ///           let window: &objc2_app_kit::NSWindow = &*webview.ns_window().cast();
+  ///       #[cfg(windows)]
+  ///       unsafe {
+  ///         // see <https://docs.rs/webview2-com/0.19.1/webview2_com/Microsoft/Web/WebView2/Win32/struct.ICoreWebView2Controller.html>
+  ///         webview.controller().SetZoomFactor(4.).unwrap();
+  ///       }
   ///
-  ///           view.setPageZoom(4.);
-  ///           controller.removeAllUserScripts();
-  ///           let bg_color = objc2_app_kit::NSColor::colorWithDeviceRed_green_blue_alpha(0.5, 0.2, 0.4, 1.);
-  ///           window.setBackgroundColor(Some(&bg_color));
-  ///         }
+  ///       #[cfg(target_os = "macos")]
+  ///       unsafe {
+  ///         let view: &objc2_web_kit::WKWebView = &*webview.inner().cast();
+  ///         let controller: &objc2_web_kit::WKUserContentController = &*webview.controller().cast();
+  ///         let window: &objc2_app_kit::NSWindow = &*webview.ns_window().cast();
   ///
-  ///         #[cfg(target_os = "android")]
-  ///         {
-  ///           use jni::objects::JValue;
-  ///           webview.jni_handle().exec(|env, _, webview| {
-  ///             env.call_method(webview, "zoomBy", "(F)V", &[JValue::Float(4.)]).unwrap();
-  ///           })
-  ///         }
-  ///       });
-  ///       Ok(())
+  ///         view.setPageZoom(4.);
+  ///         controller.removeAllUserScripts();
+  ///         let bg_color = objc2_app_kit::NSColor::colorWithDeviceRed_green_blue_alpha(0.5, 0.2, 0.4, 1.);
+  ///         window.setBackgroundColor(Some(&bg_color));
+  ///       }
+  ///
+  ///       #[cfg(target_os = "android")]
+  ///       {
+  ///         use jni::objects::JValue;
+  ///         webview.jni_handle().exec(|env, _, webview| {
+  ///           env.call_method(webview, "zoomBy", "(F)V", &[JValue::Float(4.)]).unwrap();
+  ///         })
+  ///       }
+  ///     });
+  ///     Ok(())
   ///   });
-  /// }
   /// ```
-  #[allow(clippy::needless_doctest_main)] // To avoid a large diff
-  #[cfg(feature = "wry")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "wry")))]
-  pub fn with_webview<F: FnOnce(crate::webview::PlatformWebview) + Send + 'static>(
+  pub fn with_webview<F: FnOnce(crate::webview::PlatformWebview<R>) + Send + 'static>(
     &self,
     f: F,
   ) -> crate::Result<()> {
@@ -2512,6 +2537,73 @@ impl<R: Runtime> WebviewWindow<R> {
   /// Reloads the current page.
   pub fn reload(&self) -> crate::Result<()> {
     self.webview.reload()
+  }
+
+  /// Navigates the webview back to the previous page.
+  pub fn go_back(&self) -> crate::Result<()> {
+    self.webview.go_back()
+  }
+
+  /// Checks whether the webview can navigate back.
+  pub fn can_go_back(&self) -> crate::Result<bool> {
+    self.webview.can_go_back()
+  }
+
+  /// Navigates the webview forward to the next page.
+  pub fn go_forward(&self) -> crate::Result<()> {
+    self.webview.go_forward()
+  }
+
+  /// Checks whether the webview can navigate forward.
+  pub fn can_go_forward(&self) -> crate::Result<bool> {
+    self.webview.can_go_forward()
+  }
+
+  /// Converts a file path to a URL that can be loaded by this webview.
+  ///
+  /// This is the Rust equivalent of the JavaScript `convertFileSrc` function.
+  ///
+  /// The `protocol-asset` Cargo feature must be enabled and the file must be included in the
+  /// [`app.security.assetProtocol`](https://v2.tauri.app/reference/config/#assetprotocolconfig)
+  /// scope. The protocol origin must also be allowed by the relevant
+  /// [`app.security.csp`](https://v2.tauri.app/reference/config/#csp-1) directive,
+  /// e.g. `img-src 'self' asset: http://asset.localhost`.
+  ///
+  /// The URL origin is defined by the runtime (see [`tauri_runtime::RuntimeHandle::custom_scheme_url`]).
+  /// With `tauri-runtime-wry`, on Windows and Android the URL is `http://{protocol}.localhost/{path}`
+  /// (or `https://` if the webview was built with [`WebviewWindowBuilder::use_https_scheme`]);
+  /// on macOS, Linux and iOS it is `{protocol}://localhost/{path}`.
+  ///
+  /// # Arguments
+  ///
+  /// * `path` - The file path to convert.
+  /// * `protocol` - The custom protocol to use. Defaults to `asset`; you only need to set this
+  ///   when using a protocol registered with [`Builder::register_uri_scheme_protocol`](crate::Builder::register_uri_scheme_protocol).
+  ///
+  /// # Errors
+  ///
+  /// Returns [`Error::NonUtf8Path`](crate::Error::NonUtf8Path) if the path is not valid UTF-8,
+  /// since the asset protocol could not resolve such a URL back to the file.
+  ///
+  /// # Examples
+  ///
+  /// ```rust,no_run
+  /// use tauri::Manager;
+  /// tauri::Builder::default()
+  ///   .setup(|app| {
+  ///     let webview = app.get_webview_window("main").unwrap();
+  ///     let video_path = app.path().app_data_dir()?.join("video.mp4");
+  ///     let url = webview.convert_file_src(&video_path, None)?;
+  ///     webview.eval(format!("document.querySelector('video').src = '{url}'"))?;
+  ///     Ok(())
+  ///   });
+  /// ```
+  pub fn convert_file_src<P: AsRef<Path>>(
+    &self,
+    path: P,
+    protocol: Option<&str>,
+  ) -> crate::Result<String> {
+    self.webview.convert_file_src(path, protocol)
   }
 
   /// Handles this window receiving an [`crate::webview::InvokeRequest`].
@@ -2641,6 +2733,8 @@ impl<R: Runtime> WebviewWindow<R> {
   }
 
   /// Clear all browsing data for this webview window.
+  ///
+  /// See [`Webview::clear_all_browsing_data`] for details.
   pub fn clear_all_browsing_data(&self) -> crate::Result<()> {
     self.webview.clear_all_browsing_data()
   }

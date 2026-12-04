@@ -3,10 +3,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
-use super::{super::debian, write_and_make_executable};
+use super::{
+  super::{debian, gst_plugin, tools_directory},
+  write_and_make_executable,
+};
 use crate::{
   Settings,
-  bundle::settings::Arch,
+  bundle::settings::{Arch, WebviewRuntime},
   error::Context,
   utils::{CommandExt, fs_utils, http_utils::download},
 };
@@ -15,6 +18,8 @@ use std::{
   path::{Path, PathBuf},
   process::Command,
 };
+
+const LINUXDEPLOY_COMMIT_HASH: &str = "07333c6";
 
 /// Bundles the project.
 /// Returns a vector of PathBuf that shows where the AppImage was created.
@@ -43,17 +48,15 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
     fs::remove_dir_all(&output_path)?;
   }
 
-  let tools_path = settings
-    .local_tools_directory()
-    .map(|d| d.join(".tauri"))
-    .unwrap_or_else(|| {
-      dirs::cache_dir().map_or_else(|| output_path.to_path_buf(), |p| p.join("tauri"))
-    });
+  let tools_cache_path = tools_directory(settings.local_tools_directory(), &output_path);
+  let intermediate_tools_path = output_path.join("tools");
 
-  fs::create_dir_all(&tools_path)?;
+  fs::create_dir_all(&tools_cache_path)?;
+  fs::create_dir_all(&intermediate_tools_path)?;
 
   let linuxdeploy_path = prepare_tools(
-    &tools_path,
+    &tools_cache_path,
+    &intermediate_tools_path,
     tools_arch,
     settings.log_level() != log::Level::Error,
   )?;
@@ -77,10 +80,27 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
   }
 
   // generate deb_folder structure
-  let (data_dir, icons) = debian::generate_data(&settings, &package_dir)
-    .with_context(|| "Failed to build data folders and files")?;
+  let (data_dir, icons) =
+    debian::generate_data(&settings, &package_dir, &settings.deb().desktop_template)
+      .with_context(|| "Failed to build data folders and files")?;
+  debian::generate_changelog_file(&settings, &data_dir)
+    .with_context(|| "Failed to create changelog.gz file")?;
   fs_utils::copy_custom_files(&settings.appimage().files, &data_dir)
     .with_context(|| "Failed to copy custom files")?;
+
+  // The plugin links against GStreamer, which is only deployed into the
+  // AppImage by the media framework.
+  if settings.appimage().bundle_media_framework {
+    if let Some(plugin) = gst_plugin::download(&settings)? {
+      fs_utils::copy_file(
+        &plugin,
+        &data_dir
+          .join(gst_plugin::APPIMAGE_PLUGIN_DIR)
+          .join(gst_plugin::PLUGIN_FILE_NAME),
+      )
+      .with_context(|| "Failed to copy the asset GStreamer plugin")?;
+    }
+  }
 
   fs::create_dir_all(&output_path)?;
   let app_dir_path = output_path.join(format!("{}.AppDir", settings.product_name()));
@@ -93,7 +113,7 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
   let appimage_path = output_path.join(&appimage_filename);
   fs_utils::create_dir(&app_dir_path, true)?;
 
-  fs::create_dir_all(&tools_path)?;
+  fs::create_dir_all(&intermediate_tools_path)?;
   let larger_icon = icons
     .iter()
     .filter(|i| i.width == i.height)
@@ -131,25 +151,28 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
     "/usr/libexec",
   ];
 
-  for file in [
-    "WebKitNetworkProcess",
-    "WebKitWebProcess",
-    "injected-bundle/libwebkit2gtkinjectedbundle.so",
-  ] {
-    for source in search_dirs.map(PathBuf::from) {
-      // TODO: Check if it's the same dir name on all systems
-      let source = source.join("webkit2gtk-4.1").join(file);
-      if source.exists() {
-        fs_utils::copy_file(
-          &source,
-          &app_dir_path.join(source.strip_prefix("/").unwrap()),
-        )?;
+  // wry relies on webkit2gtk, whose helper processes must ship alongside the library linuxdeploy bundles
+  if matches!(settings.webview_runtime(), WebviewRuntime::Wry) {
+    for file in [
+      "WebKitNetworkProcess",
+      "WebKitWebProcess",
+      "injected-bundle/libwebkit2gtkinjectedbundle.so",
+    ] {
+      for source in search_dirs.map(PathBuf::from) {
+        // TODO: Check if it's the same dir name on all systems
+        let source = source.join("webkit2gtk-4.1").join(file);
+        if source.exists() {
+          fs_utils::copy_file(
+            &source,
+            &app_dir_path.join(source.strip_prefix("/").unwrap()),
+          )?;
+        }
       }
     }
   }
 
   fs::copy(
-    tools_path.join(format!("AppRun-{tools_arch}")),
+    intermediate_tools_path.join(format!("AppRun-{tools_arch}")),
     app_dir_path.join("AppRun"),
   )?;
   fs::copy(
@@ -205,48 +228,68 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
 }
 
 // returns the linuxdeploy path to keep linuxdeploy_arch contained
-fn prepare_tools(tools_path: &Path, arch: &str, verbose: bool) -> crate::Result<PathBuf> {
-  let apprun = tools_path.join(format!("AppRun-{arch}"));
-  if !apprun.exists() {
+fn prepare_tools(
+  tools_cache_path: &Path,
+  intermediate_tools_path: &Path,
+  arch: &str,
+  verbose: bool,
+) -> crate::Result<PathBuf> {
+  let cached_apprun = tools_cache_path.join(format!("AppRun-{arch}"));
+  if !cached_apprun.exists() {
     let data = download(&format!(
       "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-{arch}"
     ))?;
-    write_and_make_executable(&apprun, data)?;
+    write_and_make_executable(&cached_apprun, &data)?;
   }
 
   let linuxdeploy_arch = if arch == "i686" { "i386" } else { arch };
-  let linuxdeploy = tools_path.join(format!("linuxdeploy-{linuxdeploy_arch}.AppImage"));
-  if !linuxdeploy.exists() {
+  let intermediate_apprun = intermediate_tools_path.join(format!("AppRun-{arch}"));
+  fs::copy(&cached_apprun, &intermediate_apprun)?;
+
+  let linuxdeploy_cache = tools_cache_path.join(format!(
+    "linuxdeploy-{LINUXDEPLOY_COMMIT_HASH}-{linuxdeploy_arch}"
+  ));
+  fs::create_dir_all(&linuxdeploy_cache)?;
+  let cached_linuxdeploy = linuxdeploy_cache.join(format!(
+    "linuxdeploy-{LINUXDEPLOY_COMMIT_HASH}-{linuxdeploy_arch}.AppImage"
+  ));
+  if !cached_linuxdeploy.exists() {
     let data = download(&format!(
-      "https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy/linuxdeploy-{linuxdeploy_arch}.AppImage"
+      "https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy-{LINUXDEPLOY_COMMIT_HASH}/linuxdeploy-{linuxdeploy_arch}.AppImage"
     ))?;
-    write_and_make_executable(&linuxdeploy, data)?;
+    write_and_make_executable(&cached_linuxdeploy, &data)?;
   }
 
-  let gtk = tools_path.join("linuxdeploy-plugin-gtk.sh");
-  if !gtk.exists() {
-    let data = download(
-      "https://raw.githubusercontent.com/tauri-apps/linuxdeploy-plugin-gtk/master/linuxdeploy-plugin-gtk.sh",
-    )?;
-    write_and_make_executable(&gtk, data)?;
+  let intermediate_linuxdeploy =
+    intermediate_tools_path.join(cached_linuxdeploy.file_name().unwrap());
+  fs::copy(&cached_linuxdeploy, &intermediate_linuxdeploy)?;
+
+  // Write embedded plugins beside the intermediate linuxdeploy executable.
+  for (name, data) in [
+    (
+      "linuxdeploy-plugin-gtk.sh",
+      include_bytes!("./linuxdeploy-plugin-gtk.sh").as_slice(),
+    ),
+    (
+      "linuxdeploy-plugin-gstreamer.sh",
+      include_bytes!("./linuxdeploy-plugin-gstreamer.sh").as_slice(),
+    ),
+  ] {
+    write_and_make_executable(&intermediate_tools_path.join(name), data)?;
   }
 
-  let gstreamer = tools_path.join("linuxdeploy-plugin-gstreamer.sh");
-  if !gstreamer.exists() {
-    let data = download(
-      "https://raw.githubusercontent.com/tauri-apps/linuxdeploy-plugin-gstreamer/master/linuxdeploy-plugin-gstreamer.sh",
-    )?;
-    write_and_make_executable(&gstreamer, data)?;
-  }
-
-  let appimage = tools_path.join("linuxdeploy-plugin-appimage.AppImage");
-  if !appimage.exists() {
+  // The upstream continuous release has no stable version; separate only by architecture.
+  let appimage_cache = tools_cache_path.join(format!("linuxdeploy-plugin-appimage-{arch}"));
+  fs::create_dir_all(&appimage_cache)?;
+  let cached_appimage = appimage_cache.join("linuxdeploy-plugin-appimage.AppImage");
+  if !cached_appimage.exists() {
     // This is optional, linuxdeploy will fall back to its built-in version if the download failed.
+    // Since switching to linuxdeploy-07333c6 this shouldn't be necessary anymore, but we keep it here for now just for fun.
     let data = download(&format!(
       "https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-{arch}.AppImage"
     ));
     match data {
-      Ok(data) => write_and_make_executable(&appimage, data)?,
+      Ok(data) => write_and_make_executable(&cached_appimage, &data)?,
       Err(err) => {
         log::error!("Download of AppImage plugin failed. Using older built-in version instead.");
         if verbose {
@@ -254,6 +297,15 @@ fn prepare_tools(tools_path: &Path, arch: &str, verbose: bool) -> crate::Result<
         }
       }
     }
+  }
+
+  // Since linuxdeploy is also copied to the intermediate directory, copy the plugin
+  // next to it so linuxdeploy can discover and load it.
+  if cached_appimage.exists() {
+    fs::copy(
+      &cached_appimage,
+      intermediate_tools_path.join("linuxdeploy-plugin-appimage.AppImage"),
+    )?;
   }
 
   // This should prevent linuxdeploy to be detected by appimage integration tools
@@ -264,9 +316,9 @@ fn prepare_tools(tools_path: &Path, arch: &str, verbose: bool) -> crate::Result<
       "count=3",
       "seek=8",
       "conv=notrunc",
-      &format!("of={}", linuxdeploy.display()),
+      &format!("of={}", intermediate_linuxdeploy.display()),
     ])
     .output();
 
-  Ok(linuxdeploy)
+  Ok(intermediate_linuxdeploy)
 }

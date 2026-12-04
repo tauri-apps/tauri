@@ -26,8 +26,6 @@ pub mod config;
 pub mod config_v1;
 #[cfg(feature = "html-manipulation")]
 pub mod html;
-#[cfg(feature = "html-manipulation-2")]
-pub mod html2;
 pub mod io;
 pub mod mime_type;
 pub mod platform;
@@ -35,10 +33,11 @@ pub mod plugin;
 /// Prepare application resources and sidecars.
 #[cfg(feature = "resources")]
 pub mod resources;
-#[cfg(any(feature = "build", feature = "build-2"))]
+#[cfg(feature = "build")]
 pub mod tokens;
+pub mod url;
 
-#[cfg(any(feature = "build", feature = "build-2"))]
+#[cfg(feature = "build")]
 pub mod build;
 
 /// Application pattern.
@@ -66,6 +65,7 @@ mod window_effects {
   #[derive(Debug, PartialEq, Eq, Clone, Copy, Deserialize, Serialize)]
   #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
   #[serde(rename_all = "camelCase")]
+  #[non_exhaustive]
   /// Platform-specific window effects
   pub enum WindowEffect {
     /// A default material appropriate for the view's effectiveAppearance. **macOS 10.14-**
@@ -114,6 +114,10 @@ mod window_effects {
     UnderWindowBackground,
     /// **macOS 10.14+**
     UnderPageBackground,
+    /// **macOS 26.0+**
+    LiquidGlassRegular,
+    /// **macOS 26.0+**
+    LiquidGlassClear,
     /// Mica effect that matches the system dark preference **Windows 11 Only**
     Mica,
     /// Mica effect with dark mode but only if dark mode is enabled on the system **Windows 11 Only**
@@ -394,7 +398,9 @@ where
   P: AsRef<Path>,
   C: AsRef<[u8]>,
 {
-  if std::fs::read(&path).is_ok_and(|existing| existing == content.as_ref()) {
+  if let Ok(existing) = std::fs::read(&path)
+    && existing == content.as_ref()
+  {
     return Ok(());
   }
 

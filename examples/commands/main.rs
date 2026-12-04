@@ -10,7 +10,7 @@ use commands::{cmd, invoke, message, renamed_command_in_mod, resolver};
 
 use serde::Deserialize;
 use tauri::{
-  State, Window, command,
+  Runtime, State, Window, command,
   ipc::{Request, Response},
 };
 
@@ -29,7 +29,7 @@ enum MyError {
 
 // ------------------------ Commands using Window ------------------------
 #[command]
-fn window_label(window: Window) {
+fn window_label<R: Runtime>(window: Window<R>) {
   println!("window label: {}", window.label());
 }
 
@@ -45,6 +45,9 @@ async fn async_simple_command_snake(the_argument: String) {
   println!("{the_argument}");
 }
 
+/// Prints the argument and the managed state.
+///
+/// Doc comments are available through `tauri::command_metadata!`.
 #[command]
 async fn async_stateful_command(
   the_argument: Option<String>,
@@ -183,7 +186,7 @@ async fn async_stateful_command_with_result(
 // Non-Ident command function arguments
 
 #[command]
-fn command_arguments_wild(_: Window) {
+fn command_arguments_wild<R: Runtime>(_: Window<R>) {
   println!("we saw the wildcard!")
 }
 
@@ -227,8 +230,24 @@ fn raw_request(request: Request<'_>) -> Response {
   Response::new(include_bytes!("./README.md").to_vec())
 }
 
+#[cfg_attr(feature = "cef", tauri_runtime_cef::cef_entry_point)]
 fn main() {
-  tauri::Builder::default()
+  // `#[command]` also exposes the name, docs, deprecation and argument keys of each command
+  for metadata in [
+    tauri::command_metadata!(async_stateful_command),
+    tauri::command_metadata!(async_simple_command_snake),
+    tauri::command_metadata!(renamed_command),
+    tauri::command_metadata!(commands::stateful_command),
+  ] {
+    println!("{metadata:#?}");
+  }
+
+  #[cfg(feature = "cef")]
+  let builder = tauri::Builder::default().runtime(tauri_runtime_cef::Cef::default());
+  #[cfg(not(feature = "cef"))]
+  let builder = tauri::Builder::default().runtime(tauri_runtime_wry::Wry::default());
+
+  builder
     .manage(MyState {
       value: 0,
       label: "Tauri!".into(),

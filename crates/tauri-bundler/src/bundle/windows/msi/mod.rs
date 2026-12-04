@@ -10,11 +10,11 @@ use crate::{
       sign::{should_sign, try_sign},
       util::{
         WIX_OUTPUT_FOLDER_NAME, WIX_UPDATER_OUTPUT_FOLDER_NAME, download_webview2_bootstrapper,
-        download_webview2_offline_installer, vc_runtime_dlls,
+        download_webview2_offline_installer, tools_directory, vc_runtime_dlls,
       },
     },
   },
-  error::Context,
+  error::{Context, ErrorExt},
   utils::{
     CommandExt,
     fs_utils::copy_file,
@@ -56,12 +56,9 @@ const WIX_REQUIRED_FILES: &[&str] = &[
 /// Runs all of the commands to build the MSI installer.
 /// Returns a vector of PathBuf that shows where the MSI was created.
 pub fn bundle_project(settings: &Settings, updater: bool) -> crate::Result<Vec<PathBuf>> {
-  let tauri_tools_path = settings
-    .local_tools_directory()
-    .map(|d| d.join(".tauri"))
-    .unwrap_or_else(|| dirs::cache_dir().unwrap().join("tauri"));
+  let tauri_tools_path = tools_directory(settings)?;
 
-  let wix_path = tauri_tools_path.join("WixTools314");
+  let wix_path = tauri_tools_path.join("WixTools-3.14.1");
 
   if !wix_path.exists() {
     get_and_extract_wix(&wix_path)?;
@@ -149,7 +146,7 @@ struct ResourceDirectory {
   /// the files of the described resource directory.
   files: Vec<ResourceFile>,
   /// the directories that are children of the described resource directory.
-  directories: HashMap<String, ResourceDirectory>,
+  directories: BTreeMap<String, ResourceDirectory>,
 }
 
 impl ResourceDirectory {
@@ -509,22 +506,23 @@ pub fn build_wix_app_installer(
 
   let mut data = BTreeMap::new();
 
-  let silent_webview_install = if let WebviewInstallMode::DownloadBootstrapper { silent }
-  | WebviewInstallMode::EmbedBootstrapper { silent }
-  | WebviewInstallMode::OfflineInstaller { silent } =
-    settings.windows().webview_install_mode
-  {
-    silent
-  } else {
-    true
+  // WebView2 is only installed for runtimes that use it, see `Settings::webview_install_mode`
+  let webview_install_mode = match settings.webview_install_mode() {
+    // the updater installer downloads the bootstrapper instead of shipping it, to keep the package small
+    WebviewInstallMode::EmbedBootstrapper { silent }
+    | WebviewInstallMode::OfflineInstaller { silent }
+      if updater =>
+    {
+      WebviewInstallMode::DownloadBootstrapper { silent }
+    }
+    mode => mode,
   };
 
-  let webview_install_mode = if updater {
-    WebviewInstallMode::DownloadBootstrapper {
-      silent: silent_webview_install,
-    }
-  } else {
-    settings.windows().webview_install_mode.clone()
+  let silent_webview_install = match webview_install_mode {
+    WebviewInstallMode::DownloadBootstrapper { silent }
+    | WebviewInstallMode::EmbedBootstrapper { silent }
+    | WebviewInstallMode::OfflineInstaller { silent } => silent,
+    _ => true,
   };
 
   data.insert("install_webview", to_json(true));
@@ -566,7 +564,8 @@ pub fn build_wix_app_installer(
     }
   }
 
-  if let Some(minimum_webview2_version) = &settings.windows().minimum_webview2_version {
+  // only enforced for runtimes that use WebView2, see `Settings::minimum_webview2_version`
+  if let Some(minimum_webview2_version) = settings.minimum_webview2_version() {
     data.insert(
       "minimum_webview2_version",
       to_json(minimum_webview2_version),
@@ -1054,43 +1053,116 @@ fn generate_resource_data(settings: &Settings) -> crate::Result<ResourceDirector
     directory_entry.add_file(resource_entry);
   }
 
+  // Adding WebViewer2Loader.dll in case windows-gnu toolchain is used
+  if settings.webview_runtime().uses_webview2() && settings.target().ends_with("-gnu") {
+    let loader_path =
+      dunce::simplified(&settings.project_out_directory().join("WebView2Loader.dll")).to_path_buf();
+
+    if loader_path.exists() {
+      if settings.windows().can_sign() {
+        try_sign(&loader_path, settings)?;
+      }
+      added_resources.insert(loader_path.clone());
+      let loader_resource = ResourceFile::new(loader_path, None);
+      root_resource_directory.files.push(loader_resource);
+    }
+  }
+
   let mut dlls = Vec::new();
 
   if settings.windows().bundle_vc_runtime {
     for dll in vc_runtime_dlls(settings.binary_arch())? {
-      let resource_path = dunce::simplified(&dll);
-      if added_resources.contains(&resource_path.to_path_buf()) {
+      let resource_path = dunce::simplified(&dll).to_path_buf();
+      if added_resources.contains(&resource_path) {
         continue;
       }
-      added_resources.insert(resource_path.to_path_buf());
-      dlls.push(ResourceFile::new(resource_path.to_path_buf(), None));
-    }
-  }
-
-  // TODO: The bundler should not include all DLLs it finds. Instead it should only include WebView2Loader.dll if present and leave the rest to the resources config.
-  let out_dir = settings.project_out_directory();
-  for dll in glob::glob(
-    &PathBuf::from(glob::Pattern::escape(&out_dir.to_string_lossy()))
-      .join("*.dll")
-      .to_string_lossy(),
-  )? {
-    let path = dll?;
-    let resource_path = dunce::simplified(&path);
-    let relative_path = path
-      .strip_prefix(out_dir)
-      .unwrap()
-      .to_string_lossy()
-      .into_owned();
-    if !added_resources.iter().any(|r| r.ends_with(&relative_path)) {
-      if settings.windows().can_sign() {
-        try_sign(resource_path, settings)?;
-      }
-
-      dlls.push(ResourceFile::new(resource_path.to_path_buf(), None));
+      added_resources.insert(resource_path.clone());
+      dlls.push(ResourceFile::new(resource_path, None));
     }
   }
 
   root_resource_directory.files.extend(dlls);
+
+  // Handle CEF support when the app embeds a CEF distribution,
+  // using https://github.com/chromiumembedded/cef/blob/master/tools/distrib/win/README.redistrib.txt as a reference
+  if let Some(cef_path) = settings.webview_runtime().cef_distribution() {
+    let project_out = settings.project_out_directory();
+    let cef_filenames = [
+      // required
+      "libcef.dll",
+      "chrome_elf.dll",
+      "icudtl.dat",
+      "v8_context_snapshot.bin",
+      // required end
+      // "optional" - but not really since we want support for all of this
+      "chrome_100_percent.pak",
+      "chrome_200_percent.pak",
+      "resources.pak",
+      // Direct3D support
+      "d3dcompiler_47.dll",
+      // DirectX compiler support
+      // TODO: check if x64 means no arm64
+      "dxcompiler.dll",
+      // SwANGLE support
+      "vk_swiftshader.dll",
+      "vk_swiftshader_icd.json",
+      "vulkan-1.dll",
+      // sandbox - may need to be behind a setting?
+      "bootstrap.exe",
+      "bootstrapc.exe",
+    ];
+
+    let mut cef_files = Vec::with_capacity(cef_filenames.len());
+    for f in cef_filenames {
+      let from = cef_path.join(f);
+      let path = dunce::simplified(&project_out.join(f)).to_path_buf();
+      fs::copy(&from, &path).fs_context("failed to copy CEF file for MSI bundle", from)?;
+      if settings.windows().can_sign() && should_sign(&path)? {
+        try_sign(&path, settings)?;
+      }
+      cef_files.push(ResourceFile::new(path, None));
+    }
+
+    for f in &cef_files {
+      added_resources.insert(f.source_path.clone());
+    }
+
+    root_resource_directory.files.append(&mut cef_files);
+
+    // TODO: locales?
+    // crash without at least en
+    let locale_names = [
+      "en-US.pak",
+      "en-US_FEMININE.pak",
+      "en-US_MASCULINE.pak",
+      "en-US_NEUTER.pak",
+    ];
+
+    let locales_out = dunce::simplified(&project_out.join("locales")).to_path_buf();
+    fs::create_dir_all(&locales_out).fs_context(
+      "failed to create locales directory for CEF",
+      locales_out.clone(),
+    )?;
+
+    let mut locales = Vec::with_capacity(locale_names.len());
+    for f in locale_names {
+      let from = cef_path.join("locales").join(f);
+      let path = dunce::simplified(&locales_out.join(f)).to_path_buf();
+      fs::copy(&from, &path).fs_context("failed to copy CEF locale for MSI bundle", from)?;
+      locales.push(ResourceFile::new(path, None));
+    }
+
+    for f in &locales {
+      added_resources.insert(f.source_path.clone());
+    }
+
+    root_resource_directory
+      .directories
+      .entry("locales".to_string())
+      .or_default()
+      .files
+      .append(&mut locales);
+  }
 
   Ok(root_resource_directory)
 }
@@ -1142,7 +1214,7 @@ mod tests {
     let resource_id = resource.id.clone();
     let directory = ResourceDirectory {
       files: vec![resource],
-      directories: HashMap::new(),
+      directories: BTreeMap::new(),
     };
 
     let (wix_data, file_ids) = directory.render_wix(None).unwrap();

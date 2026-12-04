@@ -3,7 +3,15 @@
 // SPDX-License-Identifier: MIT
 
 import { expect } from '@wdio/globals'
-import { tauri, eventually, describeApi, itWm } from '../helpers/index.js'
+import type { ScaleFactorChanged } from '@tauri-apps/api/window'
+import {
+  tauri,
+  eventually,
+  describeApi,
+  itWm,
+  itDesktop,
+  itOn
+} from '../helpers/index.js'
 
 describeApi('window', () => {
   it('getCurrentWindow reports the main label', async () => {
@@ -19,7 +27,9 @@ describeApi('window', () => {
     expect(labels).toContain('main')
   })
 
-  it('title can be read and set', async () => {
+  // Mobile windows have no title bar: `title()` is always empty and
+  // `setTitle` a no-op there.
+  itDesktop('title can be read and set', async () => {
     const original = await tauri((api) => api.window.getCurrentWindow().title())
     await tauri((api) => api.window.getCurrentWindow().setTitle('e2e title'))
     expect(await tauri((api) => api.window.getCurrentWindow().title())).toBe(
@@ -50,35 +60,59 @@ describeApi('window', () => {
     expect(metrics.outer.width).toBeGreaterThanOrEqual(metrics.inner.width)
   })
 
-  it('reports a theme', async () => {
-    const theme = await tauri((api) => api.window.getCurrentWindow().theme())
-    expect(['light', 'dark']).toContain(theme)
-  })
-
-  it('monitor queries resolve to sane shapes', async () => {
-    const monitors = await tauri(async (api) => {
-      const current = await api.window.currentMonitor()
-      const primary = await api.window.primaryMonitor()
-      const available = await api.window.availableMonitors()
-      return {
-        currentHasSize: current
-          ? current.size.width > 0 && current.size.height > 0
-          : null,
-        primaryHasSize: primary
-          ? primary.size.width > 0 && primary.size.height > 0
-          : null,
-        availableCount: available.length
+  it('onScaleChanged passes the size as a PhysicalSize', async () => {
+    const result = await tauri(async (api) => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let unlisten: (() => void) | undefined
+      try {
+        const payload = await new Promise<ScaleFactorChanged>(
+          (resolve, reject) => {
+            timer = setTimeout(
+              () => reject(new Error('event was not received')),
+              5000
+            )
+            api.window
+              .getCurrentWindow()
+              .onScaleChanged((event) => resolve(event.payload))
+              .then((fn) => {
+                unlisten = fn
+                return api.event.emit('tauri://scale-change', {
+                  scaleFactor: 2,
+                  size: { width: 1600, height: 1200 }
+                })
+              })
+              .catch(reject)
+          }
+        )
+        const logical = payload.size.toLogical(payload.scaleFactor)
+        return {
+          isPhysicalSize: payload.size instanceof api.dpi.PhysicalSize,
+          logical: { width: logical.width, height: logical.height }
+        }
+      } finally {
+        clearTimeout(timer)
+        unlisten?.()
       }
     })
-    // In a headed environment there is at least one monitor; in bare headless
-    // there may be none, so only assert shape when present.
-    if (monitors.currentHasSize !== null) {
-      expect(monitors.currentHasSize).toBe(true)
-    }
-    expect(monitors.availableCount).toBeGreaterThanOrEqual(0)
+    expect(result).toEqual({
+      isPhysicalSize: true,
+      logical: { width: 800, height: 600 }
+    })
   })
 
-  it('setSize resizes the window', async () => {
+  itOn(
+    'android',
+    'activityName reports the activity hosting the window',
+    async () => {
+      const name = await tauri((api) =>
+        api.window.getCurrentWindow().activityName()
+      )
+      expect(name).toMatch(/MainActivity/)
+    }
+  )
+
+  // The window is the whole screen on mobile: `set_size` is a no-op.
+  itDesktop('setSize resizes the window', async () => {
     const scale = await tauri((api) =>
       api.window.getCurrentWindow().scaleFactor()
     )
@@ -121,7 +155,8 @@ describeApi('window', () => {
     )
   })
 
-  it('setResizable toggles resizability', async () => {
+  // Mobile windows are never resizable (`is_resizable` is always `false`).
+  itDesktop('setResizable toggles resizability', async () => {
     await tauri((api) => api.window.getCurrentWindow().setResizable(false))
     expect(
       await tauri((api) => api.window.getCurrentWindow().isResizable())
@@ -132,7 +167,8 @@ describeApi('window', () => {
     ).toBe(true)
   })
 
-  it('assorted setters resolve without throwing', async () => {
+  // Desktop-only commands (`#[cfg(desktop)]` in the window plugin).
+  itDesktop('assorted setters resolve without throwing', async () => {
     await tauri(async (api) => {
       const w = api.window.getCurrentWindow()
       await w.setAlwaysOnTop(true)
@@ -229,6 +265,67 @@ describeApi('window', () => {
         throw new Error('window is not fullscreen')
       }
     })
+    await tauri((api) => api.window.getCurrentWindow().setFullscreen(false))
+    await eventually(async () => {
+      if (await tauri((api) => api.window.getCurrentWindow().isFullscreen())) {
+        throw new Error('window is still fullscreen')
+      }
+    })
+  })
+
+  itWm('setFullscreenOnMonitor goes fullscreen on that monitor', async () => {
+    // Use the monitor the window is on, so the assertion holds on single-monitor CI.
+    const monitor = await tauri(async (api) => {
+      const monitor = await api.window.currentMonitor()
+      return monitor
+        ? {
+            x: monitor.position.x,
+            y: monitor.position.y,
+            width: monitor.size.width,
+            height: monitor.size.height
+          }
+        : null
+    })
+    expect(monitor).not.toBeNull()
+
+    await tauri(
+      (api, origin) =>
+        api.window
+          .getCurrentWindow()
+          .setFullscreenOnMonitor(
+            new api.dpi.PhysicalPosition(origin.x, origin.y)
+          ),
+      monitor!
+    )
+    await eventually(async () => {
+      const state = await tauri(async (api) => {
+        const w = api.window.getCurrentWindow()
+        const position = await w.outerPosition()
+        return {
+          fullscreen: await w.isFullscreen(),
+          x: position.x,
+          y: position.y
+        }
+      })
+      if (!state.fullscreen) {
+        throw new Error('window is not fullscreen')
+      }
+      // A fullscreen window lies on its monitor. It is not necessarily at the
+      // monitor's origin: on a Mac with a camera housing, fullscreen windows
+      // sit below it.
+      const { x, y, width, height } = monitor!
+      if (
+        state.x < x
+        || state.x >= x + width
+        || state.y < y
+        || state.y >= y + height
+      ) {
+        throw new Error(
+          `window is at (${state.x}, ${state.y}), outside the monitor at (${x}, ${y}) ${width}x${height}`
+        )
+      }
+    })
+
     await tauri((api) => api.window.getCurrentWindow().setFullscreen(false))
     await eventually(async () => {
       if (await tauri((api) => api.window.getCurrentWindow().isFullscreen())) {

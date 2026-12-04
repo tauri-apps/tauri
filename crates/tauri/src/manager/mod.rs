@@ -6,13 +6,13 @@ use std::{
   borrow::Cow,
   collections::HashMap,
   fmt,
-  sync::{Arc, Mutex, MutexGuard, atomic::AtomicBool},
+  sync::{Arc, Mutex, MutexGuard, OnceLock, atomic::AtomicBool},
 };
 
 use serde::Serialize;
 use url::Url;
 
-use tauri_macros::default_runtime;
+use tauri_runtime::RuntimeHandle as _;
 use tauri_utils::{
   assets::{AssetKey, CspHash, SCRIPT_NONCE_TOKEN, STYLE_NONCE_TOKEN},
   config::{Csp, CspDirectiveSources},
@@ -31,11 +31,11 @@ use crate::{
   utils::{PackageInfo, config::Config},
 };
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
 use crate::app::OnWebContentProcessTerminate;
 
 #[cfg(desktop)]
 mod menu;
+pub(crate) mod scoped_listener;
 #[cfg(all(desktop, feature = "tray-icon"))]
 mod tray;
 pub mod webview;
@@ -180,9 +180,10 @@ impl Asset {
   }
 }
 
-#[default_runtime(crate::Wry, wry)]
-pub struct AppManager<R: Runtime> {
+pub struct AppManager<R: Runtime = crate::DynRuntime> {
   pub runtime_authority: Mutex<RuntimeAuthority>,
+  /// Handle of the runtime, set once the runtime is initialized.
+  runtime_handle: OnceLock<R::Handle>,
   pub window: window::WindowManager<R>,
   pub webview: webview::WebviewManager<R>,
   #[cfg(all(desktop, feature = "tray-icon"))]
@@ -190,12 +191,17 @@ pub struct AppManager<R: Runtime> {
   #[cfg(desktop)]
   pub menu: menu::MenuManager<R>,
 
-  pub(crate) plugins: Mutex<PluginStore<R>>,
+  pub(crate) plugins: PluginStore<R>,
   pub listeners: Listeners,
-  pub state: Arc<StateManager>,
+  pub(crate) state: Arc<StateManager>,
   pub config: Config,
   #[cfg(dev)]
   pub config_parent: Option<std::path::PathBuf>,
+  /// Directory where remapped resources have been mirrored for this run,
+  /// so joined resource paths keep working in development.
+  /// See [`crate::path::PathResolver::resource_dir`].
+  #[cfg(all(dev, desktop))]
+  pub(crate) dev_resources_dir: Mutex<Option<std::path::PathBuf>>,
   pub assets: Box<dyn Assets<R>>,
 
   pub app_icon: Option<Vec<u8>>,
@@ -219,6 +225,9 @@ pub struct AppManager<R: Runtime> {
   /// Sets to true in [`AppHandle::request_restart`] and [`AppHandle::restart`]
   /// and we will call `restart` on the next `RuntimeRunEvent::Exit` event
   pub(crate) restart_on_exit: AtomicBool,
+
+  /// The origin the `tauri` protocol is served from when `app > androidTauriProtocolHostname` is set on Android.
+  pub(crate) custom_app_origin: Option<Url>,
 }
 
 impl<R: Runtime> fmt::Debug for AppManager<R> {
@@ -247,17 +256,24 @@ pub(crate) enum EmitPayload<'a, S: Serialize> {
   Str(String),
 }
 
+/// What [`AppManager::on_window_close`] leaves of a destroyed window, to be dropped once
+/// [`crate::WindowEvent::Destroyed`] has been delivered to it.
+pub(crate) struct ClosedWindow {
+  /// The window's scoped event listeners, already detached from its label.
+  pub(crate) scoped_event_listeners: Option<Arc<scoped_listener::Listeners<crate::WindowEvent>>>,
+  /// Rust event listeners targeting the window's label from this id on were registered after
+  /// it was closed, for a later window reusing the label.
+  pub(crate) event_listeners_before: EventId,
+}
+
 impl<R: Runtime> AppManager<R> {
   #[allow(clippy::too_many_arguments, clippy::type_complexity)]
   pub(crate) fn with_handlers(
     #[allow(unused_mut)] mut context: Context<R>,
-    plugins: PluginStore<R>,
     invoke_handler: Box<InvokeHandler<R>>,
     on_page_load: Option<Arc<OnPageLoad<R>>>,
     on_permission_request: Option<Arc<crate::webview::PermissionRequestHandler<R>>>,
-    #[cfg(any(target_os = "macos", target_os = "ios"))] on_web_content_process_terminate: Option<
-      Arc<OnWebContentProcessTerminate<R>>,
-    >,
+    on_web_content_process_terminate: Option<Arc<OnWebContentProcessTerminate<R>>>,
     uri_scheme_protocols: HashMap<String, Arc<webview::UriSchemeProtocol<R>>>,
     state: StateManager,
     #[cfg(desktop)] menu_event_listener: Vec<crate::app::GlobalMenuEventListener<AppHandle<R>>>,
@@ -280,24 +296,38 @@ impl<R: Runtime> AppManager<R> {
       *key = uuid::Uuid::new_v4().to_string();
     }
 
+    // unit tests exercise the Android-only `app > androidTauriProtocolHostname` on every platform
+    let custom_app_origin = context
+      .config
+      .app
+      .android_tauri_protocol_hostname
+      .as_ref()
+      .filter(|_| cfg!(any(target_os = "android", test)))
+      .map(|hostname| {
+        Url::parse(&format!("https://{hostname}")).expect("`Hostname` is a valid URL host")
+      });
+
     Self {
       runtime_authority: Mutex::new(context.runtime_authority),
+      runtime_handle: OnceLock::new(),
       window: window::WindowManager {
         windows: Mutex::default(),
         default_icon: context.default_window_icon,
         event_listeners: Arc::new(window_event_listeners),
+        scoped_event_listeners: Default::default(),
       },
       webview: webview::WebviewManager {
         webviews: Mutex::default(),
         invoke_handler,
         on_page_load,
         on_permission_request,
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
         on_web_content_process_terminate,
         uri_scheme_protocols: Mutex::new(uri_scheme_protocols),
         event_listeners: Arc::new(webview_event_listeners),
+        scoped_event_listeners: Default::default(),
         invoke_initialization_script,
-        invoke_key: invoke_key.clone(),
+        #[cfg(windows)]
+        data_directories: Mutex::default(),
       },
       #[cfg(all(desktop, feature = "tray-icon"))]
       tray: tray::TrayManager {
@@ -312,13 +342,16 @@ impl<R: Runtime> AppManager<R> {
         menu: Default::default(),
         global_event_listeners: Mutex::new(menu_event_listener),
         event_listeners: Mutex::new(window_menu_event_listeners),
+        item_event_listeners: Default::default(),
       },
-      plugins: Mutex::new(plugins),
+      plugins: PluginStore::default(),
       listeners: Listeners::default(),
       state: Arc::new(state),
       config: context.config,
       #[cfg(dev)]
       config_parent: context.config_parent,
+      #[cfg(all(dev, desktop))]
+      dev_resources_dir: Mutex::default(),
       assets: context.assets,
       app_icon: context.app_icon,
       package_info: context.package_info,
@@ -328,25 +361,26 @@ impl<R: Runtime> AppManager<R> {
       invoke_key,
       channel_interceptor,
       restart_on_exit: AtomicBool::new(false),
+      custom_app_origin,
     }
   }
 
   /// The `tauri` custom protocol URL we use to serve the embedded assets.
-  /// Returns `tauri://localhost` or its `wry` workaround URL `http://tauri.localhost`/`https://tauri.localhost`
+  /// Returns the custom scheme URL defined by the runtime (e.g. `tauri://localhost/`, or `http://tauri.localhost/`/`https://tauri.localhost/`),
+  /// or `https://<androidTauriProtocolHostname>/` on Android when `app > androidTauriProtocolHostname` is set.
   pub(crate) fn tauri_protocol_url(&self, https: bool) -> Cow<'_, Url> {
-    if cfg!(windows) || cfg!(target_os = "android") {
-      let scheme = if https { "https" } else { "http" };
-      Cow::Owned(Url::parse(&format!("{scheme}://tauri.localhost")).unwrap())
-    } else {
-      Cow::Owned(Url::parse("tauri://localhost").unwrap())
+    match &self.custom_app_origin {
+      Some(origin) => Cow::Borrowed(origin),
+      None => {
+        Cow::Owned(Url::parse(&format!("{}/", self.custom_scheme_url("tauri", https))).unwrap())
+      }
     }
   }
-
   /// Get the base app URL for [`WebviewUrl::App`](tauri_utils::config::WebviewUrl::App).
   ///
   /// * In dev mode, this is the [`devUrl`](tauri_utils::config::BuildConfig::dev_url) configuration value if it exists.
   /// * In production mode, this is the [`frontendDist`](tauri_utils::config::BuildConfig::frontend_dist) configuration value if it's a [`FrontendDist::Url`](tauri_utils::config::FrontendDist::Url).
-  /// * Returns [`Self::tauri_protocol_url`] (e.g. `tauri://localhost`) otherwise.
+  /// * Returns [`Self::tauri_protocol_url`] (e.g. `tauri://localhost/`) otherwise.
   pub(crate) fn get_app_url(&self, https: bool) -> Cow<'_, Url> {
     #[cfg(dev)]
     let url = self.config.build.dev_url.as_ref();
@@ -361,6 +395,24 @@ impl<R: Runtime> AppManager<R> {
     } else {
       self.tauri_protocol_url(https)
     }
+  }
+
+  /// Stores the runtime handle. Called once the runtime is initialized.
+  pub(crate) fn set_runtime_handle(&self, handle: R::Handle) {
+    let _ = self.runtime_handle.set(handle);
+  }
+
+  /// Returns the URL for a custom scheme, as defined by the runtime (e.g. `tauri://localhost` or `http://tauri.localhost`).
+  ///
+  /// # Panics
+  ///
+  /// Panics if the runtime was not initialized yet.
+  pub(crate) fn custom_scheme_url(&self, scheme: &str, https: bool) -> String {
+    self
+      .runtime_handle
+      .get()
+      .expect("runtime not initialized")
+      .custom_scheme_url(scheme, https)
   }
 
   fn csp(&self) -> Option<Csp> {
@@ -435,10 +487,7 @@ impl<R: Runtime> AppManager<R> {
         #[cfg(feature = "isolation")]
         if let Pattern::Isolation { schema, .. } = &*self.pattern {
           let default_src = csp_map.entry("default-src".to_owned()).or_default();
-          default_src.push(crate::pattern::format_real_schema(
-            schema,
-            _use_https_schema,
-          ));
+          default_src.push(self.custom_scheme_url(schema, _use_https_schema));
         }
 
         csp_header.replace(Csp::DirectiveMap(csp_map).to_string());
@@ -464,23 +513,21 @@ impl<R: Runtime> AppManager<R> {
     (self.webview.invoke_handler)(invoke)
   }
 
-  /// Runs the plugin [`crate::plugin::Plugin::extend_api`] hook if it exists. Returns whether the invoke message was handled or not.
+  /// Runs the plugin [`crate::plugin::Plugin::run_invoke_handler`] hook if it exists. Returns whether the invoke message was handled or not.
   ///
   /// The message is not handled when the plugin exists **and** the command does not.
   pub fn run_plugin_invoke_handler(&self, plugin: &str, invoke: Invoke<R>) -> bool {
-    self
-      .plugins
-      .lock()
-      .expect("poisoned plugin store")
-      .run_invoke_handler(plugin, invoke)
+    self.plugins.run_invoke_handler(plugin, invoke)
   }
 
-  pub fn initialize_plugins(&self, app: &AppHandle<R>) -> crate::Result<()> {
+  pub fn initialize_plugins(
+    &self,
+    app: &AppHandle<R>,
+    plugins: Vec<Box<dyn crate::plugin::Plugin<R>>>,
+  ) -> crate::Result<()> {
     self
       .plugins
-      .lock()
-      .expect("poisoned plugin store")
-      .initialize_all(app, &self.config.plugins)
+      .initialize_all(plugins, app, &self.config.plugins)
   }
 
   pub fn config(&self) -> &Config {
@@ -539,8 +586,16 @@ impl<R: Runtime> AppManager<R> {
     };
 
     let listeners = self.listeners();
+    // `eval` can block until the main thread runs the script, so holding the webviews lock
+    // while waiting deadlocks any main thread code that takes it (e.g. `get_webview`)
+    let webviews = self
+      .webview
+      .webviews_lock()
+      .values()
+      .cloned()
+      .collect::<Vec<_>>();
 
-    listeners.emit_js(self.webview.webviews_lock().values(), &emit_args)?;
+    listeners.emit_js(webviews, &emit_args)?;
     listeners.emit(emit_args)?;
 
     Ok(())
@@ -568,12 +623,16 @@ impl<R: Runtime> AppManager<R> {
     };
 
     let listeners = self.listeners();
+    // `eval` can block until the main thread runs the script, so holding the webviews lock
+    // while waiting deadlocks any main thread code that takes it (e.g. `get_webview`)
+    let webviews = self
+      .webview
+      .webviews_lock()
+      .values()
+      .cloned()
+      .collect::<Vec<_>>();
 
-    listeners.emit_js_filter(
-      self.webview.webviews_lock().values(),
-      &emit_args,
-      Some(&filter),
-    )?;
+    listeners.emit_js_filter(webviews, &emit_args, Some(&filter))?;
 
     listeners.emit_filter(emit_args, Some(filter))?;
 
@@ -645,21 +704,58 @@ impl<R: Runtime> AppManager<R> {
       .cloned()
   }
 
-  pub(crate) fn on_window_close(&self, label: &str) {
-    let window = self.window.windows_lock().remove(label);
-    if let Some(window) = window {
-      for webview in window.webviews() {
-        self.webview.webviews_lock().remove(webview.label());
-        self.listeners().remove_webview_listeners(webview.label());
-      }
+  /// Note that this runs *before* [`crate::WindowEvent::Destroyed`] is dispatched, so
+  /// the window's own listeners must outlive it until that event has been delivered. They are
+  /// handed back instead, marked at this point: a window recreated under the same label in the
+  /// meantime registers its own, which neither receive the event nor get dropped with the old
+  /// window's. Webviews have no equivalent event, so theirs are simply dropped.
+  pub(crate) fn on_window_close(&self, label: &str) -> Option<ClosedWindow> {
+    #[cfg(desktop)]
+    self.menu.event_listeners.lock().unwrap().remove(label);
+
+    let window = self.window.windows_lock().remove(label)?;
+    let closed = ClosedWindow {
+      scoped_event_listeners: self
+        .window
+        .scoped_event_listeners
+        .remove_instance(label, &window.event_listeners),
+      event_listeners_before: self.listeners().next_event_id(),
+    };
+    for webview in window.webviews() {
+      self.webview.webviews_lock().remove(webview.label());
+      self.listeners().remove_webview_listeners(webview.label());
+      self.webview.scoped_event_listeners.remove(webview.label());
+      self
+        .state
+        .get::<crate::ipc::channel::ChannelDataIpcQueue>()
+        .remove_webview_entries(webview.label());
     }
-    self.listeners().remove_window_listeners(label);
+    Some(closed)
   }
 
   #[cfg(desktop)]
-  pub(crate) fn on_webview_close(&self, label: &str) {
-    self.webview.webviews_lock().remove(label);
+  pub(crate) fn on_webview_close(&self, webview: &Webview<R>) {
+    let label = webview.label();
+    {
+      let mut webviews = self.webview.webviews_lock();
+      // a handle that outlived its webview must not tear down a later one reusing the label
+      if !webviews
+        .get(label)
+        .is_some_and(|w| w.event_listeners.ptr_eq(&webview.event_listeners))
+      {
+        return;
+      }
+      webviews.remove(label);
+    }
     self.listeners().remove_webview_listeners(label);
+    self
+      .webview
+      .scoped_event_listeners
+      .remove_instance(label, &webview.event_listeners);
+    self
+      .state
+      .get::<crate::ipc::channel::ChannelDataIpcQueue>()
+      .remove_webview_entries(label);
   }
 
   pub fn windows(&self) -> HashMap<String, Window<R>> {
@@ -733,10 +829,9 @@ mod test {
 
   use crate::{
     App, Emitter, Listener, Manager, StateManager, Webview, WebviewWindow, WebviewWindowBuilder,
-    Window, Wry,
+    Window,
     event::EventTarget,
     generate_context,
-    plugin::PluginStore,
     test::{MockRuntime, mock_app},
     webview::WebviewBuilder,
     window::WindowBuilder,
@@ -757,45 +852,36 @@ mod test {
   #[test]
   fn check_get_url() {
     let context = generate_context!("test/fixture/src-tauri/tauri.conf.json", crate, test = true);
-    let manager: AppManager<Wry> = AppManager::with_handlers(
+    let manager: AppManager<MockRuntime> = AppManager::with_handlers(
       context,
-      PluginStore::default(),
       Box::new(|_| false),
-      None,
-      #[cfg(any(target_os = "macos", target_os = "ios"))]
-      None,
-      Default::default(),
-      Default::default(),
-      StateManager::new(),
-      Default::default(),
+      None,                // on_page_load
+      None,                // on_permission_request
+      None,                // on_web_content_process_terminate
+      Default::default(),  // uri_scheme_protocols
+      StateManager::new(), // state
+      Default::default(),  // menu_event_listener
       #[cfg(all(desktop, feature = "tray-icon"))]
-      Default::default(),
-      Default::default(),
-      Default::default(),
-      Default::default(),
-      "".into(),
-      None,
-      crate::generate_invoke_key().unwrap(),
+      Default::default(), // tray_icon_event_listeners
+      Default::default(),  // window_event_listeners
+      Default::default(),  // webview_event_listeners
+      Default::default(),  // window_menu_event_listeners
+      "".into(),           // invoke_initialization_script
+      None,                // channel_interceptor
+      crate::generate_invoke_key().unwrap(), // invoke_key,
     );
+    // the custom scheme URL format comes from the runtime handle
+    let runtime =
+      <MockRuntime as tauri_runtime::Runtime<crate::EventLoopMessage>>::new(Default::default())
+        .expect("failed to create mock runtime");
+    manager.set_runtime_handle(<MockRuntime as tauri_runtime::Runtime<
+      crate::EventLoopMessage,
+    >>::handle(&runtime));
 
     #[cfg(custom_protocol)]
     {
-      assert_eq!(
-        manager.get_app_url(false).to_string(),
-        if cfg!(windows) || cfg!(target_os = "android") {
-          "http://tauri.localhost/"
-        } else {
-          "tauri://localhost"
-        }
-      );
-      assert_eq!(
-        manager.get_app_url(true).to_string(),
-        if cfg!(windows) || cfg!(target_os = "android") {
-          "https://tauri.localhost/"
-        } else {
-          "tauri://localhost"
-        }
-      );
+      assert_eq!(manager.get_app_url(false).to_string(), "tauri://localhost/");
+      assert_eq!(manager.get_app_url(true).to_string(), "tauri://localhost/");
     }
 
     #[cfg(dev)]
@@ -821,9 +907,9 @@ mod test {
 
     let webview = window
       .add_child(
-        WebviewBuilder::new("main-webview", Default::default()),
-        crate::LogicalPosition::new(0, 0),
-        window.inner_size().unwrap(),
+        WebviewBuilder::new("main-webview", Default::default())
+          .position(crate::LogicalPosition::new(0, 0))
+          .size(window.inner_size().unwrap()),
       )
       .unwrap();
 

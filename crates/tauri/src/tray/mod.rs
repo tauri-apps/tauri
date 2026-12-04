@@ -9,10 +9,9 @@ pub(crate) mod plugin;
 use crate::app::{GlobalMenuEventListener, GlobalTrayIconEventListener};
 use crate::menu::ContextMenu;
 use crate::menu::MenuEvent;
+use crate::menu::NativeIcon;
 use crate::resources::Resource;
-use crate::{
-  AppHandle, Manager, PhysicalPosition, Rect, Runtime, image::Image, menu::run_item_main_thread,
-};
+use crate::{AppHandle, Manager, PhysicalPosition, Rect, Runtime, image::Image};
 use crate::{ResourceId, UnsafeSend};
 use serde::Serialize;
 use std::path::Path;
@@ -63,7 +62,10 @@ impl From<tray_icon::MouseButton> for MouseButton {
 ///
 /// ## Platform-specific:
 ///
-/// - **Linux**: Unsupported. The event is not emitted even though the icon is shown
+/// - **Linux**: With the default ksni backend, [`TrayIconEvent::Click`] is emitted for left and middle clicks
+///   (only with [`MouseButtonState::Up`]). Right click shows the context menu and is not reported.
+///   All other events are unsupported.
+///   With the `linux-libappindicator` feature no event is emitted, even though the icon is shown
 ///   and will still show a context menu on right click.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type")]
@@ -257,11 +259,45 @@ impl<R: Runtime> TrayIconBuilder<R> {
     self
   }
 
+  /// Set an icon for this tray icon and draw it as a [template](https://developer.apple.com/documentation/appkit/nsimage/1520017-template?language=objc).
+  ///
+  /// A template image is drawn using only its alpha channel, so the system recolours it to match
+  /// the menu bar in light and dark mode. [`TrayIconBuilder::icon`] uses the icon as-is instead.
+  ///
+  /// ## Platform-specific:
+  ///
+  /// - **Linux/Windows:** Same as [`TrayIconBuilder::icon`], as only macOS has template images.
+  pub fn icon_templated(mut self, icon: Image<'_>) -> Self {
+    let icon = icon.try_into().ok();
+    if let Some(icon) = icon {
+      #[cfg(target_os = "macos")]
+      {
+        self.inner = self.inner.with_icon_templated(icon);
+      }
+      #[cfg(not(target_os = "macos"))]
+      {
+        self.inner = self.inner.with_icon(icon);
+      }
+    }
+    self
+  }
+
+  /// Set a platform-native icon for this tray icon.
+  ///
+  /// Note that this overrides any icon set with [`TrayIconBuilder::icon`] or
+  /// [`TrayIconBuilder::icon_templated`].
+  ///
+  /// See [`TrayIcon::set_native_icon`] for the platform-specific behavior.
+  pub fn native_icon(mut self, icon: NativeIcon) -> Self {
+    self.inner = self.inner.with_native_icon(icon.into());
+    self
+  }
+
   /// Set a tooltip for this tray icon.
   ///
   /// ## Platform-specific:
   ///
-  /// - **Linux:** Unsupported.
+  /// - **Linux:** Unsupported when the `linux-libappindicator` feature is enabled.
   pub fn tooltip<S: AsRef<str>>(mut self, s: S) -> Self {
     self.inner = self.inner.with_tooltip(s);
     self
@@ -286,14 +322,39 @@ impl<R: Runtime> TrayIconBuilder<R> {
   ///
   /// On Linux, we need to write the icon to the disk and usually it will
   /// be `$XDG_RUNTIME_DIR/tray-icon` or `$TEMP/tray-icon`.
+  /// This only has an effect when the `linux-libappindicator` feature is enabled.
   pub fn temp_dir_path<P: AsRef<Path>>(mut self, s: P) -> Self {
     self.inner = self.inner.with_temp_dir_path(s);
     self
   }
 
+  /// Set a stable key for this tray icon's saved position in the menu bar. **macOS only**.
+  ///
+  /// macOS restores where the user <kbd>Cmd</kbd>+dragged a tray icon on the next launch
+  /// either way, keyed by the order in which the app created its tray icons (`Item-0`,
+  /// `Item-1`, and so on) when no name is given. Set one when that numbering isn't stable
+  /// from launch to launch, as in an app that creates several tray icons or creates one
+  /// conditionally, so that two icons don't come back holding each other's positions.
+  ///
+  /// Use one fixed string per tray icon, typically a reverse-DNS identifier such as
+  /// `"com.example.app.tray"`. The position is saved under that name, so changing it
+  /// abandons the position saved under the old one.
+  pub fn autosave_name<S: AsRef<str>>(mut self, name: S) -> Self {
+    self.inner = self.inner.with_autosave_name(name);
+    self
+  }
+
   /// Use the icon as a [template](https://developer.apple.com/documentation/appkit/nsimage/1520017-template?language=objc). **macOS only**.
+  // TODO: Remove in v3
+  #[deprecated(
+    since = "2.13.0",
+    note = "Use `TrayIconBuilder::icon_templated` instead, which takes the icon to draw as a template."
+  )]
   pub fn icon_as_template(mut self, is_template: bool) -> Self {
-    self.inner = self.inner.with_icon_as_template(is_template);
+    #[allow(deprecated)]
+    {
+      self.inner = self.inner.with_icon_as_template(is_template);
+    }
     self
   }
 
@@ -321,10 +382,27 @@ impl<R: Runtime> TrayIconBuilder<R> {
     self
   }
 
-  /// Set a handler for menu events.
+  /// Whether to show the tray menu on right click or not, default is `true`.
   ///
-  /// Note that this handler is called for any menu event,
-  /// whether it is coming from this window, another window or from the tray icon menu.
+  /// ## Platform-specific:
+  ///
+  /// - **Linux:** Unsupported.
+  pub fn show_menu_on_right_click(mut self, enable: bool) -> Self {
+    self.inner = self.inner.with_menu_on_right_click(enable);
+    self
+  }
+
+  /// Set a global handler for menu events.
+  ///
+  /// This handler is not specific to this tray icon.
+  /// It receives each menu event of the application.
+  /// This includes the events of the app menu, the window menus, and the menus of all tray icons.
+  ///
+  /// This method operates the same as [`Builder::on_menu_event`](crate::Builder::on_menu_event).
+  /// If you register the same handler here and on the [`Builder`](crate::Builder),
+  /// the handler runs two times for each menu event.
+  ///
+  /// To handle only the events of this tray menu, compare [`MenuEvent::id`] with the IDs of the items in this menu.
   pub fn on_menu_event<F: Fn(&AppHandle<R>, MenuEvent) + Sync + Send + 'static>(
     mut self,
     f: F,
@@ -394,8 +472,7 @@ impl<R: Runtime> TrayIconBuilder<R> {
 /// This type is reference-counted and the icon is removed when the last instance is dropped.
 ///
 /// See [`TrayIconBuilder`] to construct this type.
-#[tauri_macros::default_runtime(crate::Wry, wry)]
-pub struct TrayIcon<R: Runtime> {
+pub struct TrayIcon<R: Runtime = crate::DynRuntime> {
   id: TrayIconId,
   inner: tray_icon::TrayIcon,
   app_handle: AppHandle<R>,
@@ -460,10 +537,49 @@ impl<R: Runtime> TrayIcon<R> {
     &self.app_handle
   }
 
-  /// Register a handler for menu events.
+  /// Do something with the inner [`tray_icon::TrayIcon`] on main thread
   ///
-  /// Note that this handler is called for any menu event,
-  /// whether it is coming from this window, another window or from the tray icon menu.
+  /// Note that `tray-icon` crate may be updated in minor releases of Tauri.
+  /// Therefore, it’s recommended to pin Tauri to at least a minor version when you’re using `with_inner_blocking`.
+  ///
+  /// # Example
+  ///
+  /// ```rust,no_run
+  /// # use tauri::tray::TrayIcon;
+  /// # use tauri::test::MockRuntime;
+  /// # fn main() {
+  /// # let tray_icon: TrayIcon<MockRuntime> = todo!();
+  /// tray_icon.with_inner_blocking(|inner| {
+  ///   // interact with the inner tray icon here
+  /// });
+  /// # }
+  /// ```
+  pub fn with_inner_blocking<F, T>(&self, f: F) -> crate::Result<T>
+  where
+    F: FnOnce(&tray_icon::TrayIcon) -> T + Send + 'static,
+    T: Send + 'static,
+  {
+    let self_ = self.clone();
+    let app = self.app_handle();
+    app.run_on_main_thread_blocking(move || {
+      // move the whole `TrayIcon` into the closure so the non-Send `inner` field
+      // is only accessed on the main thread
+      let self_ = self_;
+      f(&self_.inner)
+    })
+  }
+
+  /// Register a global handler for menu events.
+  ///
+  /// This handler is not specific to this tray icon.
+  /// It receives each menu event of the application.
+  /// This includes the events of the app menu, the window menus, and the menus of all tray icons.
+  ///
+  /// This method operates the same as [`AppHandle::on_menu_event`].
+  /// If you register the same handler here and on the [`Builder`](crate::Builder) or the [`AppHandle`],
+  /// the handler runs two times for each menu event.
+  ///
+  /// To handle only the events of this tray menu, compare [`MenuEvent::id`] with the IDs of the items in this menu.
   pub fn on_menu_event<F: Fn(&AppHandle<R>, MenuEvent) + Sync + Send + 'static>(&self, f: F) {
     self
       .app_handle
@@ -501,7 +617,9 @@ impl<R: Runtime> TrayIcon<R> {
       Some(i) => Some(i.try_into()?),
       None => None,
     };
-    run_item_main_thread!(self, |self_: Self| self_.inner.set_icon(icon))?.map_err(Into::into)
+    self
+      .with_inner_blocking(|i| i.set_icon(icon))?
+      .map_err(Into::into)
   }
 
   /// Sets a new tray menu.
@@ -510,19 +628,19 @@ impl<R: Runtime> TrayIcon<R> {
   ///
   /// - **Linux**: once a menu is set it cannot be removed so `None` has no effect
   pub fn set_menu<M: ContextMenu + 'static>(&self, menu: Option<M>) -> crate::Result<()> {
-    run_item_main_thread!(self, |self_: Self| {
-      self_.inner.set_menu(menu.map(|m| m.inner_context_owned()))
-    })
+    self.with_inner_blocking(|i| i.set_menu(menu.map(|m| m.inner_context_owned())))
   }
 
   /// Sets the tooltip for this tray icon.
   ///
   /// ## Platform-specific:
   ///
-  /// - **Linux:** Unsupported
+  /// - **Linux:** Unsupported when the `linux-libappindicator` feature is enabled.
   pub fn set_tooltip<S: AsRef<str>>(&self, tooltip: Option<S>) -> crate::Result<()> {
-    let s = tooltip.map(|s| s.as_ref().to_string());
-    run_item_main_thread!(self, |self_: Self| self_.inner.set_tooltip(s))?.map_err(Into::into)
+    let tooltip = tooltip.map(|s| s.as_ref().to_string());
+    self
+      .with_inner_blocking(|i| i.set_tooltip(tooltip))?
+      .map_err(Into::into)
   }
 
   /// Sets the title for this tray icon.
@@ -536,33 +654,107 @@ impl<R: Runtime> TrayIcon<R> {
   ///   on the user's panel.  This may not be shown in all visualizations.
   /// - **Windows:** Unsupported
   pub fn set_title<S: AsRef<str>>(&self, title: Option<S>) -> crate::Result<()> {
-    let s = title.map(|s| s.as_ref().to_string());
-    run_item_main_thread!(self, |self_: Self| self_.inner.set_title(s))
+    let title = title.map(|s| s.as_ref().to_string());
+    self.with_inner_blocking(|i| i.set_title(title))
   }
 
   /// Show or hide this tray icon.
   pub fn set_visible(&self, visible: bool) -> crate::Result<()> {
-    run_item_main_thread!(self, |self_: Self| self_.inner.set_visible(visible))?.map_err(Into::into)
+    self
+      .with_inner_blocking(move |i| i.set_visible(visible))?
+      .map_err(Into::into)
   }
 
   /// Sets the tray icon temp dir path. **Linux only**.
   ///
   /// On Linux, we need to write the icon to the disk and usually it will
   /// be `$XDG_RUNTIME_DIR/tray-icon` or `$TEMP/tray-icon`.
+  /// This only has an effect when the `linux-libappindicator` feature is enabled.
   pub fn set_temp_dir_path<P: AsRef<Path>>(&self, path: Option<P>) -> crate::Result<()> {
     #[allow(unused)]
     let p = path.map(|p| p.as_ref().to_path_buf());
     #[cfg(target_os = "linux")]
-    run_item_main_thread!(self, |self_: Self| self_.inner.set_temp_dir_path(p))?;
+    {
+      self.with_inner_blocking(|i| i.set_temp_dir_path(p))?;
+    }
     Ok(())
   }
 
+  /// Sets a new tray icon, or removes it, and draws it as a [template](https://developer.apple.com/documentation/appkit/nsimage/1520017-template?language=objc).
+  ///
+  /// A template image is drawn using only its alpha channel, so the system recolours it to match
+  /// the menu bar in light and dark mode. [`TrayIcon::set_icon`] draws the icon as-is instead.
+  ///
+  /// Note that you may need the `image-ico` or `image-png` Cargo features to use this API.
+  /// To enable it, change your Cargo.toml file:
+  ///
+  /// ```toml
+  /// [dependencies]
+  /// tauri = { version = "...", features = ["...", "image-png"] }
+  /// ```
+  ///
+  /// ## Platform-specific:
+  ///
+  /// - **Linux/Windows:** Same as [`TrayIcon::set_icon`], as only macOS has template images.
+  pub fn set_icon_templated(&self, icon: Option<Image<'_>>) -> crate::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+      let tray_icon = match icon {
+        Some(i) => Some(i.try_into()?),
+        None => None,
+      };
+      self.with_inner_blocking(move |i| i.set_icon_templated(tray_icon))??;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+      self.set_icon(icon)?;
+    }
+    Ok(())
+  }
+
+  /// Whether the current tray icon is drawn as a [template](https://developer.apple.com/documentation/appkit/nsimage/1520017-template?language=objc).
+  ///
+  /// See [`TrayIcon::set_icon_templated`]. An icon set with [`TrayIcon::set_native_icon`] reports
+  /// `false`, as the system flags those itself.
+  ///
+  /// ## Platform-specific:
+  ///
+  /// - **Linux/Windows:** Always `false`, as only macOS has template images.
+  pub fn icon_is_template(&self) -> crate::Result<bool> {
+    #[cfg(target_os = "macos")]
+    return self.with_inner_blocking(move |i| i.icon_is_template());
+    #[allow(unreachable_code)]
+    Ok(false)
+  }
+
+  /// Sets a new tray icon from a platform-native icon. If `None` is provided, it will remove the icon.
+  ///
+  /// Note that this overrides any icon set with [`TrayIcon::set_icon`].
+  ///
+  /// ## Platform-specific:
+  ///
+  /// - **Linux:** Known variants map to freedesktop icon names, so the icon is resolved by the
+  ///   desktop icon theme and follows its light and dark variants.
+  /// - **macOS:** Known variants map to AppKit image names.
+  /// - **Windows:** Known variants map to stock shell icons where an equivalent exists, and an
+  ///   error is returned otherwise.
+  pub fn set_native_icon(&self, icon: Option<NativeIcon>) -> crate::Result<()> {
+    let icon = icon.map(Into::into);
+    self
+      .with_inner_blocking(move |i| i.set_native_icon(icon))?
+      .map_err(Into::into)
+  }
+
   /// Sets the current icon as a [template](https://developer.apple.com/documentation/appkit/nsimage/1520017-template?language=objc). **macOS only**.
+  // TODO: Remove in v3
+  #[deprecated(
+    since = "2.13.0",
+    note = "Use `TrayIcon::set_icon_templated` instead, which sets the icon and draws it as a template in one call."
+  )]
   pub fn set_icon_as_template(&self, #[allow(unused)] is_template: bool) -> crate::Result<()> {
     #[cfg(target_os = "macos")]
-    run_item_main_thread!(self, |self_: Self| {
-      self_.inner.set_icon_as_template(is_template)
-    })?;
+    #[allow(deprecated)]
+    self.with_inner_blocking(move |i| i.set_icon_as_template(is_template))?;
     Ok(())
   }
 
@@ -574,28 +766,21 @@ impl<R: Runtime> TrayIcon<R> {
   /// ## Platform-specific:
   ///
   /// - **Linux / Windows:** Falls back to calling `set_icon`.
+  // TODO: Remove in v3
+  #[deprecated(
+    since = "2.13.0",
+    note = "Use `TrayIcon::set_icon_templated` for a template icon, or `TrayIcon::set_icon` for a plain one."
+  )]
   pub fn set_icon_with_as_template(
     &self,
     icon: Option<Image<'_>>,
-    #[allow(unused)] is_template: bool,
+    is_template: bool,
   ) -> crate::Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-      let tray_icon = match icon {
-        Some(i) => Some(i.try_into()?),
-        None => None,
-      };
-      run_item_main_thread!(self, |self_: Self| {
-        self_
-          .inner
-          .set_icon_with_as_template(tray_icon, is_template)
-      })??;
+    if is_template {
+      self.set_icon_templated(icon)
+    } else {
+      self.set_icon(icon)
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-      self.set_icon(icon)?;
-    }
-    Ok(())
   }
 
   /// Disable or enable showing the tray menu on left click.
@@ -606,10 +791,34 @@ impl<R: Runtime> TrayIcon<R> {
   /// - **Linux**: Unsupported.
   pub fn set_show_menu_on_left_click(&self, #[allow(unused)] enable: bool) -> crate::Result<()> {
     #[cfg(any(target_os = "macos", windows))]
-    run_item_main_thread!(self, |self_: Self| {
-      self_.inner.set_show_menu_on_left_click(enable)
-    })?;
+    {
+      self.with_inner_blocking(move |i| i.set_show_menu_on_left_click(enable))?;
+    }
     Ok(())
+  }
+
+  /// Disable or enable showing the tray menu on right click.
+  ///
+  /// ## Platform-specific:
+  ///
+  /// - **Linux**: Unsupported.
+  pub fn set_show_menu_on_right_click(&self, #[allow(unused)] enable: bool) -> crate::Result<()> {
+    #[cfg(any(target_os = "macos", windows))]
+    self.with_inner_blocking(move |i| i.set_show_menu_on_right_click(enable))?;
+    Ok(())
+  }
+
+  /// Show the tray menu at the current cursor position.
+  ///
+  /// Useful with [`TrayIconBuilder::show_menu_on_left_click`] and
+  /// [`TrayIconBuilder::show_menu_on_right_click`] disabled, to control when the menu shows up,
+  /// for instance after updating its items.
+  ///
+  /// ## Platform-specific:
+  ///
+  /// - **Linux**: Unsupported.
+  pub fn show_menu(&self) -> crate::Result<()> {
+    self.with_inner_blocking(move |i| i.show_menu())
   }
 
   /// Get tray icon rect.
@@ -618,24 +827,12 @@ impl<R: Runtime> TrayIcon<R> {
   ///
   /// - **Linux**: Unsupported, always returns `None`.
   pub fn rect(&self) -> crate::Result<Option<crate::Rect>> {
-    run_item_main_thread!(self, |self_: Self| {
-      self_.inner.rect().map(|rect| Rect {
+    self.with_inner_blocking(|i| {
+      i.rect().map(|rect| Rect {
         position: rect.position.into(),
         size: rect.size.into(),
       })
     })
-  }
-
-  /// Do something with the inner [`tray_icon::TrayIcon`] on main thread
-  ///
-  /// Note that `tray-icon` crate may be updated in minor releases of Tauri.
-  /// Therefore, it’s recommended to pin Tauri to at least a minor version when you’re using `with_inner_tray_icon`.
-  pub fn with_inner_tray_icon<F, T>(&self, f: F) -> crate::Result<T>
-  where
-    F: FnOnce(&tray_icon::TrayIcon) -> T + Send + 'static,
-    T: Send + 'static,
-  {
-    run_item_main_thread!(self, |self_: Self| { f(&self_.inner) })
   }
 }
 

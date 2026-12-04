@@ -281,12 +281,13 @@ jobs:
           path: packages/cli/artifacts
       - name: Move artifacts
         run: pnpm artifacts
+
       - name: List packages
         run: ls -R ./npm
         shell: bash
       - name: Publish
         run: |
-          npm publish
+          npm publish --tag next
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NODE_AUTH_TOKEN: ''

@@ -27,13 +27,18 @@ use tauri_utils::{display_path, platform::Target as TargetPlatform};
 pub use {
   category::AppCategory,
   settings::{
-    AppImageSettings, BundleBinary, BundleSettings, CustomSignCommandSettings, DebianSettings,
-    DmgSettings, Entitlements, IosSettings, MacOsSettings, NsisSettings, PackageSettings,
-    PackageType, PlistKind, Position, RpmSettings, Settings, SettingsBuilder, Size,
-    UpdaterSettings, WindowsSettings, WixLanguage, WixLanguageConfig, WixSettings,
+    AppImageSettings, BundleBinary, BundleSettings, CefHelperSettings, CustomSignCommandSettings,
+    DebianSettings, DmgSettings, Entitlements, IosSettings, MacOsSettings, NsisSettings,
+    PackageSettings, PackageType, PacmanSettings, PlistKind, Position, RpmSettings, Settings,
+    SettingsBuilder, Size, UpdaterSettings, WebviewRuntime, WindowsSettings, WixLanguage,
+    WixLanguageConfig, WixSettings,
   },
-  windows::vswhere_path,
 };
+
+#[cfg(target_os = "linux")]
+pub use linux::{gst_plugin, tools_directory};
+#[cfg(windows)]
+pub use windows::vswhere_path;
 
 const BUNDLE_VAR_TOKEN: &[u8] = b"__TAURI_BUNDLE_TYPE_VAR_UNK";
 /// Patch a binary with bundle type information
@@ -43,6 +48,7 @@ fn patch_binary(binary: &PathBuf, package_type: &PackageType) -> crate::Result<(
     crate::PackageType::Deb => b"__TAURI_BUNDLE_TYPE_VAR_DEB",
     crate::PackageType::Rpm => b"__TAURI_BUNDLE_TYPE_VAR_RPM",
     crate::PackageType::AppImage => b"__TAURI_BUNDLE_TYPE_VAR_APP",
+    crate::PackageType::Pacman => b"__TAURI_BUNDLE_TYPE_VAR_PAC",
     // NSIS installers can be built in linux using cargo-xwin
     crate::PackageType::Nsis => b"__TAURI_BUNDLE_TYPE_VAR_NSS",
     _ => {
@@ -141,6 +147,7 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<Bundle>> {
   let mut main_binary_original = std::fs::File::open(&main_binary_path)
     .fs_context("can't open main binary", &main_binary_path)?;
   std::io::copy(&mut main_binary_original, &mut main_binary_copy)?;
+  drop(main_binary_original);
 
   let mut bundles = Vec::<Bundle>::new();
   for package_type in &package_types {
@@ -196,6 +203,8 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<Bundle>> {
       PackageType::Rpm => linux::rpm::bundle_project(settings)?,
       #[cfg(target_os = "linux")]
       PackageType::AppImage => linux::appimage::bundle_project(settings)?,
+      #[cfg(target_os = "linux")]
+      PackageType::Pacman => linux::pacman::bundle_project(settings)?,
       _ => {
         log::warn!("ignoring {}", package_type.short_name());
         continue;
@@ -217,38 +226,46 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<Bundle>> {
   }
 
   if let Some(updater) = settings.updater() {
-    if package_types.iter().any(|package_type| {
-      if updater.v1_compatible {
+    // Targets the legacy v1 updater can consume once they are wrapped in a tar.gz / zip.
+    let has_v1_target = updater.v1_compatible
+      && package_types.iter().any(|package_type| {
         matches!(
           package_type,
           PackageType::AppImage
             | PackageType::MacOsBundle
             | PackageType::Nsis
             | PackageType::WindowsMsi
-            | PackageType::Deb
         )
-      } else {
-        matches!(package_type, PackageType::MacOsBundle)
-      }
-    }) {
+      });
+    // Targets the v2 updater plugin installs directly, no wrapping needed.
+    let has_self_contained_target = package_types.iter().any(|package_type| {
+      matches!(
+        package_type,
+        PackageType::AppImage
+          | PackageType::Nsis
+          | PackageType::WindowsMsi
+          | PackageType::Deb
+          | PackageType::Rpm
+      )
+    });
+
+    // the macOS app bundle is always archived, the other v1 targets only for the legacy updater
+    if package_types.contains(&PackageType::MacOsBundle) || has_v1_target {
       let updater_paths = updater_bundle::bundle_project(settings, &bundles)?;
       bundles.push(Bundle {
         package_type: PackageType::Updater,
         bundle_paths: updater_paths,
       });
-    } else if updater.v1_compatible
-      || !package_types.iter().any(|package_type| {
-        // Self contained updater, no need to zip
-        matches!(
-          package_type,
-          PackageType::AppImage | PackageType::Nsis | PackageType::WindowsMsi | PackageType::Deb
-        )
-      })
-    {
+    } else if updater.v1_compatible {
       log::warn!(
-        "The bundler was configured to create updater artifacts but no updater-enabled targets were built. Please enable one of these targets: app, appimage, msi, nsis"
+        "No v1 compatible updater artifact was created: the legacy updater only supports the app, appimage, msi and nsis targets. deb and rpm bundles can only be installed by the v2 updater plugin."
+      );
+    } else if !has_self_contained_target {
+      log::warn!(
+        "The bundler was configured to create updater artifacts but no updater-enabled targets were built. Please enable one of these targets: app, appimage, deb, rpm, msi, nsis"
       );
     }
+
     if updater.v1_compatible {
       log::warn!(
         "Legacy v1 compatible updater is deprecated and will be removed in v3, change bundle > createUpdaterArtifacts to true when your users are updated to the version with v2 updater plugin"
@@ -259,26 +276,25 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<Bundle>> {
   #[cfg(target_os = "macos")]
   {
     // Clean up .app if only building dmg or updater
-    if !package_types.contains(&PackageType::MacOsBundle) {
-      if let Some(app_bundle_paths) = bundles
+    if !package_types.contains(&PackageType::MacOsBundle)
+      && let Some(app_bundle_paths) = bundles
         .iter()
         .position(|b| b.package_type == PackageType::MacOsBundle)
         .map(|i| bundles.remove(i))
         .map(|b| b.bundle_paths)
-      {
-        for app_bundle_path in &app_bundle_paths {
-          use crate::error::ErrorExt;
+    {
+      for app_bundle_path in &app_bundle_paths {
+        use crate::error::ErrorExt;
 
-          log::info!(action = "Cleaning"; "{}", app_bundle_path.display());
-          match app_bundle_path.is_dir() {
-            true => std::fs::remove_dir_all(app_bundle_path),
-            false => std::fs::remove_file(app_bundle_path),
-          }
-          .fs_context(
-            "failed to clean the app bundle",
-            app_bundle_path.to_path_buf(),
-          )?;
+        log::info!(action = "Cleaning"; "{}", app_bundle_path.display());
+        match app_bundle_path.is_dir() {
+          true => std::fs::remove_dir_all(app_bundle_path),
+          false => std::fs::remove_file(app_bundle_path),
         }
+        .fs_context(
+          "failed to clean the app bundle",
+          app_bundle_path.to_path_buf(),
+        )?;
       }
     }
   }

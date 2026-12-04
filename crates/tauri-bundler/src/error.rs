@@ -48,6 +48,9 @@ pub enum Error {
   /// I/O error.
   #[error("`{0}`")]
   IoError(#[from] io::Error),
+  /// Failed to locate an executable.
+  #[error("{0}")]
+  Which(#[from] which::Error),
   /// Image error.
   #[error("`{0}`")]
   ImageError(#[from] image::ImageError),
@@ -80,11 +83,9 @@ pub enum Error {
   #[error("`{0}`")]
   HttpError(#[from] Box<ureq::Error>),
   /// Invalid glob pattern.
-  #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
   #[error("{0}")]
   GlobPattern(#[from] glob::PatternError),
   /// Failed to use glob pattern.
-  #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
   #[error("`{0}`")]
   Glob(#[from] glob::GlobError),
   /// Failed to parse the URL

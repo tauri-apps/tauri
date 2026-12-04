@@ -56,25 +56,24 @@ pub fn command(options: Options) -> Result<()> {
         format!("{}:", key.magenta())
       };
 
-      if let Some(default) = manifest.default_permission {
-        if options
+      if let Some(default) = manifest.default_permission
+        && options
           .filter
           .as_ref()
           .map(|f| "default".contains(f))
           .unwrap_or(true)
-        {
-          permissions.push(format!(
-            "{prefix}{}\n{}\nPermissions: {}",
-            "default".cyan(),
-            default.description,
-            default
-              .permissions
-              .iter()
-              .map(|c| c.cyan().to_string())
-              .collect::<Vec<_>>()
-              .join(", ")
-          ));
-        }
+      {
+        permissions.push(format!(
+          "{prefix}{}\n{}\nPermissions: {}",
+          "default".cyan(),
+          default.description,
+          default
+            .permissions
+            .iter()
+            .map(|c| c.cyan().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+        ));
       }
 
       for set in manifest.permission_sets.values() {
@@ -143,6 +142,26 @@ pub fn command(options: Options) -> Result<()> {
               )
             },
           ));
+        }
+      }
+
+      for command in &manifest.commands {
+        let slug = command.replace('_', "-");
+        for (id, action) in [
+          (format!("allow-{slug}"), "Enables"),
+          (format!("deny-{slug}"), "Denies"),
+        ] {
+          if options
+            .filter
+            .as_ref()
+            .map(|f| id.contains(f))
+            .unwrap_or(true)
+          {
+            permissions.push(format!(
+              "{prefix}{}\n{action} the {command} command without any pre-configured scope.",
+              id.cyan(),
+            ));
+          }
         }
       }
 

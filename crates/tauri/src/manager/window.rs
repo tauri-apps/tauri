@@ -21,7 +21,7 @@ use crate::{
   app::GlobalWindowEventListener, event::EventName, image::Image, sealed::ManagerBase,
 };
 
-use super::EmitPayload;
+use super::{EmitPayload, scoped_listener::ScopedEventListeners};
 
 const WINDOW_RESIZED_EVENT: EventName<&str> = EventName::from_str("tauri://resize");
 const WINDOW_MOVED_EVENT: EventName<&str> = EventName::from_str("tauri://move");
@@ -47,6 +47,9 @@ pub struct WindowManager<R: Runtime> {
   pub default_icon: Option<Image<'static>>,
   /// Window event listeners to all windows.
   pub event_listeners: Arc<Vec<GlobalWindowEventListener<R>>>,
+  /// Window event listeners to a single window, registered through
+  /// [`Window::on_window_event`].
+  pub(crate) scoped_event_listeners: ScopedEventListeners<WindowEvent>,
 }
 
 impl<R: Runtime> fmt::Debug for WindowManager<R> {
@@ -71,10 +74,10 @@ impl<R: Runtime> WindowManager<R> {
       return Err(crate::Error::WindowLabelAlreadyExists(pending.label));
     }
 
-    if !pending.window_builder.has_icon() {
-      if let Some(default_window_icon) = self.default_icon.clone() {
-        pending.window_builder = pending.window_builder.icon(default_window_icon.into())?;
-      }
+    if !pending.window_builder.has_icon()
+      && let Some(default_window_icon) = self.default_icon.clone()
+    {
+      pending.window_builder = pending.window_builder.icon(default_window_icon.into())?;
     }
 
     Ok(pending)
@@ -113,13 +116,9 @@ impl<R: Runtime> WindowManager<R> {
     // let plugins know that a new window has been added to the manager
     let manager = window.manager.clone();
     let window_ = window.clone();
-    // run on main thread so the plugin store doesn't dead lock with the event loop handler in App
+    // plugins receive the created hooks on the main thread
     let _ = window.run_on_main_thread(move || {
-      manager
-        .plugins
-        .lock()
-        .expect("poisoned plugin store")
-        .window_created(window_);
+      manager.plugins.window_created(window_);
     });
 
     window

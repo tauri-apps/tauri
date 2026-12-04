@@ -11,7 +11,7 @@ use crate::{Rect, Runtime, UserEvent, window::is_label_valid};
 
 use http::Request;
 use tauri_utils::config::{
-  BackgroundThrottlingPolicy, Color, ScrollBarStyle as ConfigScrollBarStyle, WebviewUrl,
+  BackgroundThrottlingPolicy, Color, Hostname, ScrollBarStyle as ConfigScrollBarStyle, WebviewUrl,
   WindowConfig, WindowEffectsConfig,
 };
 use url::Url;
@@ -24,28 +24,74 @@ use std::{
   sync::Arc,
 };
 
-type UriSchemeProtocolHandler = dyn Fn(&str, http::Request<Vec<u8>>, Box<dyn FnOnce(http::Response<Cow<'static, [u8]>>) + Send>)
+pub type UriSchemeProtocolHandler = dyn Fn(&str, http::Request<Vec<u8>>, Box<dyn FnOnce(http::Response<Cow<'static, [u8]>>) + Send>)
   + Send
   + Sync
   + 'static;
 
-type WebResourceRequestHandler =
+pub type WebResourceRequestHandler =
   dyn Fn(http::Request<Vec<u8>>, &mut http::Response<Cow<'static, [u8]>>) + Send + Sync;
 
-type NavigationHandler = dyn Fn(&Url) -> bool + Send;
+pub type NavigationHandler = dyn Fn(&Url) -> bool + Send;
 
-type NewWindowHandler = dyn Fn(Url, NewWindowFeatures) -> NewWindowResponse + Send;
+pub type NewWindowHandler<T, R> =
+  dyn Fn(Url, NewWindowFeatures<T, R>) -> NewWindowResponse + Send + Sync;
 
-type OnPageLoadHandler = dyn Fn(Url, PageLoadEvent) + Send;
+pub type OnPageLoadHandler = dyn Fn(Url, PageLoadEvent) + Send;
 
-type DocumentTitleChangedHandler = dyn Fn(String) + Send + 'static;
+pub type DocumentTitleChangedHandler = dyn Fn(String) + Send + 'static;
 
-type DownloadHandler = dyn Fn(DownloadEvent) -> bool + Send + Sync;
+pub type DownloadHandler = dyn Fn(DownloadEvent) -> bool + Send + Sync;
 
 type PermissionRequestHandler = dyn Fn(PermissionKind) -> PermissionResponse + Send + Sync;
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-type OnWebContentProcessTerminateHandler = dyn Fn() + Send;
+/// Runtime-reported reason that a web content process stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WebContentProcessTerminationReason {
+  /// The runtime does not expose a reason (for example, WebKit).
+  Unknown,
+  /// The process exited normally.
+  Normal,
+  /// The process exited abnormally without a more specific cause.
+  Abnormal,
+  /// The process was killed; this may be an intentional action.
+  Killed,
+  /// The process crashed.
+  Crashed,
+  /// The process ran out of memory.
+  OutOfMemory,
+  /// The runtime could not launch the process.
+  LaunchFailed,
+  /// The process failed an integrity check.
+  IntegrityFailure,
+}
+
+/// Details provided by the runtime when a web content process terminates.
+///
+/// Error text is untrusted and may contain sensitive page data. Applications
+/// should sanitize it before logging or displaying it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebContentProcessTermination {
+  /// The runtime's termination classification; unknown is never a normal exit.
+  pub reason: WebContentProcessTerminationReason,
+  /// Native runtime error code, when available.
+  pub error_code: Option<i32>,
+  /// Native runtime error text, when available.
+  pub error_string: Option<String>,
+}
+
+impl Default for WebContentProcessTermination {
+  fn default() -> Self {
+    Self {
+      reason: WebContentProcessTerminationReason::Unknown,
+      error_code: None,
+      error_string: None,
+    }
+  }
+}
+
+pub type OnWebContentProcessTerminateHandler = dyn Fn(WebContentProcessTermination) + Send;
 
 #[cfg(target_os = "ios")]
 type InputAccessoryViewBuilderFn = dyn Fn(&objc2_ui_kit::UIView) -> Option<objc2::rc::Retained<objc2_ui_kit::UIView>>
@@ -82,6 +128,24 @@ pub struct CreationContext<'a, 'b> {
   pub webview: &'a jni::objects::JObject<'b>,
 }
 
+/// Raw handles of an iOS webview, exposed through [`crate::WebviewDispatch::with_ios_webview`].
+///
+/// The pointers are borrowed from handles owned by the runtime and are only valid while the webview is alive.
+#[cfg(target_os = "ios")]
+#[derive(Debug, Clone, Copy)]
+pub struct IosWebviewHandle {
+  /// The [WKWebView](https://developer.apple.com/documentation/webkit/wkwebview) pointer.
+  pub webview: *const std::ffi::c_void,
+  /// The [WKUserContentController](https://developer.apple.com/documentation/webkit/wkusercontentcontroller) pointer.
+  pub manager: *const std::ffi::c_void,
+  /// The [UIViewController](https://developer.apple.com/documentation/uikit/uiviewcontroller) hosting the webview.
+  pub view_controller: *const std::ffi::c_void,
+}
+
+// SAFETY: the pointers are only dereferenced on the main thread by the consumer.
+#[cfg(target_os = "ios")]
+unsafe impl Send for IosWebviewHandle {}
+
 /// Kind of event for the page load handler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageLoadEvent {
@@ -91,50 +155,19 @@ pub enum PageLoadEvent {
   Finished,
 }
 
-/// Information about the webview that initiated a new window request.
-#[derive(Debug)]
-pub struct NewWindowOpener {
-  /// The instance of the webview that initiated the new window request.
-  ///
-  /// This must be set as the related view of the new webview. See [`WebviewAttributes::related_view`].
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-  ))]
-  pub webview: webkit2gtk::WebView,
-  /// The instance of the webview that initiated the new window request.
-  ///
-  /// The target webview environment **MUST** match the environment of the opener webview. See [`WebviewAttributes::with_environment`].
-  #[cfg(windows)]
-  pub webview: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
-  #[cfg(windows)]
-  pub environment: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment,
-  /// The instance of the webview that initiated the new window request.
-  #[cfg(target_os = "macos")]
-  pub webview: objc2::rc::Retained<objc2_web_kit::WKWebView>,
-  /// Configuration of the target webview.
-  ///
-  /// This **MUST** be used when creating the target webview. See [`WebviewAttributes::webview_configuration`].
-  #[cfg(target_os = "macos")]
-  pub target_configuration: objc2::rc::Retained<objc2_web_kit::WKWebViewConfiguration>,
-}
-
 /// Window features of a window requested to open.
 #[derive(Debug)]
-pub struct NewWindowFeatures {
+pub struct NewWindowFeatures<T: UserEvent, R: Runtime<T>> {
   pub(crate) size: Option<crate::dpi::LogicalSize<f64>>,
   pub(crate) position: Option<crate::dpi::LogicalPosition<f64>>,
-  pub(crate) opener: NewWindowOpener,
+  pub(crate) opener: R::WindowOpener,
 }
 
-impl NewWindowFeatures {
+impl<T: UserEvent, R: Runtime<T>> NewWindowFeatures<T, R> {
   pub fn new(
     size: Option<crate::dpi::LogicalSize<f64>>,
     position: Option<crate::dpi::LogicalPosition<f64>>,
-    opener: NewWindowOpener,
+    opener: R::WindowOpener,
   ) -> Self {
     Self {
       size,
@@ -156,8 +189,13 @@ impl NewWindowFeatures {
   }
 
   /// Returns information about the webview that initiated a new window request.
-  pub fn opener(&self) -> &NewWindowOpener {
+  pub fn opener(&self) -> &R::WindowOpener {
     &self.opener
+  }
+
+  /// Returns information about the webview that initiated a new window request.
+  pub fn into_opener(self) -> R::WindowOpener {
+    self.opener
   }
 }
 
@@ -167,10 +205,7 @@ pub enum NewWindowResponse {
   Allow,
   /// Allow the window to be opened, with the given window.
   ///
-  /// ## Platform-specific:
-  ///
-  /// **Linux**: The webview must be related to the caller webview. See [`WebviewAttributes::related_view`].
-  /// **Windows**: The webview must use the same environment as the caller webview. See [`WebviewAttributes::with_environment`].
+  /// The window must be created referencing the opener window so it can inherit the appropriate attributes.
   #[cfg(not(any(target_os = "android", target_os = "ios")))]
   Create { window_id: WindowId },
   /// Deny the window from being opened.
@@ -205,6 +240,12 @@ pub struct PendingWebview<T: UserEvent, R: Runtime<T>> {
   /// The [`WebviewAttributes`] that the webview will be created with.
   pub webview_attributes: WebviewAttributes,
 
+  /// Information about the webview that initiated a new window request.
+  pub opener: Option<R::WindowOpener>,
+
+  /// The runtime-specific webview attributes, see [`Runtime::RuntimeWebviewAttributes`](crate::Runtime::RuntimeWebviewAttributes).
+  pub runtime_specific_attributes: R::RuntimeWebviewAttributes,
+
   /// Custom protocols to register on the webview
   pub uri_scheme_protocols: HashMap<String, Box<UriSchemeProtocolHandler>>,
 
@@ -214,7 +255,7 @@ pub struct PendingWebview<T: UserEvent, R: Runtime<T>> {
   /// A handler to decide if incoming url is allowed to navigate.
   pub navigation_handler: Option<Box<NavigationHandler>>,
 
-  pub new_window_handler: Option<Box<NewWindowHandler>>,
+  pub new_window_handler: Option<Box<NewWindowHandler<T, R>>>,
 
   pub document_title_changed_handler: Option<Box<DocumentTitleChangedHandler>>,
 
@@ -234,7 +275,6 @@ pub struct PendingWebview<T: UserEvent, R: Runtime<T>> {
 
   pub permission_request_handler: Option<Box<PermissionRequestHandler>>,
 
-  #[cfg(any(target_os = "macos", target_os = "ios"))]
   pub on_web_content_process_terminate_handler: Option<Box<OnWebContentProcessTerminateHandler>>,
 }
 
@@ -242,6 +282,7 @@ impl<T: UserEvent, R: Runtime<T>> PendingWebview<T, R> {
   /// Create a new [`PendingWebview`] with a label from the given [`WebviewAttributes`].
   pub fn new(
     webview_attributes: WebviewAttributes,
+    runtime_specific_attributes: R::RuntimeWebviewAttributes,
     label: impl Into<String>,
   ) -> crate::Result<Self> {
     let label = label.into();
@@ -250,6 +291,8 @@ impl<T: UserEvent, R: Runtime<T>> PendingWebview<T, R> {
     } else {
       Ok(Self {
         webview_attributes,
+        opener: None,
+        runtime_specific_attributes,
         uri_scheme_protocols: Default::default(),
         label,
         ipc_handler: None,
@@ -263,7 +306,6 @@ impl<T: UserEvent, R: Runtime<T>> PendingWebview<T, R> {
         on_page_load_handler: None,
         download_handler: None,
         permission_request_handler: None,
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
         on_web_content_process_terminate_handler: None,
       })
     }
@@ -365,8 +407,15 @@ pub struct WebviewAttributes {
   pub proxy_url: Option<Url>,
   pub zoom_hotkeys_enabled: bool,
   pub browser_extensions_enabled: bool,
+  pub browser_accelerator_keys: bool,
   pub extensions_path: Option<PathBuf>,
+  /// macOS / iOS only `WKWebsiteDataStore` identifier, kept for the deprecated
+  /// `data_store_identifier` APIs. Prefer [`Self::profile_identifier`].
   pub data_store_identifier: Option<[u8; 16]>,
+  /// Identifier of the browsing data profile to use, see `WebviewBuilder::profile_identifier`.
+  ///
+  /// Takes precedence over [`Self::data_store_identifier`] on macOS / iOS.
+  pub profile_identifier: Option<[u8; 16]>,
   pub use_https_scheme: bool,
   pub devtools: Option<bool>,
   pub background_color: Option<Color>,
@@ -410,25 +459,8 @@ pub struct WebviewAttributes {
   pub input_accessory_view_builder: Option<InputAccessoryViewBuilder>,
   #[cfg(target_os = "ios")]
   pub limit_navigations_to_app_bound_domains: bool,
-
-  /// Set the environment for the webview.
-  /// Useful if you need to share the same environment, for instance when using the [`PendingWebview::new_window_handler`].
-  #[cfg(windows)]
-  pub environment: Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment>,
-
-  /// Creates a new webview sharing the same web process with the provided webview.
-  /// Useful if you need to link a webview to another, for instance when using the [`PendingWebview::new_window_handler`].
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-  ))]
-  pub related_view: Option<webkit2gtk::WebView>,
-
-  #[cfg(target_os = "macos")]
-  pub webview_configuration: Option<objc2::rc::Retained<objc2_web_kit::WKWebViewConfiguration>>,
+  /// Serves the `tauri` protocol from `https://<android_tauri_protocol_hostname>` instead of `http(s)://tauri.localhost` on Android.
+  pub android_tauri_protocol_hostname: Option<Hostname>,
 }
 
 unsafe impl Send for WebviewAttributes {}
@@ -460,8 +492,10 @@ impl From<&WindowConfig> for WebviewAttributes {
       .zoom_hotkeys_enabled(config.zoom_hotkeys_enabled)
       .use_https_scheme(config.use_https_scheme)
       .browser_extensions_enabled(config.browser_extensions_enabled)
+      .browser_accelerator_keys(config.browser_accelerator_keys)
       .background_throttling(config.background_throttling.clone())
       .devtools(config.devtools)
+      .transparent(config.transparent)
       .scroll_bar_style(match config.scroll_bar_style {
         ConfigScrollBarStyle::Default => ScrollBarStyle::Default,
         #[cfg(windows)]
@@ -471,10 +505,6 @@ impl From<&WindowConfig> for WebviewAttributes {
       .limit_navigations_to_app_bound_domains(config.limit_navigations_to_app_bound_domains)
       .general_autofill_enabled(config.general_autofill_enabled);
 
-    #[cfg(any(not(target_os = "macos"), feature = "macos-private-api"))]
-    {
-      builder = builder.transparent(config.transparent);
-    }
     #[cfg(target_os = "macos")]
     {
       if let Some(position) = &config.traffic_light_position {
@@ -501,6 +531,14 @@ impl From<&WindowConfig> for WebviewAttributes {
     if let Some(color) = config.background_color {
       builder = builder.background_color(color);
     }
+    if let Some(data_directory) = &config.data_directory {
+      builder = builder.data_directory(data_directory.clone());
+    }
+    #[allow(deprecated)]
+    {
+      builder.data_store_identifier = config.data_store_identifier;
+    }
+    builder.profile_identifier = config.profile_identifier;
     builder.javascript_disabled = config.javascript_disabled;
     builder.allow_link_preview = config.allow_link_preview;
     #[cfg(target_os = "ios")]
@@ -534,7 +572,9 @@ impl WebviewAttributes {
       proxy_url: None,
       zoom_hotkeys_enabled: false,
       browser_extensions_enabled: false,
+      browser_accelerator_keys: true,
       data_store_identifier: None,
+      profile_identifier: None,
       extensions_path: None,
       use_https_scheme: false,
       devtools: None,
@@ -549,18 +589,7 @@ impl WebviewAttributes {
       input_accessory_view_builder: None,
       #[cfg(target_os = "ios")]
       limit_navigations_to_app_bound_domains: false,
-      #[cfg(windows)]
-      environment: None,
-      #[cfg(any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd",
-      ))]
-      related_view: None,
-      #[cfg(target_os = "macos")]
-      webview_configuration: None,
+      android_tauri_protocol_hostname: None,
     }
   }
 
@@ -650,13 +679,25 @@ impl WebviewAttributes {
   }
 
   /// Sets whether clicking an inactive window also clicks through to the webview.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **CEF runtime:** Unsupported. Chromium decides on its own whether the click that activates
+  ///   the window reaches the page: it is swallowed on regular windows and only clicks through on
+  ///   always-on-top windows or while a DevTools debugger is attached.
   #[must_use]
   pub fn accept_first_mouse(mut self, accept: bool) -> Self {
     self.accept_first_mouse = accept;
     self
   }
 
-  /// Sets additional browser arguments. **Windows Only**
+  /// Sets additional browser arguments.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **Wry runtime:** Windows only.
+  /// - **CEF runtime:** Unsupported. Chromium's command line is per process, not per webview;
+  ///   pass switches through `Cef::command_line_arg` instead.
   #[must_use]
   pub fn additional_browser_args(mut self, additional_args: &str) -> Self {
     self.additional_browser_args = Some(additional_args.to_string());
@@ -678,7 +719,6 @@ impl WebviewAttributes {
   }
 
   /// Enable or disable transparency for the WebView.
-  #[cfg(any(not(target_os = "macos"), feature = "macos-private-api"))]
   #[must_use]
   pub fn transparent(mut self, transparent: bool) -> Self {
     self.transparent = transparent;
@@ -730,6 +770,20 @@ impl WebviewAttributes {
   #[must_use]
   pub fn browser_extensions_enabled(mut self, enabled: bool) -> Self {
     self.browser_extensions_enabled = enabled;
+    self
+  }
+
+  /// Whether browser keyboard shortcuts (such as F5, Ctrl+R, Ctrl+F, Ctrl+P) are enabled.
+  ///
+  /// Defaults to `true`.
+  ///
+  /// ## Platform-specific:
+  ///
+  /// - **Windows**: Maps to [`ICoreWebView2Settings3::AreBrowserAcceleratorKeysEnabled`](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/winrt/microsoft_web_webview2_core/corewebview2settings#arebrowseracceleratorkeysenabled).
+  /// - **Linux / macOS / Android / iOS**: Unsupported.
+  #[must_use]
+  pub fn browser_accelerator_keys(mut self, enabled: bool) -> Self {
+    self.browser_accelerator_keys = enabled;
     self
   }
 
@@ -926,6 +980,32 @@ impl WebviewAttributes {
 
 /// IPC handler.
 pub type WebviewIpcHandler<T, R> = Box<dyn Fn(DetachedWebview<T, R>, Request<String>) + Send>;
+
+/// The page script that binds the DevTools keyboard shortcut - Ctrl+Shift+I, or
+/// Cmd+Alt+I on macOS - to the `webview` plugin's `internal_toggle_devtools` command.
+///
+/// It is up to each runtime to inject this into the webviews it creates, and only into
+/// the ones that have no shortcut of their own:
+///
+/// * `tauri-runtime-wry` injects it always. None of the webviews it drives - WebView2,
+///   WKWebView, WebKitGTK - binds the chord itself.
+/// * `tauri-runtime-cef` injects it only into Alloy style browsers. A Chrome style one
+///   already dispatches `IDC_DEV_TOOLS` for the same chord, and with both in place the
+///   toggle closes the window the accelerator just opened.
+///
+/// Returns the script with its one template value resolved for the target this crate
+/// was compiled for.
+#[cfg(any(debug_assertions, feature = "devtools"))]
+pub fn devtools_shortcut_script() -> String {
+  include_str!("scripts/toggle-devtools.js").replace(
+    "__TEMPLATE_is_macos__",
+    if cfg!(target_os = "macos") {
+      "true"
+    } else {
+      "false"
+    },
+  )
+}
 
 /// An initialization script
 #[derive(Debug, Clone)]

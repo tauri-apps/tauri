@@ -29,16 +29,15 @@ pub struct Identifier {
 
 #[cfg(feature = "schema")]
 impl schemars::JsonSchema for Identifier {
-  fn schema_name() -> String {
-    "Identifier".to_string()
+  fn schema_name() -> std::borrow::Cow<'static, str> {
+    "Identifier".into()
   }
 
   fn schema_id() -> std::borrow::Cow<'static, str> {
-    // Include the module, in case a type with the same name is in another module/crate
     std::borrow::Cow::Borrowed(concat!(module_path!(), "::Identifier"))
   }
 
-  fn json_schema(generator: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+  fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
     String::json_schema(generator)
   }
 }
@@ -97,7 +96,8 @@ impl ValidByte {
   }
 
   fn alpha_numeric_hyphen(byte: u8) -> Option<Self> {
-    (byte.is_ascii_alphanumeric() || byte == b'-').then_some(Self::Byte(byte))
+    // `*` is allowed so the implicit `allow-*`/`deny-*` wildcard command permissions can be referenced
+    (byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'*').then_some(Self::Byte(byte))
   }
 
   fn next(&self, next: u8) -> Option<ValidByte> {
@@ -268,6 +268,11 @@ mod tests {
     assert!(ident("prefix:base--sep").is_ok());
     assert!(ident("pre--fix:base").is_ok());
 
+    // wildcard command permissions
+    assert!(ident("allow-*").is_ok());
+    assert!(ident("deny-*").is_ok());
+    assert!(ident("prefix:allow-*").is_ok());
+
     assert!(ident("prefix::base").is_err());
     assert!(ident(":base").is_err());
     assert!(ident("prefix:").is_err());
@@ -293,7 +298,7 @@ mod tests {
   }
 }
 
-#[cfg(any(feature = "build", feature = "build-2"))]
+#[cfg(feature = "build")]
 mod build {
   use proc_macro2::TokenStream;
   use quote::{ToTokens, TokenStreamExt, quote};

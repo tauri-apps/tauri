@@ -6,12 +6,12 @@ use std::{
   collections::HashMap,
   ffi::OsStr,
   fs::FileType,
-  io::{BufRead, Write},
+  io::BufRead,
   iter::once,
   path::{Path, PathBuf},
   process::Command,
   str::FromStr,
-  sync::{mpsc::sync_channel, Arc, Mutex},
+  sync::{Arc, Mutex, mpsc::sync_channel},
   time::Duration,
 };
 
@@ -22,29 +22,31 @@ use notify_debouncer_full::new_debouncer;
 use serde::{Deserialize, Deserializer};
 use tauri_bundler::{
   AppCategory, AppImageSettings, BundleBinary, BundleSettings, DebianSettings, DmgSettings,
-  IosSettings, MacOsSettings, PackageSettings, Position, RpmSettings, Size, UpdaterSettings,
-  WindowsSettings,
+  IosSettings, MacOsSettings, PackageSettings, PacmanSettings, Position, RpmSettings, Size,
+  UpdaterSettings, WindowsSettings,
 };
-use tauri_utils::config::{parse::is_configuration_file, DeepLinkProtocol, RunnerConfig, Updater};
+use tauri_utils::config::{DeepLinkProtocol, RunnerConfig, Updater, parse::is_configuration_file};
 
 use super::{AppSettings, DevProcess, ExitReason};
 use crate::{
-  error::{bail, Context, Error, ErrorExt},
+  ConfigValue,
+  error::{Context, Error, ErrorExt, bail},
   helpers::{
     app_paths::Dirs,
-    config::{nsis_settings, reload_config, wix_settings, BundleResources, Config, ConfigMetadata},
+    config::{BundleResources, Config, ConfigMetadata, nsis_settings, reload_config, wix_settings},
   },
-  ConfigValue,
 };
 use tauri_utils::{display_path, platform::Target as TargetPlatform};
 
 mod cargo_config;
 mod desktop;
+#[cfg(target_os = "linux")]
+mod gst_plugin;
 pub mod installation;
 pub mod manifest;
 use crate::helpers::config::custom_sign_settings;
 use cargo_config::Config as CargoConfig;
-use manifest::{rewrite_manifest, Manifest};
+use manifest::{Manifest, rewrite_manifest};
 
 #[derive(Debug, Default, Clone)]
 pub struct Options {
@@ -211,6 +213,15 @@ impl Rust {
       &self.app_settings,
     );
 
+    // Done once here rather than in `run_dev` so that watcher rebuilds don't repeat it.
+    #[cfg(target_os = "linux")]
+    gst_plugin::install(
+      &self.app_settings,
+      &options,
+      config.bundle.use_local_tools_dir,
+      dirs.tauri,
+    );
+
     if options.no_watch {
       let (tx, rx) = sync_channel(1);
       self.run_dev(options, &run_args, move |status, reason| {
@@ -344,31 +355,31 @@ impl IgnoreMatcher {
 fn build_ignore_matcher(dir: &Path) -> IgnoreMatcher {
   let mut matchers = Vec::new();
 
+  let custom_ignore_file = std::env::var_os("TAURI_CLI_WATCHER_IGNORE_FILENAME");
+  let mut overrides = ignore::overrides::OverrideBuilder::new(dir);
+  overrides.add(".taurignore").unwrap();
+  if let Some(ignore_file) = &custom_ignore_file {
+    let _ = overrides.add(&ignore_file.to_string_lossy());
+  }
+
   // ignore crate doesn't expose an API to build `ignore::gitignore::GitIgnore`
   // with custom ignore file names so we have to walk the directory and collect
   // our custom ignore files and add it using `ignore::gitignore::GitIgnoreBuilder::add`
   for entry in ignore::WalkBuilder::new(dir)
     .require_git(false)
     .ignore(false)
-    .overrides(
-      ignore::overrides::OverrideBuilder::new(dir)
-        .add(".taurignore")
-        .unwrap()
-        .build()
-        .unwrap(),
-    )
+    .overrides(overrides.build().unwrap())
     .build()
     .flatten()
   {
     let path = entry.path();
-    if path.file_name() == Some(OsStr::new(".taurignore")) {
+    let file_name = path.file_name();
+    if file_name == Some(OsStr::new(".taurignore"))
+      || (file_name.is_some() && file_name == custom_ignore_file.as_deref())
+    {
       let mut ignore_builder = GitignoreBuilder::new(path.parent().unwrap());
 
       ignore_builder.add(path);
-
-      if let Some(ignore_file) = std::env::var_os("TAURI_CLI_WATCHER_IGNORE_FILENAME") {
-        ignore_builder.add(dir.join(ignore_file));
-      }
 
       for line in crate::dev::TAURI_CLI_BUILTIN_WATCHER_IGNORE_FILE
         .lines()
@@ -385,27 +396,41 @@ fn build_ignore_matcher(dir: &Path) -> IgnoreMatcher {
 }
 
 fn lookup<F: FnMut(FileType, PathBuf)>(dir: &Path, mut f: F) {
-  let mut default_gitignore = std::env::temp_dir();
-  default_gitignore.push(".tauri");
-  let _ = std::fs::create_dir_all(&default_gitignore);
-  default_gitignore.push(".gitignore");
-  if !default_gitignore.exists() {
-    if let Ok(mut file) = std::fs::File::create(default_gitignore.clone()) {
-      let _ = file.write_all(crate::dev::TAURI_CLI_BUILTIN_WATCHER_IGNORE_FILE);
-    }
-  }
-
   let mut builder = ignore::WalkBuilder::new(dir);
   builder.add_custom_ignore_filename(".taurignore");
-  let _ = builder.add_ignore(default_gitignore);
   if let Some(ignore_file) = std::env::var_os("TAURI_CLI_WATCHER_IGNORE_FILENAME") {
-    builder.add_ignore(ignore_file);
+    builder.add_custom_ignore_filename(ignore_file);
   }
+  crate::helpers::app_paths::skip_ignored_entries(
+    &mut builder,
+    dir,
+    crate::dev::TAURI_CLI_BUILTIN_WATCHER_IGNORE_FILE,
+  );
   builder.require_git(false).ignore(false).max_depth(Some(1));
 
   for entry in builder.build().flatten() {
     f(entry.file_type().unwrap(), dir.join(entry.path()));
   }
+}
+
+/// The paths the dev watcher watches: the entries of every watch folder that the ignore files
+/// don't exclude. Every folder is walked, even when a pattern such as `/*` matches the folder
+/// itself; ignore rules apply to its entries here and to every change event.
+fn watch_targets(watch_folders: &[PathBuf]) -> Vec<(PathBuf, RecursiveMode)> {
+  let mut targets = Vec::new();
+  for path in watch_folders {
+    lookup(path, |file_type, p| {
+      if p != *path {
+        let mode = if file_type.is_dir() {
+          RecursiveMode::Recursive
+        } else {
+          RecursiveMode::NonRecursive
+        };
+        targets.push((p, mode));
+      }
+    });
+  }
+  targets
 }
 
 fn dev_options(
@@ -539,23 +564,12 @@ impl Rust {
       }
     })
     .unwrap();
-    for path in watch_folders {
-      if !ignore_matcher.is_ignore(&path, true) {
-        log::info!("Watching {} for changes...", display_path(&path));
-        lookup(&path, |file_type, p| {
-          if p != path {
-            log::debug!("Watching {} for changes...", display_path(&p));
-            let _ = watcher.watch(
-              &p,
-              if file_type.is_dir() {
-                RecursiveMode::Recursive
-              } else {
-                RecursiveMode::NonRecursive
-              },
-            );
-          }
-        });
-      }
+    for path in &watch_folders {
+      log::info!("Watching {} for changes...", display_path(path));
+    }
+    for (path, mode) in watch_targets(&watch_folders) {
+      log::debug!("Watching {} for changes...", display_path(&path));
+      let _ = watcher.watch(&path, mode);
     }
 
     while let Ok(events) = rx.recv() {
@@ -916,19 +930,12 @@ impl AppSettings for RustAppSettings {
       .out_dir(options, tauri_dir)
       .context("failed to get project out directory")?;
 
-    let mut path = out_dir.join(bin_name);
-    if matches!(self.target_platform, TargetPlatform::Windows) {
-      // Append the `.exe` extension without overriding the existing extensions
-      let extension = if let Some(extension) = path.extension() {
-        let mut extension = extension.to_os_string();
-        extension.push(".exe");
-        extension
-      } else {
-        "exe".into()
-      };
-      path.set_extension(extension);
-    };
-    Ok(path)
+    let path = out_dir.join(bin_name);
+    Ok(if matches!(self.target_platform, TargetPlatform::Windows) {
+      path.with_added_extension("exe")
+    } else {
+      path
+    })
   }
 
   fn get_binaries(&self, options: &Options, tauri_dir: &Path) -> crate::Result<Vec<BundleBinary>> {
@@ -976,11 +983,7 @@ impl AppSettings for RustAppSettings {
       })
       .unwrap_or_default();
 
-    if !binaries_paths
-      .iter()
-      .any(|(_name, path)| path == Path::new("src/main.rs"))
-      && tauri_dir.join("src/main.rs").exists()
-    {
+    if tauri_dir.join("src/main.rs").exists() {
       binaries_paths.push((
         self.cargo_package_settings.name.clone(),
         tauri_dir.join("src/main.rs"),
@@ -989,9 +992,12 @@ impl AppSettings for RustAppSettings {
 
     for (name, path) in binaries_paths {
       // see https://github.com/tauri-apps/tauri/pull/10977#discussion_r1759742414
-      let bin_exists = binaries
-        .iter()
-        .any(|bin| bin.name() == name || path.ends_with(bin.src_path().unwrap_or(&"".to_string())));
+      let bin_exists = binaries.iter().any(|bin| {
+        bin.name() == name
+          || bin
+            .src_path()
+            .is_some_and(|src_path| path.ends_with(src_path))
+      });
       let bin_disabled = disabled_bins
         .iter()
         .any(|bin| bin.matches_src_bin(&name, &path));
@@ -1018,6 +1024,10 @@ impl AppSettings for RustAppSettings {
     }
 
     Ok(binaries)
+  }
+
+  fn target_triple(&self) -> &str {
+    &self.target_triple
   }
 
   fn app_name(&self) -> Option<String> {
@@ -1062,7 +1072,7 @@ impl RustAppSettings {
       None => {
         return Err(crate::Error::GenericError(
           "No package info in the config file".to_owned(),
-        ))
+        ));
       }
     };
 
@@ -1370,6 +1380,9 @@ fn tauri_config_to_bundle_settings(
   let mut depends_rpm = config.linux.rpm.depends.unwrap_or_default();
 
   #[allow(unused_mut)]
+  let mut depends_pacman = config.linux.pacman.depends.unwrap_or_default();
+
+  #[allow(unused_mut)]
   let mut appimage_files = config.linux.appimage.files;
 
   // set env vars used by the bundler and inject dependencies
@@ -1406,10 +1419,12 @@ fn tauri_config_to_bundle_settings(
       match tray_kind {
         pkgconfig_utils::TrayKind::Ayatana => {
           depends_deb.push("libayatana-appindicator3-1".into());
+          depends_pacman.push("libayatana-appindicator".into());
           libs.push("libayatana-appindicator3.so.1".into());
         }
         pkgconfig_utils::TrayKind::Libappindicator => {
           depends_deb.push("libappindicator3-1".into());
+          depends_pacman.push("libappindicator-gtk3".into());
           libs.push("libappindicator3.so.1".into());
         }
       }
@@ -1424,6 +1439,9 @@ fn tauri_config_to_bundle_settings(
 
     depends_deb.push("libwebkit2gtk-4.1-0".to_string());
     depends_deb.push("libgtk-3-0".to_string());
+
+    depends_pacman.push("webkit2gtk-4.1".to_string());
+    depends_pacman.push("gtk3".to_string());
 
     libs.push("libwebkit2gtk-4.1.so.0".into());
     libs.push("libgtk-3.so.0".into());
@@ -1562,6 +1580,7 @@ fn tauri_config_to_bundle_settings(
       post_install_script: config.linux.deb.post_install_script,
       pre_remove_script: config.linux.deb.pre_remove_script,
       post_remove_script: config.linux.deb.post_remove_script,
+      compression: config.linux.deb.compression,
     },
     appimage: AppImageSettings {
       files: appimage_files,
@@ -1587,6 +1606,26 @@ fn tauri_config_to_bundle_settings(
       pre_remove_script: config.linux.rpm.pre_remove_script,
       post_remove_script: config.linux.rpm.post_remove_script,
       compression: config.linux.rpm.compression,
+    },
+    pacman: PacmanSettings {
+      pkgname: config.linux.pacman.pkgname,
+      pkgrel: config.linux.pacman.pkgrel,
+      epoch: config.linux.pacman.epoch,
+      maintainer: config.linux.pacman.maintainer,
+      depends: if depends_pacman.is_empty() {
+        None
+      } else {
+        Some(depends_pacman)
+      },
+      optdepends: config.linux.pacman.optdepends,
+      provides: config.linux.pacman.provides,
+      conflicts: config.linux.pacman.conflicts,
+      replaces: config.linux.pacman.replaces,
+      files: config.linux.pacman.files,
+      desktop_template: config.linux.pacman.desktop_template,
+      install: config.linux.pacman.install,
+      changelog: config.linux.pacman.changelog,
+      source: config.linux.pacman.source,
     },
     dmg: DmgSettings {
       background: config.macos.dmg.background,
@@ -1770,6 +1809,75 @@ mod tests {
   }
 
   #[test]
+  fn lookup_skips_builtin_ignored_entries() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let dir = temp_dir.path();
+    for path in ["node_modules", "target", "gen", "src"] {
+      fs::create_dir_all(dir.join(path)).unwrap();
+    }
+    fs::write(dir.join("Cargo.lock"), "").unwrap();
+    fs::write(dir.join("Cargo.toml"), "").unwrap();
+
+    let mut paths = Vec::new();
+    lookup(dir, |_, path| {
+      paths.push(path.strip_prefix(dir).unwrap().to_path_buf())
+    });
+    paths.sort();
+
+    assert_eq!(
+      paths,
+      vec![
+        PathBuf::from(""),
+        PathBuf::from("Cargo.toml"),
+        PathBuf::from("src")
+      ]
+    );
+  }
+
+  fn taurignore_root_fixture() -> tempfile::TempDir {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let dir = temp_dir.path();
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::create_dir_all(dir.join("assets")).unwrap();
+    fs::write(dir.join("src/main.rs"), "").unwrap();
+    fs::write(dir.join("Cargo.toml"), "").unwrap();
+    fs::write(dir.join("README.md"), "").unwrap();
+    fs::write(dir.join(".taurignore"), "/*\n!/*.toml\n!/*.rs\n!/src\n").unwrap();
+    temp_dir
+  }
+
+  #[test]
+  fn watch_targets_watch_a_folder_whose_taurignore_matches_it() {
+    let temp_dir = taurignore_root_fixture();
+    let dir = temp_dir.path();
+
+    let mut watched: Vec<PathBuf> = watch_targets(&[dir.to_path_buf()])
+      .into_iter()
+      .map(|(path, _)| path.strip_prefix(dir).unwrap().to_path_buf())
+      .collect();
+    watched.sort();
+
+    assert_eq!(
+      watched,
+      vec![PathBuf::from("Cargo.toml"), PathBuf::from("src")]
+    );
+  }
+
+  #[test]
+  fn ignore_matcher_filters_events_under_a_root_wide_pattern() {
+    let temp_dir = taurignore_root_fixture();
+    let dir = temp_dir.path();
+
+    let ignore_matcher = build_ignore_matcher(dir);
+
+    assert!(!ignore_matcher.is_ignore(&dir.join("src"), true));
+    assert!(!ignore_matcher.is_ignore(&dir.join("src/main.rs"), false));
+    assert!(!ignore_matcher.is_ignore(&dir.join("Cargo.toml"), false));
+    assert!(ignore_matcher.is_ignore(&dir.join("README.md"), false));
+    assert!(ignore_matcher.is_ignore(&dir.join("assets"), true));
+  }
+
+  #[test]
   fn parse_cargo_option() {
     let args = [
       "build".into(),
@@ -1821,6 +1929,31 @@ mod tests {
       )
       .unwrap();
     assert!(binaries.iter().any(|bin| bin.name() == "generate-bindings"));
+  }
+
+  #[test]
+  fn get_binaries_keeps_src_bin_when_bin_has_no_path() {
+    let cargo_toml = r#"
+      [package]
+      name = "app"
+      version = "0.1.0"
+      default-run = "app"
+
+      [[bin]]
+      name = "other"
+    "#;
+
+    let (temp_dir, app_settings) = app_settings_with_manifest(cargo_toml);
+    let tauri_dir = temp_dir.path();
+
+    let binaries = app_settings
+      .get_binaries(&Options::default(), tauri_dir)
+      .unwrap();
+    let names = binaries.iter().map(|bin| bin.name()).collect::<Vec<_>>();
+    assert!(names.contains(&"other"), "{names:?}");
+    assert!(names.contains(&"app"), "{names:?}");
+    assert!(names.contains(&"generate-bindings"), "{names:?}");
+    assert_eq!(names.len(), 3, "{names:?}");
   }
 
   #[test]
@@ -1885,6 +2018,7 @@ mod tests {
   }
 
   #[test]
+  #[serial_test::serial]
   fn parse_target_dir_from_opts() {
     let dirs = crate::helpers::app_paths::resolve_dirs();
     let current_dir = std::env::current_dir().unwrap();

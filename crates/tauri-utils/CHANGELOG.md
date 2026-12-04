@@ -1,5 +1,114 @@
 # Changelog
 
+## [2.11.0]
+
+### New Features
+
+- [`9eda95fa0`](https://www.github.com/tauri-apps/tauri/commit/9eda95fa0af7863c04644cae1fea0f233e94b1ca) ([#8656](https://www.github.com/tauri-apps/tauri/pull/8656) by [@naman-crabnebula](https://www.github.com/tauri-apps/tauri/../../naman-crabnebula)) Add the `pacman` bundle target for Arch Linux. It produces a `.tar.gz` archive with a `PKGBUILD` and `.SRCINFO` ready to be published to the AUR; see `bundle > linux > pacman` for the package name (`<name>-bin` by default), release, dependencies, install script, changelog and source options. `bundle > licenseFile` is installed to `/usr/share/licenses/<pkgname>/`.
+    
+    The `pacman` target is part of `"all"`, so Linux builds that bundle all targets now also produce the pacman package; list the targets explicitly in `bundle > targets` to opt out.
+- [`89caf00bd`](https://www.github.com/tauri-apps/tauri/commit/89caf00bd46c19564b7cb62688a8f3120e9e24e8) ([#16220](https://www.github.com/tauri-apps/tauri/pull/16220) by [@VityaSchel](https://www.github.com/tauri-apps/tauri/../../VityaSchel)) Added `app > androidTauriProtocolHostname` config to serve the Android app from `https://<androidTauriProtocolHostname>` instead of `http(s)://tauri.localhost`, so autofill services can link webview credentials to the app through Digital Asset Links. The other custom protocols keep following `useHttpsScheme`.
+- [`74ff201f6`](https://www.github.com/tauri-apps/tauri/commit/74ff201f661a6b29ee95562d00cb0a0dece9eb8d) ([#15965](https://www.github.com/tauri-apps/tauri/pull/15965) by [@aaalloc](https://www.github.com/tauri-apps/tauri/../../aaalloc)) Audio and video elements can now play `asset://` URLs on Linux. The `deb`, `rpm` and `pacman` bundles ship a GStreamer plugin in `/usr/lib/<productName>/gstreamer-1.0`, the `appimage` bundle includes it when `bundle > linux > appimage > bundleMediaFramework` is enabled, and `tauri dev` downloads it to the tools directory, where development binaries load it from. The plugin is downloaded at bundle time.
+    
+    The plugin is only used when `app > security > assetProtocol > enable` is set. It reads the requested file directly, so media playback is not restricted by `assetProtocol > scope`.
+- [`988cd2ea0`](https://www.github.com/tauri-apps/tauri/commit/988cd2ea02495a39ecfd6208d3413a4ddc39ca80) ([#16296](https://www.github.com/tauri-apps/tauri/pull/16296) by [@FabianLars](https://www.github.com/tauri-apps/tauri/../../FabianLars)) Add `bundle > linux > deb > compression` config option to control Debian bundle compression type and level.
+- [`61a3537e0`](https://www.github.com/tauri-apps/tauri/commit/61a3537e040f1f5feb59a3892f061cef545da2c8) ([#16397](https://www.github.com/tauri-apps/tauri/pull/16397) by [@rudy-07](https://www.github.com/tauri-apps/tauri/../../rudy-07)) Expose `browser_accelerator_keys` on `WebviewBuilder`, `WebviewWindowBuilder`, and `browserAcceleratorKeys` in the window configuration to control default browser shortcuts (such as F5, Ctrl+R, Ctrl+F, Ctrl+P) on Windows.
+- [`ecab48cc1`](https://www.github.com/tauri-apps/tauri/commit/ecab48cc1da495e49bdbfe6f07909c1a4a701728) ([#16265](https://www.github.com/tauri-apps/tauri/pull/16265) by [@lucasfernog](https://www.github.com/tauri-apps/tauri/../../lucasfernog)) Added `platform::external_bin_dir` to resolve the directory where the sidecars configured in `bundle > externalBin` are located.
+- [`f69d1f98e`](https://www.github.com/tauri-apps/tauri/commit/f69d1f98ebae6cce509ef79688bdbb963914612b) ([#16562](https://www.github.com/tauri-apps/tauri/pull/16562) by [@amrbashir](https://www.github.com/tauri-apps/tauri/../../amrbashir)) Add `bundle.windows.nsis.installerTarget` to select `x86-unicode` (default), `x86-ansi`, or `amd64-unicode` independently of the application architecture.
+- [`740a270c6`](https://www.github.com/tauri-apps/tauri/commit/740a270c6cc1c302a547e5207edd97fffeb35353) ([#14289](https://www.github.com/tauri-apps/tauri/pull/14289) by [@lucasfernog](https://www.github.com/tauri-apps/tauri/../../lucasfernog)) Added `WindowConfig::on_new_window` to statically configure `WebviewBuilder::on_new_window`.
+    
+    The `urls` scope uses glob patterns by default; enable the new `url-pattern` Cargo feature to use the URLPattern spec instead.
+- [`d03f76daf`](https://www.github.com/tauri-apps/tauri/commit/d03f76daf4fd557dbbffa3205e78dd30faa87b12) ([#16054](https://www.github.com/tauri-apps/tauri/pull/16054) by [@jhasheng](https://www.github.com/tauri-apps/tauri/../../jhasheng)) Add `WebviewBuilder::profile_identifier`, `WebviewWindowBuilder::profile_identifier`, the `profileIdentifier` window config option and the `profileIdentifier` JS webview option to isolate a webview's browsing data. On macOS and iOS it maps to a `WKWebsiteDataStore` identifier, and on Windows to a WebView2 named profile, so webviews sharing a data directory get isolated cookies and storage while still sharing a single browser process.
+- [`89bb3c82f`](https://www.github.com/tauri-apps/tauri/commit/89bb3c82f5ae93322c6ef05252a6ebf5b348be04) ([#16179](https://www.github.com/tauri-apps/tauri/pull/16179) by [@amrbashir](https://www.github.com/tauri-apps/tauri/../../amrbashir)) Add the `app > trayIcon > autosaveName` configuration option, which sets `NSStatusItem.autosaveName` for the configured tray icon on macOS, so that an app which creates more tray icons at runtime can keep the configured one's saved menu bar position tied to a stable key instead of to its creation order.
+- [`2d6b0e572`](https://www.github.com/tauri-apps/tauri/commit/2d6b0e572f101a5427035c7103eb316a2c7866f9) ([#16176](https://www.github.com/tauri-apps/tauri/pull/16176) by [@amrbashir](https://www.github.com/tauri-apps/tauri/../../amrbashir)) Add the `app > trayIcon > iconIsTemplate` configuration option and the matching `iconIsTemplate` option of the JavaScript `TrayIcon.new`, which draw the configured tray icon as a [template](https://developer.apple.com/documentation/appkit/nsimage/1520017-template?language=objc) image on macOS.
+    
+    Deprecate the previous `iconAsTemplate` names (`TrayIconConfig::icon_as_template` in Rust) in favour of them. Both names keep working, and either one set to `true` draws the icon as a template.
+- [`9d4d3caac`](https://www.github.com/tauri-apps/tauri/commit/9d4d3caac3ff8f98347cefb227404792ac6ad7da) ([#16178](https://www.github.com/tauri-apps/tauri/pull/16178) by [@amrbashir](https://www.github.com/tauri-apps/tauri/../../amrbashir)) Add the `app > trayIcon > showMenuOnRightClick` configuration option, which defaults to `true` and stops the configured tray icon from showing its menu on right click when set to `false`, matching the existing `showMenuOnLeftClick` option.
+
+### What's Changed
+
+- [`d03f76daf`](https://www.github.com/tauri-apps/tauri/commit/d03f76daf4fd557dbbffa3205e78dd30faa87b12) ([#16054](https://www.github.com/tauri-apps/tauri/pull/16054) by [@jhasheng](https://www.github.com/tauri-apps/tauri/../../jhasheng)) Deprecate the macOS / iOS only `WebviewBuilder::data_store_identifier`, `WebviewWindowBuilder::data_store_identifier`, the `dataStoreIdentifier` window config option and the `dataStoreIdentifier` JS webview option in favor of `profile_identifier` / `profileIdentifier`. They are not applied on Windows, so apps that already set them keep using the default WebView2 profile.
+- [`740a270c6`](https://www.github.com/tauri-apps/tauri/commit/740a270c6cc1c302a547e5207edd97fffeb35353) ([#14289](https://www.github.com/tauri-apps/tauri/pull/14289) by [@lucasfernog](https://www.github.com/tauri-apps/tauri/../../lucasfernog)) Moved `tauri_utils::acl::RemoteUrlPattern` to `tauri_utils::url::UrlPattern` and deprecated the old name.
+- [`8cbd4f200`](https://www.github.com/tauri-apps/tauri/commit/8cbd4f2001a40ee84c444fa94f3eca8f7d48b174) ([#16170](https://www.github.com/tauri-apps/tauri/pull/16170) by [@Legend-Master](https://www.github.com/tauri-apps/tauri/../../Legend-Master)) Set MSRV to 1.92.
+
+### Dependencies
+
+- [`c3507cb9e`](https://www.github.com/tauri-apps/tauri/commit/c3507cb9ea8f14ac1fa83e3f7148273ea1c2e3af) ([#16601](https://www.github.com/tauri-apps/tauri/pull/16601) by [@renovate](https://www.github.com/tauri-apps/tauri/../../renovate)) Updated `dom_query` to 0.30.
+- [`9bc364d8b`](https://www.github.com/tauri-apps/tauri/commit/9bc364d8bfec2abd377268fb408e94d3c711cc19) ([#16603](https://www.github.com/tauri-apps/tauri/pull/16603) by [@renovate](https://www.github.com/tauri-apps/tauri/../../renovate)) Updated `phf` to 0.14
+
+## [2.10.4]
+
+### Bug Fixes
+
+- [`2fd85731c`](https://www.github.com/tauri-apps/tauri/commit/2fd85731ceb871bfd20598b781dc711c33b5062a) ([#16526](https://www.github.com/tauri-apps/tauri/pull/16526) by [@lazerg](https://www.github.com/tauri-apps/tauri/../../lazerg)) `MimeType::parse` now uses the file extension for text types like `.js`, `.css` and `.svg` instead of sniffing the content, so a script that contains `%PDF` near its start is no longer served as `application/pdf`.
+
+## [2.10.3]
+
+### Bug Fixes
+
+- [`219a60724`](https://www.github.com/tauri-apps/tauri/commit/219a607245c79df4c859bf50997bcdcbdbe25ea8) ([#16444](https://www.github.com/tauri-apps/tauri/pull/16444) by [@b84330808](https://www.github.com/tauri-apps/tauri/../../b84330808)) Fix parsing a hex `Color` string panicking when it contains non-ASCII characters, for example `#€€`; it now returns an error. Surrounding whitespace is also trimmed when the string has no leading `#`.
+- [`c51f047e9`](https://www.github.com/tauri-apps/tauri/commit/c51f047e919e2659c822ccd0320919907b0e0c6c) ([#16447](https://www.github.com/tauri-apps/tauri/pull/16447) by [@b84330808](https://www.github.com/tauri-apps/tauri/../../b84330808)) Match file extensions case-insensitively when guessing a MIME type, so files such as `app.JS` or `Logo.SVG` no longer get the fallback type (`text/html` for the `tauri://` and `asset://` protocols).
+- [`a1ea1b5e5`](https://www.github.com/tauri-apps/tauri/commit/a1ea1b5e5ad4b75759fa773b7b78db288128b4af) ([#16453](https://www.github.com/tauri-apps/tauri/pull/16453) by [@b84330808](https://www.github.com/tauri-apps/tauri/../../b84330808)) Keep the drive letter or UNC share of absolute `bundle > resources` and `bundle > externalBin` paths on Windows. Before, a resource on another drive than the current directory, for example `D:/assets/*` in a project on `C:`, failed with a "resource path doesn't exist" error.
+
+### Performance Improvements
+
+- [`0e5809589`](https://www.github.com/tauri-apps/tauri/commit/0e5809589026982976e49718c9a34c68680df0c3) ([#16402](https://www.github.com/tauri-apps/tauri/pull/16402) by [@johncarmack1984](https://www.github.com/tauri-apps/tauri/../../johncarmack1984)) Mark `config::parse::parse_json` and `parse_json5` `#[inline]` so crates that don't call them no longer generate code for the `Config` deserializer.
+
+## [2.10.2]
+
+### Bug Fixes
+
+- [`141d1c0d6`](https://www.github.com/tauri-apps/tauri/commit/141d1c0d6f3a746f7f34618d00c2676c902dca67) ([#16199](https://www.github.com/tauri-apps/tauri/pull/16199)) Fix the `failed to read plugin permissions` build error when the Cargo target directory is moved after the first build, for example when it is restored from a CI cache at a different path. Permission files generated inside `OUT_DIR` are now listed relative to it.
+
+## [2.10.1]
+
+### Bug Fixes
+
+- [`c9a3cb892`](https://www.github.com/tauri-apps/tauri/commit/c9a3cb892e901e39ca46aad2ff6b14aac21fea0d) ([#16166](https://www.github.com/tauri-apps/tauri/pull/16166) by [@FabianLars](https://www.github.com/tauri-apps/tauri/../../FabianLars)) The `macos-private-api` feature flag / `macOSPrivateAPI` tauri.conf.json value is no longer required to use transparency or fullscreen on macOS.
+
+## [2.10.0]
+
+### New Features
+
+- [`3f62c70d6`](https://www.github.com/tauri-apps/tauri/commit/3f62c70d6b9a9eeeb7c302b010c858405a1bb761) ([#13848](https://www.github.com/tauri-apps/tauri/pull/13848)) Add `WebviewBuilder::limit_navigations_to_app_bound_domains`, `WebviewWindowBuilder::limit_navigations_to_app_bound_domains`, and limitNavigationsToAppBoundDomains to tauri.config.json.
+- [`7dbfc1fe5`](https://www.github.com/tauri-apps/tauri/commit/7dbfc1fe5c36143b6a4614cbbd9d4c14ee9dfdcf) ([#14620](https://www.github.com/tauri-apps/tauri/pull/14620)) Added the `app > appDirectoriesOverride` config to override the directories returned by the `app_*_dir` path APIs, either with a single root directory or per directory. This lets apps keep all of their data, including the data of Tauri itself and of plugins that use these APIs, in a single place of their choosing, such as next to the executable for portable apps. The override can also be set at runtime through `Context::config_mut`.
+- [`f6c1eb253`](https://www.github.com/tauri-apps/tauri/commit/f6c1eb2533a0445e081c334931d67fee3e354c6f) ([#15401](https://www.github.com/tauri-apps/tauri/pull/15401)) Added `bundle.windows.bundleVCRuntime` to copy the Visual C++ runtime DLLs into Windows MSI and NSIS installers. The bundler locates the runtime through `VCTOOLS_REDIST_DIR` or the bundled `vswhere.exe`.
+- [`d203f74a2`](https://www.github.com/tauri-apps/tauri/commit/d203f74a2359b8839e0eb7376118fb20af3b807c) ([#15274](https://www.github.com/tauri-apps/tauri/pull/15274)) Added `Image::from_app_icon_resource` and `Image::from_icon_resource` on Windows for loading images from icon resources embedded in the executable (identified by an `IconResource` id or name), and the default `default_window_icon` from `tauri::generate_context` macro is now loaded using `from_app_icon_resource`. The resource id `tauri-build` embeds the application icon with is exposed as `tauri_utils::platform::WINDOWS_APP_ICON_RESOURCE_ID`.
+- [`29265557c`](https://www.github.com/tauri-apps/tauri/commit/29265557c7a42ef6a1f982e0ef738208df1f6dd3) ([#15410](https://www.github.com/tauri-apps/tauri/pull/15410)) Added `app > windows > noRedirectionBitmap` config option to disable the window redirection bitmap on Windows.
+- [`023fe7f59`](https://www.github.com/tauri-apps/tauri/commit/023fe7f59650c50b624021460064ee074bda56d9) ([#15291](https://www.github.com/tauri-apps/tauri/pull/15291)) Added `Resolved::resolve_with_base_scope_id` to resolve an ACL with command scope ids assigned after a given value, so the result can be merged into an already resolved ACL without colliding scope ids.
+- [`f6c1eb253`](https://www.github.com/tauri-apps/tauri/commit/f6c1eb2533a0445e081c334931d67fee3e354c6f) ([#15401](https://www.github.com/tauri-apps/tauri/pull/15401)) Added `build.windows.staticVCRuntime` to control MSVC static runtime linking. The `STATIC_VCRUNTIME` environment variable is now deprecated and emits a migration warning when used.
+
+### Enhancements
+
+- [`ca160ad48`](https://www.github.com/tauri-apps/tauri/commit/ca160ad4808f477380cb0865a08a8ae781e37f85) ([#15895](https://www.github.com/tauri-apps/tauri/pull/15895)) `tauri build` now warns when `productName` is still set to the default `tauri-app`, since it names the generated bundles and is written into install paths and metadata that are expected to be unique to your application. The config documentation for `productName` now lists what the field controls on each platform, and `identifier`'s documentation notes that the default value is rejected.
+- [`19215f638`](https://www.github.com/tauri-apps/tauri/commit/19215f638a5889afef4333b2e5a402051f21b891) ([#15629](https://www.github.com/tauri-apps/tauri/pull/15629)) Emit a `cargo:rerun-if-changed` for each resource directory (and glob base directory), so that adding or removing a file inside a resource directory re-runs the build script and copies the new files. Previously only the individual files present at build time were watched, so newly added files were silently ignored until an unrelated rebuild.
+- [`4a5065653`](https://www.github.com/tauri-apps/tauri/commit/4a506565374a6a0b4b595e4cdb6d7db68136d765) ([#14454](https://www.github.com/tauri-apps/tauri/pull/14454)) Added `Regular` and `Clear` Liquid Glass window effects, and the `interactive` window effects option (macOS 27.0+) that enables the glass' visual response to user interactions.
+- [`459fc315e`](https://www.github.com/tauri-apps/tauri/commit/459fc315eb790d9aa2d2cea693c20c8978f4b1b0) ([#15711](https://www.github.com/tauri-apps/tauri/pull/15711)) Fix different build and runtime debug assertion profiles on the tauri-utils crate can resulting in compilation errors.
+
+### Bug Fixes
+
+- [`3f6701bfc`](https://www.github.com/tauri-apps/tauri/commit/3f6701bfc37cf0057fec2fbfae1bc12b73bd3e34) ([#16069](https://www.github.com/tauri-apps/tauri/pull/16069)) Added `additional-watch-folders` as an alias for the `build > additionalWatchFolders` configuration value, so the kebab-case spelling that matches the camelCase key is accepted in `Tauri.toml`. The previous `additional-watch-directories` alias keeps working.
+- [`29c87c3d3`](https://www.github.com/tauri-apps/tauri/commit/29c87c3d3f5bbcf5a7ae9de01af7e6bb738c1d01) ([#15777](https://www.github.com/tauri-apps/tauri/pull/15777)) Serialize the CSP directive map, header source maps and plugin config with sorted keys so writing the processed config (e.g. the `tauri.conf.json` embedded in Android/iOS projects) is deterministic across builds.
+- [`3f40a35f5`](https://www.github.com/tauri-apps/tauri/commit/3f40a35f58eb86c5216346ab21304b54301432e0) ([#16070](https://www.github.com/tauri-apps/tauri/pull/16070)) Fixed header values configured with an object in `app > security > headers` being serialized in a random order, which made the resulting header value differ between runs. The `key value` pairs are now always sorted by key, matching the ordering already used when the configuration is serialized.
+- [`4a2c4803f`](https://www.github.com/tauri-apps/tauri/commit/4a2c4803fdf7ddf24b691ca2109ff0080a1ff424) ([#16071](https://www.github.com/tauri-apps/tauri/pull/16071)) Fixed the `app > security > headers > Permissions-Policy` configuration being sent as a header named `Permission-Policy`, which is not a real HTTP header, so the policy had no effect. The header is now correctly named `Permissions-Policy`.
+
+### What's Changed
+
+- [`2e6e33c85`](https://www.github.com/tauri-apps/tauri/commit/2e6e33c8501c66c9a49aad861048d39345cfb26f) ([#16029](https://www.github.com/tauri-apps/tauri/pull/16029)) Moved to edition 2024
+- [`1cffb01da`](https://www.github.com/tauri-apps/tauri/commit/1cffb01da55f5fcd5a0f74ef3281b5a715513e4d) ([#13221](https://www.github.com/tauri-apps/tauri/pull/13221)) Set MSRV to 1.90.
+
+### Dependencies
+
+- [`6a7afc27c`](https://www.github.com/tauri-apps/tauri/commit/6a7afc27c1443022952064a466881d5788b3378d) ([#16053](https://www.github.com/tauri-apps/tauri/pull/16053)) Updated brotli to v9
+- [`e9e6a5eef`](https://www.github.com/tauri-apps/tauri/commit/e9e6a5eefa8c09d5abed1f691cbc924d6f617947) ([#15677](https://www.github.com/tauri-apps/tauri/pull/15677)) Update `serial_test` to 3.5 to pull in the updated `scc` and fix RUSTSEC advisory
+- [`8a97d387a`](https://www.github.com/tauri-apps/tauri/commit/8a97d387a3a1a52f7c501762517e294d8c94e119) ([#15352](https://www.github.com/tauri-apps/tauri/pull/15352)) Updated `ctor` crate to `1`
+- [`9e9a54dea`](https://www.github.com/tauri-apps/tauri/commit/9e9a54dea26ae66de63800cabbccf980902a1cd3) ([#15890](https://www.github.com/tauri-apps/tauri/pull/15890)) Update swift-rs to support builds using Xcode 27.
+- [`7cc68e74f`](https://www.github.com/tauri-apps/tauri/commit/7cc68e74ff6981f5c50a52a67d56c5eb2d227188) ([#15307](https://www.github.com/tauri-apps/tauri/pull/15307)) Updated `dom_query` dependency to 0.28.0
+
+### Breaking Changes
+
+- [`4a5065653`](https://www.github.com/tauri-apps/tauri/commit/4a506565374a6a0b4b595e4cdb6d7db68136d765) ([#14454](https://www.github.com/tauri-apps/tauri/pull/14454)) The `WindowEffect` enum is now `#[non_exhaustive]` so new effects can be added without a breaking change. Exhaustive `match` statements on it must add a wildcard arm.
+
 ## \[2.9.3]
 
 ### Enhancements

@@ -558,7 +558,7 @@ impl<R: Runtime> WebviewManager<R> {
         ctx.env.call_method(
           plugin_manager,
           "onWebViewCreated",
-          "(Landroid/webkit/WebView;)V",
+          "(Ljava/lang/Object;)V",
           &[ctx.webview.into()],
         )?;
 

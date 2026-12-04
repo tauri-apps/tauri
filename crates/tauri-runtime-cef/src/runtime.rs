@@ -2954,7 +2954,19 @@ impl<T: UserEvent> RuntimeHandle<T> for CefRuntimeHandle<T> {
   {
     let android = self.context.android.clone();
     self.context.android.post(move || {
-      android.with_env(|env, activity| f(env, activity, &jni::objects::JObject::null()))
+      android.with_env(|env, activity| {
+        let webview = env
+          .call_method(
+            activity,
+            "getWebView",
+            "()Lapp/tauri/plugin/PluginWebView;",
+            &[],
+          )
+          .unwrap()
+          .l()
+          .unwrap();
+        f(env, activity, &webview);
+      })
     });
   }
 

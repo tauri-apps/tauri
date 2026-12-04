@@ -15,13 +15,17 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.content.ContextCompat;
 import com.google.androidgamesdk.GameActivity;
+import app.tauri.JniMethod;
 import app.tauri.plugin.PluginManager;
+import app.tauri.plugin.PluginWebView;
+import org.cef.CefBrowserView;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 
 /** A GameActivity for winit with an Android view container for CEF. */
 public class CefActivity extends GameActivity {
     private FrameLayout cefContainer;
+    private PluginWebView webView;
     private long onDestroyTask;
     private boolean cefDestroyed;
     private ActivityResultLauncher<String[]> permissionLauncher;
@@ -108,6 +112,7 @@ public class CefActivity extends GameActivity {
         }
 
         PluginManager.INSTANCE.onDestroy(this);
+        webView = null;
 
         // GameActivity joins the native loop in super.onDestroy(). Notify it
         // first, since winit currently does not forward Android's destroy event.
@@ -129,6 +134,28 @@ public class CefActivity extends GameActivity {
     }
 
     public FrameLayout getCefContainer() { return cefContainer; }
+
+    @JniMethod
+    public PluginWebView setWebView(CefBrowserView view) {
+        webView = new PluginWebView() {
+            @Override
+            public CefBrowserView getView() { return view; }
+
+            @Override
+            public boolean canGoBack() {
+                return view.getWebContents().getNavigationController().canGoBack();
+            }
+
+            @Override
+            public void goBack() {
+                view.getWebContents().getNavigationController().goBack();
+            }
+        };
+        return webView;
+    }
+
+    @JniMethod
+    public PluginWebView getWebView() { return webView; }
 
     public void postCefTask(long task) {
         runOnUiThread(() -> nativeRunTask(task));

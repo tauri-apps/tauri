@@ -13,14 +13,20 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Plugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
+import app.tauri.plugin.PluginWebView
+import app.tauri.webview.asPluginWebView
 
 @TauriPlugin
 class AppPlugin(private val activity: Activity): Plugin(activity) {
   private val BACK_BUTTON_EVENT = "back-button"
 
-  private var webView: WebView? = null
+  private var webView: PluginWebView? = null
 
   override fun load(webView: WebView) {
+    load(asPluginWebView(webView))
+  }
+
+  override fun load(webView: PluginWebView) {
     this.webView = webView
   }
 

@@ -15,6 +15,7 @@ import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
+import app.tauri.webview.asPluginWebView
 import com.fasterxml.jackson.databind.ObjectMapper
 import java.lang.reflect.Method
 import androidx.core.content.edit
@@ -39,6 +40,10 @@ class PluginHandle(
   }
 
   fun load(webView: WebView) {
+    load(asPluginWebView(webView))
+  }
+
+  fun load(webView: PluginWebView) {
     instance.load(webView)
     loaded = true
   }

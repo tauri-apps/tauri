@@ -153,19 +153,30 @@ wrap_with_args! {
       } else { tauri_runtime::webview::NewWindowResponse::Allow };
       match response {
         tauri_runtime::webview::NewWindowResponse::Allow => {
-          let (Some(browser), Some(client), Some(family)) =
-            (browser, client, self.popup_family.upgrade()) else { return 1; };
-          let Some(request) = family.reserve(&self.frame_navigation_state, browser.identifier(), popup_id) else { return 1; };
-          if self.sender.send(Message::PopupPending(request.clone(), family.clone())).is_err() {
-            family.abort(&self.frame_navigation_state, popup_id);
+          #[cfg(target_os = "android")]
+          {
+            // Android's embedded browser opens allowed links in the current view.
+            if let Some(frame) = browser.and_then(|browser| browser.main_frame()) {
+              frame.load_url(target_url);
+            }
             return 1;
           }
-          self.context.wake_event_loop();
-          // Keep CEF's popup creation and JavaScript opener relationship. Only
-          // its client changes: root IPC, load/title callbacks and close handling
-          // cannot be inherited by a different native browser lifetime.
-          *client = Some((self.create_popup)(request, crate::FrameNavigationState::new()));
-          0
+          #[cfg(not(target_os = "android"))]
+          {
+            let (Some(browser), Some(client), Some(family)) =
+              (browser, client, self.popup_family.upgrade()) else { return 1; };
+            let Some(request) = family.reserve(&self.frame_navigation_state, browser.identifier(), popup_id) else { return 1; };
+            if self.sender.send(Message::PopupPending(request.clone(), family.clone())).is_err() {
+              family.abort(&self.frame_navigation_state, popup_id);
+              return 1;
+            }
+            self.context.wake_event_loop();
+            // Keep CEF's popup creation and JavaScript opener relationship. Only
+            // its client changes: root IPC, load/title callbacks and close handling
+            // cannot be inherited by a different native browser lifetime.
+            *client = Some((self.create_popup)(request, crate::FrameNavigationState::new()));
+            0
+          }
         },
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         tauri_runtime::webview::NewWindowResponse::Create { window_id } => {

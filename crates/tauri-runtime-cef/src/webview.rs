@@ -881,6 +881,8 @@ impl<T: UserEvent> WinitCefApp<T> {
       .map(|scheme| format!("{scheme}.localhost"))
       .collect();
     let real_initial_url = pending.url.as_str().to_string();
+    #[cfg(target_os = "android")]
+    let on_webview_created = pending.on_webview_created.take();
     let (browser_tx, browser_rx) = mpsc::channel();
     let (init_done, on_initialized) = request_context::deferred_init_continuation({
       #[cfg(target_os = "android")]
@@ -913,6 +915,33 @@ impl<T: UserEvent> WinitCefApp<T> {
           return;
         };
         let browser_id = browser.identifier();
+
+        #[cfg(target_os = "android")]
+        if let Err(error) = android.with_env(|env, activity| {
+          let activity = env.new_local_ref(activity)?;
+          let view =
+            unsafe { jni::objects::JObject::from_raw(host.window_handle() as jni::sys::jobject) };
+          let webview = env
+            .call_method(
+              &activity,
+              "setWebView",
+              "(Lorg/cef/CefBrowserView;)Lapp/tauri/plugin/PluginWebView;",
+              &[jni::objects::JValue::Object(&view)],
+            )?
+            .l()?;
+          if let Some(handler) = &on_webview_created {
+            handler(tauri_runtime::webview::CreationContext {
+              env,
+              activity: &activity,
+              webview: &webview,
+            })?;
+          }
+          Ok::<_, jni::errors::Error>(())
+        }) {
+          log::error!("failed to initialize Android plugins for webview {label:?}: {error}");
+          host.close_browser(1);
+          return;
+        }
 
         {
           let mut registry = scheme_registry.lock().unwrap();
@@ -2491,6 +2520,16 @@ pub(crate) fn load_initial_url_after_registering_initialization_scripts(
 
 fn load_initial_url(browser: &Browser, initial_url: &str) {
   if let Some(frame) = browser.main_frame() {
+    #[cfg(target_os = "android")]
+    {
+      // Keep Android Back from exposing the internal startup document.
+      let script = format!(
+        "location.replace({})",
+        serde_json::to_string(initial_url).unwrap()
+      );
+      frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
+    }
+    #[cfg(not(target_os = "android"))]
     frame.load_url(Some(&CefString::from(initial_url)));
   }
 }

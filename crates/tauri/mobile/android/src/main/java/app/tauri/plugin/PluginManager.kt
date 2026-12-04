@@ -17,6 +17,7 @@ import app.tauri.annotation.InvokeArg
 import app.tauri.FsUtils
 import app.tauri.JniMethod
 import app.tauri.Logger
+import app.tauri.webview.asPluginWebView
 import com.fasterxml.jackson.annotation.JsonAutoDetect
 import com.fasterxml.jackson.annotation.PropertyAccessor
 import com.fasterxml.jackson.databind.DeserializationFeature
@@ -169,19 +170,30 @@ object PluginManager {
 
   @JniMethod
   fun onWebViewCreated(webView: WebView) {
+    onWebViewCreated(webView as Any)
+  }
+
+  @JniMethod
+  fun onWebViewCreated(webView: Any) {
+    val pluginWebView = asPluginWebView(webView)
     for ((_, plugin) in plugins) {
       if (!plugin.loaded) {
-        plugin.load(webView)
+        plugin.load(pluginWebView)
       }
     }
   }
 
   @JniMethod
   fun load(webView: WebView?, name: String, plugin: Plugin, config: String) {
+    load(webView as Any?, name, plugin, config)
+  }
+
+  @JniMethod
+  fun load(webView: Any?, name: String, plugin: Plugin, config: String) {
     val handle = PluginHandle(this, name, plugin, config, jsonMapper)
     plugins[name] = handle
     if (webView != null) {
-      plugin.load(webView)
+      handle.load(asPluginWebView(webView))
     }
   }
 

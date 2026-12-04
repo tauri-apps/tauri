@@ -248,7 +248,7 @@ impl<R: Runtime, C: DeserializeOwned> PluginApi<R, C> {
       env.call_method(
         plugin_manager,
         "load",
-        "(Landroid/webkit/WebView;Ljava/lang/String;Lapp/tauri/plugin/Plugin;Ljava/lang/String;)V",
+        "(Ljava/lang/Object;Ljava/lang/String;Lapp/tauri/plugin/Plugin;Ljava/lang/String;)V",
         &[
           webview.into(),
           (&plugin_name).into(),

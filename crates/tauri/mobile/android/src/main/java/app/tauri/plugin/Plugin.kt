@@ -48,6 +48,17 @@ abstract class Plugin(private val activity: Activity) {
 
   open fun load(webView: WebView) {}
 
+  /**
+   * Called when the runtime's webview is ready, on the Android UI thread.
+   * For Android WebViews, forwards to the existing load(WebView) hook by default.
+   */
+  open fun load(webView: PluginWebView) {
+    val view = webView.view
+    if (view is WebView) {
+      load(view)
+    }
+  }
+
   fun jsonMapper(): ObjectMapper {
     return handle!!.jsonMapper
   }

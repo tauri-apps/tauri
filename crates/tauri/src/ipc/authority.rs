@@ -1821,7 +1821,6 @@ mod tests {
         .iter()
         .flat_map(|id| &authority.scope_manager().command_scope[id].allow)
         .cloned()
-        .map(serde_json::Value::from)
         .collect()
     }
 

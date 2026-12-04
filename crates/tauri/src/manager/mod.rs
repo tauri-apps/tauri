@@ -668,11 +668,9 @@ impl<R: Runtime> AppManager<R> {
 
   pub fn get_focused_window(&self) -> Option<Window<R>> {
     self
-      .window
-      .windows_lock()
-      .values()
+      .windows()
+      .into_values()
       .find(|w| w.is_focused().unwrap_or(false))
-      .cloned()
   }
 
   pub(crate) fn on_window_close(&self, label: &str) {

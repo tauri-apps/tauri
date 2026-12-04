@@ -5416,6 +5416,7 @@ fn tao_error_to_runtime_error(tao_error: tao::error::ExternalError) -> tauri_run
   match tao_error {
     tao::error::ExternalError::NotSupported(_) => tauri_runtime::Error::NotSupported,
     tao::error::ExternalError::Os(os_error) => tauri_runtime::Error::Os(os_error.into()),
-    _ => unreachable!(),
+    // `ExternalError` is `#[non_exhaustive]`
+    other => tauri_runtime::Error::Os(Box::new(other)),
   }
 }

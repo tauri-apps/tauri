@@ -10,7 +10,7 @@ use std::string::FromUtf8Error;
 use aes_gcm::aead::Aead;
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use getrandom::Error as CsprngError;
-use serialize_to_javascript::{default_template, Template};
+use serialize_to_javascript::{Template, default_template};
 
 /// The style for the isolation iframe.
 pub const IFRAME_STYLE: &str = "#__tauri_isolation__ { display: none !important }";
@@ -57,10 +57,9 @@ impl AesGcmPair {
   fn new() -> Result<Self, Error> {
     let mut raw = [0u8; 32];
     getrandom::fill(&mut raw)?;
-    let key = aes_gcm::Key::<Aes256Gcm>::from_slice(&raw);
     Ok(Self {
       raw,
-      key: Aes256Gcm::new(key),
+      key: Aes256Gcm::new(&raw.into()),
     })
   }
 
@@ -108,7 +107,7 @@ impl Keys {
     self
       .aes_gcm
       .key
-      .decrypt(Nonce::from_slice(&nonce), payload.as_ref())
+      .decrypt(&Nonce::from(nonce), payload.as_ref())
       .map_err(|_| self::Error::Aes)
   }
 }

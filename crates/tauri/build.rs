@@ -9,10 +9,8 @@ use std::{
   collections::BTreeMap,
   env, fs,
   path::{Path, PathBuf},
-  sync::{Mutex, OnceLock},
 };
 
-static CHECKED_FEATURES: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 const PLUGINS: &[(&str, &[(&str, bool)])] = &[
   // (plugin_name, &[(command, enabled-by_default)])
   // TODO: Enable this in v3
@@ -21,6 +19,7 @@ const PLUGINS: &[(&str, &[(&str, bool)])] = &[
     "core:path",
     &[
       ("resolve_directory", true),
+      ("resolve_external_bin", true),
       ("resolve", true),
       ("normalize", true),
       ("join", true),
@@ -101,6 +100,7 @@ const PLUGINS: &[(&str, &[(&str, bool)])] = &[
       ("set_max_size", false),
       ("set_position", false),
       ("set_fullscreen", false),
+      ("set_fullscreen_on_monitor", false),
       ("set_simple_fullscreen", false),
       ("set_focus", false),
       ("set_focusable", false),
@@ -160,8 +160,11 @@ const PLUGINS: &[(&str, &[(&str, bool)])] = &[
       ("identifier", true),
       ("app_show", false),
       ("app_hide", false),
+      ("exit", false),
       ("fetch_data_store_identifiers", false),
       ("remove_data_store", false),
+      ("fetch_profile_identifiers", false),
+      ("remove_profile", false),
       ("default_window_icon", false),
       ("set_app_theme", false),
       ("set_dock_visibility", false),
@@ -221,24 +224,24 @@ const PLUGINS: &[(&str, &[(&str, bool)])] = &[
       ("set_title", true),
       ("set_visible", true),
       ("set_temp_dir_path", true),
+      ("set_icon_templated", true),
+      ("set_native_icon", true),
+      ("set_show_menu_on_left_click", true),
+      ("set_show_menu_on_right_click", true),
+      ("show_menu", true),
+      // TODO: Remove in v3
       ("set_icon_as_template", true),
       ("set_icon_with_as_template", true),
-      ("set_show_menu_on_left_click", true),
     ],
   ),
 ];
 
 // checks if the given Cargo feature is enabled.
-fn has_feature(feature: &str) -> bool {
-  CHECKED_FEATURES
-    .get_or_init(Default::default)
-    .lock()
-    .unwrap()
-    .push(feature.to_string());
-
+fn has_feature(checked_features: &mut Vec<&'static str>, feature: &'static str) -> bool {
+  checked_features.push(feature);
   // when a feature is enabled, Cargo sets the `CARGO_FEATURE_<name>` env var to 1
   // <https://doc.rust-lang.org/cargo/reference/environment-variables.html#environment-variables-cargo-sets-for-build-scripts>
-  std::env::var(format!("CARGO_FEATURE_{}", AsShoutySnakeCase(feature)))
+  std::env::var_os(format!("CARGO_FEATURE_{}", AsShoutySnakeCase(feature)))
     .map(|x| x == "1")
     .unwrap_or(false)
 }
@@ -253,32 +256,46 @@ fn alias(alias: &str, has_feature: bool) {
 }
 
 fn main() {
-  let custom_protocol = has_feature("custom-protocol");
+  let mut checked_features = Vec::new();
+  let custom_protocol = has_feature(&mut checked_features, "custom-protocol");
   let dev = !custom_protocol;
   alias("custom_protocol", custom_protocol);
   alias("dev", dev);
 
   println!("cargo:dev={dev}");
 
-  let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
+  let target_os = std::env::var_os("CARGO_CFG_TARGET_OS").unwrap();
   let mobile = target_os == "ios" || target_os == "android";
   alias("desktop", !mobile);
   alias("mobile", mobile);
 
+  // the `gtk` crate alias (`gtk` 0.18 for GTK3, `gtk4` for GTK4) only exists when one of the
+  // GTK features is enabled, so every `gtk::` usage must be gated on this alias instead of
+  // just on the target OS.
+  let gtk_target = matches!(
+    target_os.to_str().unwrap(),
+    "linux" | "dragonfly" | "freebsd" | "netbsd" | "openbsd"
+  );
+  let gtk3 = has_feature(&mut checked_features, "gtk3");
+  let gtk4 = has_feature(&mut checked_features, "gtk4");
+  let gtk = gtk_target && (gtk3 || gtk4);
+  alias("gtk", gtk);
+  // whether the menu APIs have a platform backend to talk to: muda falls back to a no-op
+  // implementation on Linux/BSD when no GTK version is selected.
+  alias("menu_backend", !mobile && (!gtk_target || gtk));
+
   let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
   let checked_features_out_path = out_dir.join("checked_features");
-  std::fs::write(
-    checked_features_out_path,
-    CHECKED_FEATURES.get().unwrap().lock().unwrap().join(","),
-  )
-  .expect("failed to write checked_features file");
+  // file is used by a unit test in src/lib.rs to check that the features checked do exist in the Cargo.toml
+  std::fs::write(checked_features_out_path, checked_features.join(","))
+    .expect("failed to write checked_features file");
 
   // workaround needed to prevent `STATUS_ENTRYPOINT_NOT_FOUND` error in tests
   // see https://github.com/tauri-apps/tauri/pull/4383#issuecomment-1212221864
-  let target_env = std::env::var("CARGO_CFG_TARGET_ENV");
-  let is_tauri_workspace = std::env::var("__TAURI_WORKSPACE__").is_ok_and(|v| v == "true");
-  if is_tauri_workspace && target_os == "windows" && Ok("msvc") == target_env.as_deref() {
+  let target_env = std::env::var_os("CARGO_CFG_TARGET_ENV");
+  let is_tauri_workspace = std::env::var_os("__TAURI_WORKSPACE__").is_some_and(|v| v == "true");
+  if is_tauri_workspace && target_os == "windows" && target_env.is_some_and(|trgt| trgt == "msvc") {
     embed_manifest_for_tests();
   }
 
@@ -289,14 +306,16 @@ fn main() {
       })
     }
 
-    if let Ok(kotlin_out_dir) = std::env::var("WRY_ANDROID_KOTLIN_FILES_OUT_DIR") {
+    if let Some(kotlin_out_dir) = std::env::var_os("WRY_ANDROID_KOTLIN_FILES_OUT_DIR") {
       let package = env_var("WRY_ANDROID_PACKAGE");
       let library = env_var("WRY_ANDROID_LIBRARY");
 
       let kotlin_out_dir = PathBuf::from(&kotlin_out_dir)
         .canonicalize()
         .unwrap_or_else(move |_| {
-          panic!("Failed to canonicalize `WRY_ANDROID_KOTLIN_FILES_OUT_DIR` path {kotlin_out_dir}")
+          panic!(
+            "Failed to canonicalize `WRY_ANDROID_KOTLIN_FILES_OUT_DIR` path {kotlin_out_dir:?}"
+          )
         });
 
       let kotlin_files_path =
@@ -352,11 +371,6 @@ fn main() {
     .canonicalize()
     .expect("failed to canonicalize tauri global API script path");
   tauri_utils::plugin::define_global_api_script_path(&tauri_global_scripts);
-  // This should usually be done in `tauri-build`,
-  // but we need to do this here for the examples in this workspace to work as they don't have build scripts
-  if is_tauri_workspace {
-    tauri_utils::plugin::save_global_api_scripts_paths(&out_dir, Some(tauri_global_scripts));
-  }
 
   let permissions = define_permissions(&out_dir);
   tauri_utils::acl::build::generate_allowed_commands(&out_dir, None, permissions).unwrap();

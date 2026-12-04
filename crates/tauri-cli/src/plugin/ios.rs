@@ -3,15 +3,16 @@
 // SPDX-License-Identifier: MIT
 
 use super::PluginIosFramework;
-use crate::{error::Context, helpers::template, Result};
+use crate::{Result, error::Context, helpers::template};
 use clap::{Parser, Subcommand};
 use handlebars::Handlebars;
+use heck::{ToKebabCase, ToSnakeCase};
 
 use std::{
   collections::BTreeMap,
   env::current_dir,
   ffi::{OsStr, OsString},
-  fs::{create_dir_all, File},
+  fs::{File, create_dir_all},
   path::{Component, PathBuf},
 };
 
@@ -83,28 +84,29 @@ pub fn command(cli: Cli) -> Result<()> {
         &mut |path| {
           let mut components = path.components();
           let root = components.next().unwrap();
-          if let Component::Normal(component) = root {
-            if component == ios_folder_name {
-              let folder_name = components.next().unwrap().as_os_str().to_string_lossy();
-              let new_folder_name = folder_name.replace("{{ plugin_name }}", &plugin_name);
-              let new_folder_name = OsString::from(&new_folder_name);
+          if let Component::Normal(component) = root
+            && component == ios_folder_name
+          {
+            let folder_name = components.next().unwrap().as_os_str().to_string_lossy();
+            let new_folder_name =
+              folder_name.replace("{{ plugin_name }}", &plugin_name.to_kebab_case());
+            let new_folder_name = OsString::from(&new_folder_name);
 
-              let path = [
-                Component::Normal(OsStr::new("ios")),
-                Component::Normal(&new_folder_name),
-              ]
-              .into_iter()
-              .chain(components)
-              .collect::<PathBuf>();
+            let path = [
+              Component::Normal(OsStr::new("ios")),
+              Component::Normal(&new_folder_name),
+            ]
+            .into_iter()
+            .chain(components)
+            .collect::<PathBuf>();
 
-              let path = out_dir.join(path);
-              let parent = path.parent().unwrap().to_path_buf();
-              if !created_dirs.contains(&parent) {
-                create_dir_all(&parent)?;
-                created_dirs.push(parent);
-              }
-              return File::create(path).map(Some);
+            let path = out_dir.join(path);
+            let parent = path.parent().unwrap().to_path_buf();
+            if !created_dirs.contains(&parent) {
+              create_dir_all(&parent)?;
+              created_dirs.push(parent);
             }
+            return File::create(path).map(Some);
           }
 
           Ok(None)
@@ -125,16 +127,18 @@ tauri-build = "{}"
         .unwrap()
         .contents_utf8()
         .unwrap();
+      let builder_name = plugin_name.to_kebab_case();
+      let binding_name = plugin_name.to_snake_case();
       let init_fn = format!(
         r#"
 #[cfg(target_os = "ios")]
-tauri::ios_plugin_binding!(init_plugin_{plugin_name});
+tauri::ios_plugin_binding!(init_plugin_{binding_name});
 
 pub fn init<R: Runtime>() -> TauriPlugin<R> {{
-  Builder::new("{plugin_name}")
-    .setup(|app| {{
+  Builder::new("{builder_name}")
+    .setup(|app, api| {{
       #[cfg(target_os = "ios")]
-      app.register_ios_plugin(init_plugin_{plugin_name})?;
+      api.register_ios_plugin(init_plugin_{binding_name})?;
       Ok(())
     }})
     .build()

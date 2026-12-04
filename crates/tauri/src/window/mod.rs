@@ -10,46 +10,44 @@ use tauri_runtime::{
   dpi::{PhysicalPosition, PhysicalRect, PhysicalSize},
   webview::PendingWebview,
 };
-pub use tauri_utils::{config::Color, WindowEffect as Effect, WindowEffectState as EffectState};
+pub use tauri_utils::{WindowEffect as Effect, WindowEffectState as EffectState, config::Color};
 
 #[cfg(desktop)]
 pub use crate::runtime::ProgressBarStatus;
 
+#[cfg(desktop)]
 use crate::{
+  CursorIcon,
+  image::Image,
+  menu::{ContextMenu, Menu, MenuId},
+  runtime::UserAttentionType,
+};
+use crate::{
+  Emitter, EventLoopMessage, EventName, Listener, Manager, ResourceTable, Runtime, Theme, Webview,
+  WindowEvent,
   app::AppHandle,
   event::{Event, EventId, EventTarget},
   ipc::{CommandArg, CommandItem, InvokeError},
-  manager::{AppManager, EmitPayload},
+  manager::{AppManager, EmitPayload, scoped_listener::Listeners},
   runtime::{
+    RuntimeHandle, WindowDispatch,
     dpi::{Position, Size},
     monitor::Monitor as RuntimeMonitor,
     window::{DetachedWindow, PendingWindow, WindowBuilder as _},
-    RuntimeHandle, WindowDispatch,
   },
   sealed::{ManagerBase, RuntimeOrDispatch},
   utils::config::{WindowConfig, WindowEffectsConfig},
   webview::WebviewBuilder,
-  Emitter, EventLoopMessage, EventName, Listener, Manager, ResourceTable, Runtime, Theme, Webview,
-  WindowEvent,
-};
-#[cfg(desktop)]
-use crate::{
-  image::Image,
-  menu::{ContextMenu, Menu, MenuId},
-  runtime::UserAttentionType,
-  CursorIcon,
 };
 
 use serde::Serialize;
 #[cfg(windows)]
 use windows::Win32::Foundation::HWND;
 
-use tauri_macros::default_runtime;
-
 use std::{
   fmt,
   hash::{Hash, Hasher},
-  sync::{Arc, Mutex, MutexGuard},
+  sync::{Arc, Mutex, MutexGuard, Weak},
 };
 
 /// Monitor descriptor.
@@ -355,7 +353,7 @@ tauri::Builder::default()
 
   /// Creates a new window with an optional webview.
   fn build_internal(
-    // mutable on Android
+    // mutable on mobile
     #[allow(unused_mut)] mut self,
     webview: Option<PendingWebview<EventLoopMessage, R>>,
   ) -> crate::Result<Window<R>> {
@@ -363,21 +361,21 @@ tauri::Builder::default()
     let theme = self.window_builder.get_theme();
 
     #[cfg(target_os = "android")]
-    if !self.created_by_activity_name_set {
-      if let Some(manager_window_activity_name) = self.manager.activity_name() {
-        self.window_builder = self
-          .window_builder
-          .created_by_activity_name(manager_window_activity_name?);
-      }
+    if !self.created_by_activity_name_set
+      && let Some(manager_window_activity_name) = self.manager.activity_name()
+    {
+      self.window_builder = self
+        .window_builder
+        .created_by_activity_name(manager_window_activity_name?);
     }
 
     #[cfg(target_os = "ios")]
-    if !self.requested_by_scene_identifier_set {
-      if let Some(manager_window_scene_identifier) = self.manager.scene_identifier() {
-        self.window_builder = self
-          .window_builder
-          .requested_by_scene_identifier(manager_window_scene_identifier?);
-      }
+    if !self.requested_by_scene_identifier_set
+      && let Some(manager_window_scene_identifier) = self.manager.scene_identifier()
+    {
+      self.window_builder = self
+        .window_builder
+        .requested_by_scene_identifier(manager_window_scene_identifier?);
     }
 
     let mut pending = PendingWindow::new(self.window_builder, self.label)?;
@@ -424,6 +422,7 @@ tauri::Builder::default()
           window.clone(),
           webview.webview,
           webview.use_https_scheme,
+          webview.devtools,
         );
       }
 
@@ -611,6 +610,16 @@ impl<'a, R: Runtime, M: Manager<R>> WindowBuilder<'a, R, M> {
     self
   }
 
+  /// This sets `WS_EX_NOREDIRECTIONBITMAP`.
+  ///
+  /// This can avoid the white flash that may appear before the webview content is rendered
+  /// when using a transparent window. **Windows only**.
+  #[must_use]
+  pub fn no_redirection_bitmap(mut self, enable: bool) -> Self {
+    self.window_builder = self.window_builder.no_redirection_bitmap(enable);
+    self
+  }
+
   /// Sets whether or not the window has shadow.
   ///
   /// ## Platform-specific
@@ -651,7 +660,11 @@ impl<'a, R: Runtime, M: Manager<R>> WindowBuilder<'a, R, M> {
       target_os = "openbsd"
     ))]
     {
-      self.window_builder = self.window_builder.transient_for(&parent.gtk_window()?);
+      // the dispatcher hands out an owned `GtkApplicationWindow*`, which `transient_for` takes
+      // ownership of - no GTK bindings needed, so this works without a `gtk3`/`gtk4` feature.
+      self.window_builder = self
+        .window_builder
+        .transient_for(parent.window.dispatcher.gtk_window()?);
     }
 
     #[cfg(target_os = "macos")]
@@ -732,7 +745,9 @@ impl<'a, R: Runtime, M: Manager<R>> WindowBuilder<'a, R, M> {
     target_os = "openbsd"
   ))]
   pub fn transient_for(mut self, parent: &Window<R>) -> crate::Result<Self> {
-    self.window_builder = self.window_builder.transient_for(&parent.gtk_window()?);
+    self.window_builder = self
+      .window_builder
+      .transient_for(parent.window.dispatcher.gtk_window()?);
     Ok(self)
   }
 
@@ -741,16 +756,13 @@ impl<'a, R: Runtime, M: Manager<R>> WindowBuilder<'a, R, M> {
   /// See <https://docs.gtk.org/gtk3/method.Window.set_transient_for.html>
   ///
   /// **Note:** This is a low level API. See [`Self::parent`] and [`Self::transient_for`] for higher level wrappers for Tauri windows.
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-  ))]
+  ///
+  /// Requires the `gtk3` or `gtk4` feature, which is enabled by the runtime crate in use.
+  #[cfg(gtk)]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "gtk3", feature = "gtk4"))))]
   #[must_use]
-  pub fn transient_for_raw(mut self, parent: &impl gtk::glib::IsA<gtk::Window>) -> Self {
-    self.window_builder = self.window_builder.transient_for(parent);
+  pub fn transient_for_raw(mut self, parent: &impl gtk::prelude::IsA<gtk::Window>) -> Self {
+    self.window_builder = self.window_builder.transient_for(gtk_window_ptr(parent));
     self
   }
 
@@ -767,6 +779,14 @@ impl<'a, R: Runtime, M: Manager<R>> WindowBuilder<'a, R, M> {
   #[must_use]
   pub fn title_bar_style(mut self, style: crate::TitleBarStyle) -> Self {
     self.window_builder = self.window_builder.title_bar_style(style);
+    self
+  }
+
+  /// Sets the [`crate::TitleBarStyle`].
+  #[cfg(target_os = "macos")]
+  #[must_use]
+  pub fn traffic_light_position<P: Into<Position>>(mut self, position: P) -> Self {
+    self.window_builder = self.window_builder.traffic_light_position(position);
     self
   }
 
@@ -906,11 +926,9 @@ impl<'a, R: Runtime, M: Manager<R>> WindowBuilder<'a, R, M> {
 
   /// Whether the window should be transparent. If this is true, writing colors
   /// with alpha values different than `1.0` will produce a transparent window.
-  #[cfg(any(not(target_os = "macos"), feature = "macos-private-api"))]
-  #[cfg_attr(
-    docsrs,
-    doc(cfg(any(not(target_os = "macos"), feature = "macos-private-api")))
-  )]
+  ///
+  /// On Windows, using `no_redirection_bitmap` can help avoid a white flash when
+  /// creating a transparent window.
   #[must_use]
   pub fn transparent(mut self, transparent: bool) -> Self {
     self.window_builder = self.window_builder.transparent(transparent);
@@ -952,6 +970,17 @@ impl<R: Runtime, M: Manager<R>> WindowBuilder<'_, R, M> {
     self.window_builder = self.window_builder.created_by_activity_name(class_name);
     self
   }
+
+  /// Attaches the window to an existing activity that is not attached to a window yet,
+  /// such as the one from [`RunEvent::ActivityRequested`](crate::RunEvent::ActivityRequested).
+  ///
+  /// By default the window is attached to the first activity that is not attached to a window,
+  /// or a new activity is created if [`Self::activity_name`] is set.
+  /// This takes precedence over [`Self::activity_name`].
+  pub fn activity_id(mut self, activity_id: i32) -> Self {
+    self.window_builder = self.window_builder.activity_id(activity_id);
+    self
+  }
 }
 
 /// iOS specific APIs
@@ -984,8 +1013,7 @@ pub(crate) struct WindowMenu<R: Runtime> {
 ///
 /// This type also implements [`Manager`] which allows you to manage other windows attached to
 /// the same application.
-#[default_runtime(crate::Wry, wry)]
-pub struct Window<R: Runtime> {
+pub struct Window<R: Runtime = crate::DynRuntime> {
   /// The window created by the runtime.
   pub(crate) window: DetachedWindow<EventLoopMessage, R>,
   /// The manager to associate this window with.
@@ -995,6 +1023,8 @@ pub struct Window<R: Runtime> {
   #[cfg(desktop)]
   pub(crate) menu: Arc<Mutex<Option<WindowMenu<R>>>>,
   pub(crate) resources_table: Arc<Mutex<ResourceTable>>,
+  /// The listeners registered through [`Window::on_window_event`].
+  pub(crate) event_listeners: Weak<Listeners<WindowEvent>>,
 }
 
 impl<R: Runtime> std::fmt::Debug for Window<R> {
@@ -1032,6 +1062,7 @@ impl<R: Runtime> Clone for Window<R> {
       #[cfg(desktop)]
       menu: self.menu.clone(),
       resources_table: self.resources_table.clone(),
+      event_listeners: self.event_listeners.clone(),
     }
   }
 }
@@ -1104,6 +1135,10 @@ impl<R: Runtime> Window<R> {
     app_handle: AppHandle<R>,
     #[cfg(desktop)] menu: Option<WindowMenu<R>>,
   ) -> Self {
+    let event_listeners = manager
+      .window
+      .scoped_event_listeners
+      .register(&window.label);
     Self {
       window,
       manager,
@@ -1111,12 +1146,40 @@ impl<R: Runtime> Window<R> {
       #[cfg(desktop)]
       menu: Arc::new(std::sync::Mutex::new(menu)),
       resources_table: Default::default(),
+      event_listeners,
     }
   }
 
   /// Initializes a window builder with the given window label.
   ///
+  /// This creates a window without any webview attached to it;
+  /// use [`Window::add_child`] to add webviews to it.
+  /// To create a window with a single webview filling it, use
+  /// [`WebviewWindowBuilder`](crate::webview::WebviewWindowBuilder) instead.
+  ///
   /// Data URLs are only supported with the `webview-data-url` feature flag.
+  ///
+  /// This function requires the `unstable` Cargo feature.
+  ///
+  /// # Known issues
+  ///
+  /// On Windows, this function deadlocks when used in a synchronous command or event handlers,
+  /// see [the Webview2 issue]. You should use `async` commands and separate threads when creating windows.
+  ///
+  /// # Examples
+  ///
+  /// ```
+  /// tauri::Builder::default()
+  ///   .setup(|app| {
+  ///     let window = tauri::Window::builder(app, "label")
+  ///       .title("Tauri")
+  ///       .inner_size(800., 600.)
+  ///       .build()?;
+  ///     Ok(())
+  ///   });
+  /// ```
+  ///
+  /// [the Webview2 issue]: https://github.com/tauri-apps/wry/issues/583
   #[cfg(feature = "unstable")]
   #[cfg_attr(docsrs, doc(cfg(feature = "unstable")))]
   pub fn builder<M: Manager<R>, L: Into<String>>(manager: &M, label: L) -> WindowBuilder<'_, R, M> {
@@ -1124,22 +1187,77 @@ impl<R: Runtime> Window<R> {
   }
 
   /// Adds a new webview as a child of this window.
+  ///
+  /// This is the multiwebview API: a single window can host any number of webviews,
+  /// each of them positioned and sized by you. It requires the `unstable` Cargo feature
+  /// and is only available on desktop.
+  ///
+  /// The webview is not resized or moved when the parent window is resized unless
+  /// auto resize is enabled, either at build time with
+  /// [`WebviewBuilder::auto_resize`](crate::webview::WebviewBuilder::auto_resize)
+  /// or later with [`Webview::set_auto_resize`].
+  ///
+  /// # Arguments
+  ///
+  /// * `webview_builder` - the [`WebviewBuilder`] defining the webview to create.
+  /// * `position` - position of the webview's top-left corner, relative to the top-left corner of the window's
+  ///   client area. Any type that converts into [`Position`] is accepted, so you can use either logical
+  ///   ([`LogicalPosition`](crate::LogicalPosition)) or physical ([`PhysicalPosition`]) units.
+  /// * `size` - the webview size, also either logical ([`LogicalSize`](crate::LogicalSize)) or physical
+  ///   ([`PhysicalSize`]) - any type that converts into [`Size`].
+  ///
+  /// # Known issues
+  ///
+  /// On Windows, this function deadlocks when used in a synchronous command or event handlers,
+  /// see [the Webview2 issue]. You should use `async` commands and separate threads when creating webviews.
+  ///
+  /// # Examples
+  ///
+  /// Splitting a window between two webviews that resize with it:
+  ///
+  /// ```
+  /// use tauri::{LogicalPosition, LogicalSize, WebviewUrl};
+  ///
+  /// tauri::Builder::default()
+  ///   .setup(|app| {
+  ///     let width = 800.;
+  ///     let height = 600.;
+  ///
+  ///     let window = tauri::Window::builder(app, "main")
+  ///       .inner_size(width, height)
+  ///       .build()?;
+  ///
+  ///     let _left = window.add_child(
+  ///       tauri::webview::WebviewBuilder::new("left", WebviewUrl::App(Default::default()))
+  ///         .position(LogicalPosition::new(0., 0.))
+  ///         .size(LogicalSize::new(width / 2., height))
+  ///         .auto_resize(),
+  ///     )?;
+  ///
+  ///     let _right = window.add_child(
+  ///       tauri::webview::WebviewBuilder::new(
+  ///         "right",
+  ///         WebviewUrl::External("https://tauri.app".parse().unwrap()),
+  ///       )
+  ///       .position(LogicalPosition::new(width / 2., 0.))
+  ///       .size(LogicalSize::new(width / 2., height))
+  ///       .auto_resize(),
+  ///     )?;
+  ///
+  ///     Ok(())
+  ///   });
+  /// ```
+  ///
+  /// [the Webview2 issue]: https://github.com/tauri-apps/wry/issues/583
   #[cfg(any(test, all(desktop, feature = "unstable")))]
   #[cfg_attr(docsrs, doc(cfg(all(desktop, feature = "unstable"))))]
-  pub fn add_child<P: Into<Position>, S: Into<Size>>(
-    &self,
-    webview_builder: WebviewBuilder<R>,
-    position: P,
-    size: S,
-  ) -> crate::Result<Webview<R>> {
+  pub fn add_child(&self, webview_builder: WebviewBuilder<R>) -> crate::Result<Webview<R>> {
     use std::sync::mpsc::channel;
 
     let (tx, rx) = channel();
-    let position = position.into();
-    let size = size.into();
     let window_ = self.clone();
     self.run_on_main_thread(move || {
-      let res = webview_builder.build(window_, position, size);
+      let res = webview_builder.build(window_);
       tx.send(res).unwrap();
     })?;
     rx.recv().unwrap()
@@ -1152,22 +1270,19 @@ impl<R: Runtime> Window<R> {
       .webview
       .webviews_lock()
       .values()
-      .filter(|w| w.window_label() == self.label())
+      .filter(|w| w.window_ref().label() == self.label())
       .cloned()
       .collect()
   }
 
   pub(crate) fn is_webview_window(&self) -> bool {
-    self.webviews().iter().all(|w| w.label() == self.label())
-  }
-
-  /// Runs the given closure on the main thread.
-  pub fn run_on_main_thread<F: FnOnce() + Send + 'static>(&self, f: F) -> crate::Result<()> {
     self
-      .window
-      .dispatcher
-      .run_on_main_thread(f)
-      .map_err(Into::into)
+      .manager
+      .webview
+      .webviews_lock()
+      .values()
+      .filter(|w| w.window_ref().label() == self.label())
+      .all(|w| w.label() == self.label())
   }
 
   /// The label of this window.
@@ -1176,11 +1291,17 @@ impl<R: Runtime> Window<R> {
   }
 
   /// Registers a window event listener.
+  ///
+  /// Does nothing once the window is destroyed, other than logging a warning.
   pub fn on_window_event<F: Fn(&WindowEvent) + Send + 'static>(&self, f: F) {
-    self
-      .window
-      .dispatcher
-      .on_window_event(move |event| f(&event.clone().into()));
+    if let Some(listeners) = self.event_listeners.upgrade() {
+      listeners.add(Box::new(f));
+    } else {
+      log::warn!(
+        "ignoring a window event listener registered on `{}`, which was already destroyed",
+        self.label()
+      );
+    }
   }
 }
 
@@ -1273,6 +1394,7 @@ tauri::Builder::default()
   /// - **macOS:** Unsupported. The menu on macOS is app-wide and not specific to one
   ///   window, if you need to set it, use [`AppHandle::set_menu`] instead.
   #[cfg_attr(target_os = "macos", allow(unused_variables))]
+  #[cfg_attr(not(menu_backend), allow(unused_variables))]
   pub fn set_menu(&self, menu: Menu<R>) -> crate::Result<Option<Menu<R>>> {
     let prev_menu = self.remove_menu()?;
 
@@ -1290,13 +1412,7 @@ tauri::Builder::default()
 
         let _ = unsafe { menu_.inner().init_for_hwnd_with_theme(hwnd.0 as _, theme) };
       }
-      #[cfg(any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd"
-      ))]
+      #[cfg(gtk)]
       if let (Ok(gtk_window), Ok(gtk_box)) = (window.gtk_window(), window.default_vbox()) {
         let _ = menu_
           .inner()
@@ -1318,6 +1434,7 @@ tauri::Builder::default()
   ///
   /// - **macOS:** Unsupported. The menu on macOS is app-wide and not specific to one
   ///   window, if you need to remove it, use [`AppHandle::remove_menu`] instead.
+  #[cfg_attr(not(menu_backend), allow(unused_variables))]
   pub fn remove_menu(&self) -> crate::Result<Option<Menu<R>>> {
     let prev_menu = self.menu_lock().take().map(|m| m.menu);
 
@@ -1331,13 +1448,7 @@ tauri::Builder::default()
         if let Ok(hwnd) = window.hwnd() {
           let _ = unsafe { menu.inner().remove_for_hwnd(hwnd.0 as _) };
         }
-        #[cfg(any(
-          target_os = "linux",
-          target_os = "dragonfly",
-          target_os = "freebsd",
-          target_os = "netbsd",
-          target_os = "openbsd"
-        ))]
+        #[cfg(gtk)]
         if let Ok(gtk_window) = window.gtk_window() {
           let _ = menu.inner().remove_for_gtk_window(&gtk_window);
         }
@@ -1356,6 +1467,7 @@ tauri::Builder::default()
   /// ## Platform-specific:
   ///
   /// - **macOS:** Unsupported.
+  #[cfg_attr(not(menu_backend), allow(unused_variables))]
   pub fn hide_menu(&self) -> crate::Result<()> {
     // remove from the window
     #[cfg(not(target_os = "macos"))]
@@ -1367,13 +1479,7 @@ tauri::Builder::default()
         if let Ok(hwnd) = window.hwnd() {
           let _ = unsafe { menu_.inner().hide_for_hwnd(hwnd.0 as _) };
         }
-        #[cfg(any(
-          target_os = "linux",
-          target_os = "dragonfly",
-          target_os = "freebsd",
-          target_os = "netbsd",
-          target_os = "openbsd"
-        ))]
+        #[cfg(gtk)]
         if let Ok(gtk_window) = window.gtk_window() {
           let _ = menu_.inner().hide_for_gtk_window(&gtk_window);
         }
@@ -1388,6 +1494,7 @@ tauri::Builder::default()
   /// ## Platform-specific:
   ///
   /// - **macOS:** Unsupported.
+  #[cfg_attr(not(menu_backend), allow(unused_variables))]
   pub fn show_menu(&self) -> crate::Result<()> {
     // remove from the window
     #[cfg(not(target_os = "macos"))]
@@ -1399,13 +1506,7 @@ tauri::Builder::default()
         if let Ok(hwnd) = window.hwnd() {
           let _ = unsafe { menu_.inner().show_for_hwnd(hwnd.0 as _) };
         }
-        #[cfg(any(
-          target_os = "linux",
-          target_os = "dragonfly",
-          target_os = "freebsd",
-          target_os = "netbsd",
-          target_os = "openbsd"
-        ))]
+        #[cfg(gtk)]
         if let Ok(gtk_window) = window.gtk_window() {
           let _ = menu_.inner().show_for_gtk_window(&gtk_window);
         }
@@ -1420,6 +1521,7 @@ tauri::Builder::default()
   /// ## Platform-specific:
   ///
   /// - **macOS:** Unsupported.
+  #[cfg_attr(not(menu_backend), allow(unused_variables))]
   pub fn is_menu_visible(&self) -> crate::Result<bool> {
     // remove from the window
     #[cfg(not(target_os = "macos"))]
@@ -1432,13 +1534,7 @@ tauri::Builder::default()
         if let Ok(hwnd) = window.hwnd() {
           let _ = tx.send(unsafe { menu_.inner().is_visible_on_hwnd(hwnd.0 as _) });
         }
-        #[cfg(any(
-          target_os = "linux",
-          target_os = "dragonfly",
-          target_os = "freebsd",
-          target_os = "netbsd",
-          target_os = "openbsd"
-        ))]
+        #[cfg(gtk)]
         if let Ok(gtk_window) = window.gtk_window() {
           let _ = tx.send(menu_.inner().is_visible_on_gtk_window(&gtk_window));
         }
@@ -1683,29 +1779,53 @@ impl<R: Runtime> Window<R> {
   /// Returns the `ApplicationWindow` from gtk crate that is used by this window.
   ///
   /// Note that this type can only be used on the main thread.
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-  ))]
+  ///
+  /// Requires the `gtk3` or `gtk4` feature, which is enabled by the runtime crate in use.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`Error::GtkVersionMismatch`](crate::Error::GtkVersionMismatch) when the active
+  /// runtime builds its windows with the other GTK version, which happens when a build enables
+  /// both `gtk3` and `gtk4` and then runs the GTK3 runtime.
+  #[cfg(gtk)]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "gtk3", feature = "gtk4"))))]
   pub fn gtk_window(&self) -> crate::Result<gtk::ApplicationWindow> {
-    self.window.dispatcher.gtk_window().map_err(Into::into)
+    use gtk::glib::translate::FromGlibPtrFull;
+
+    crate::gtk_version::check()?;
+
+    self
+      .window
+      .dispatcher
+      .gtk_window()
+      // SAFETY: `WindowDispatch::gtk_window` transfers ownership of a strong reference,
+      // which this wrapper adopts and releases on drop.
+      .map(|window| unsafe {
+        gtk::ApplicationWindow::from_glib_full(window as *mut gtk::ffi::GtkApplicationWindow)
+      })
+      .map_err(Into::into)
   }
 
   /// Returns the vertical [`gtk::Box`] that is added by default as the sole child of this window.
   ///
   /// Note that this type can only be used on the main thread.
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-  ))]
+  ///
+  /// Requires the `gtk3` or `gtk4` feature, which is enabled by the runtime crate in use.
+  #[cfg(gtk)]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "gtk3", feature = "gtk4"))))]
   pub fn default_vbox(&self) -> crate::Result<gtk::Box> {
-    self.window.dispatcher.default_vbox().map_err(Into::into)
+    use gtk::glib::translate::FromGlibPtrFull;
+
+    crate::gtk_version::check()?;
+
+    self
+      .window
+      .dispatcher
+      .default_vbox()
+      // SAFETY: `WindowDispatch::default_vbox` transfers ownership of a strong reference,
+      // which this wrapper adopts and releases on drop.
+      .map(|vbox| unsafe { gtk::Box::from_glib_full(vbox as *mut gtk::ffi::GtkBox) })
+      .map_err(Into::into)
   }
 
   /// Returns the name of the Android activity associated with this window.
@@ -1918,6 +2038,20 @@ impl<R: Runtime> Window<R> {
     };
     Ok(())
   }
+
+  /// Sets the taskbar badge count. Using `0` or `None` will remove the badge
+  ///
+  /// ## Platform-specific
+  /// - **Windows:** Unsupported, use [`Window::set_overlay_icon`] instead.
+  /// - **iOS:** Sets the app icon badge. The value is clamped to the `i32` range.
+  /// - **Android:** Unsupported.
+  pub fn set_badge_count(&self, count: Option<i64>) -> crate::Result<()> {
+    self
+      .window
+      .dispatcher
+      .set_badge_count(count, Some(format!("{}.desktop", self.package_info().name)))
+      .map_err(Into::into)
+  }
 }
 
 /// Desktop window setters and actions.
@@ -2124,6 +2258,41 @@ tauri::Builder::default()
       .map_err(Into::into)
   }
 
+  /// Sets the window as fullscreen on the monitor that contains the given physical position,
+  /// such as a [`Monitor::position`](crate::Monitor::position).
+  ///
+  /// Does nothing if no monitor contains the position.
+  ///
+  /// # Examples
+  ///
+  #[cfg_attr(
+    feature = "unstable",
+    doc = r####"
+```rust,no_run
+use tauri::Manager;
+tauri::Builder::default()
+  .setup(|app| {
+    let window = app.get_window("main").unwrap();
+    if let Some(monitor) = window.available_monitors()?.into_iter().nth(1) {
+      let position = monitor.position();
+      window.set_fullscreen_on_monitor(tauri::PhysicalPosition::new(
+        position.x as f64,
+        position.y as f64,
+      ))?;
+    }
+    Ok(())
+  });
+```
+  "####
+  )]
+  pub fn set_fullscreen_on_monitor(&self, position: PhysicalPosition<f64>) -> crate::Result<()> {
+    self
+      .window
+      .dispatcher
+      .set_fullscreen_on_monitor(position)
+      .map_err(Into::into)
+  }
+
   /// Toggles a fullscreen mode that doesn't require a new macOS space.
   /// Returns a boolean indicating whether the transition was successful (this won't work if the window was already in the native fullscreen).
   ///
@@ -2260,20 +2429,6 @@ tauri::Builder::default()
       .map_err(Into::into)
   }
 
-  /// Sets the taskbar badge count. Using `0` or `None` will remove the badge
-  ///
-  /// ## Platform-specific
-  /// - **Windows:** Unsupported, use [`Window::set_overlay_icon`] instead.
-  /// - **iOS:** iOS expects i32, the value will be clamped to i32::MIN, i32::MAX.
-  /// - **Android:** Unsupported.
-  pub fn set_badge_count(&self, count: Option<i64>) -> crate::Result<()> {
-    self
-      .window
-      .dispatcher
-      .set_badge_count(count, Some(format!("{}.desktop", self.package_info().name)))
-      .map_err(Into::into)
-  }
-
   /// Sets the taskbar badge label **macOS only**. Using `None` will remove the badge
   #[cfg(target_os = "macos")]
   #[cfg_attr(docsrs, doc(cfg(target_os = "macos")))]
@@ -2310,6 +2465,19 @@ tauri::Builder::default()
       .window
       .dispatcher
       .set_title_bar_style(style)
+      .map_err(Into::into)
+  }
+
+  /// Sets the position of the traffic light buttons. **macOS only**.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **macOS only**.
+  pub fn set_traffic_light_position(&self, position: Position) -> crate::Result<()> {
+    self
+      .window
+      .dispatcher
+      .set_traffic_light_position(position)
       .map_err(Into::into)
   }
 }
@@ -2460,6 +2628,12 @@ impl EffectsBuilder {
     self
   }
 
+  /// Sets `interactive` field for the [`WindowEffectsConfig`] **macOS 27.0+ Only**
+  pub fn interactive(mut self, interactive: bool) -> Self {
+    self.0.interactive = interactive;
+    self
+  }
+
   /// Builds a [`WindowEffectsConfig`]
   pub fn build(self) -> WindowEffectsConfig {
     self.0
@@ -2470,6 +2644,17 @@ impl From<WindowEffectsConfig> for EffectsBuilder {
   fn from(value: WindowEffectsConfig) -> Self {
     Self(value)
   }
+}
+
+/// Produces the owned `GtkWindow*` that [`WindowBuilder::transient_for`] expects: it transfers
+/// a strong reference, which the runtime's builder takes ownership of.
+#[cfg(gtk)]
+fn gtk_window_ptr(parent: &impl gtk::prelude::IsA<gtk::Window>) -> *mut std::ffi::c_void {
+  use gtk::{glib::translate::ToGlibPtr, prelude::Cast};
+
+  let parent = parent.clone().upcast::<gtk::Window>();
+  let ptr: *mut gtk::ffi::GtkWindow = parent.to_glib_full();
+  ptr as *mut std::ffi::c_void
 }
 
 #[cfg(test)]

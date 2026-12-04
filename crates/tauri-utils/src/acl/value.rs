@@ -145,7 +145,7 @@ impl From<toml::Value> for Value {
   }
 }
 
-#[cfg(any(feature = "build", feature = "build-2"))]
+#[cfg(feature = "build")]
 mod build {
   use std::convert::identity;
 
@@ -153,7 +153,7 @@ mod build {
 
   use super::*;
   use proc_macro2::TokenStream;
-  use quote::{quote, ToTokens, TokenStreamExt};
+  use quote::{ToTokens, TokenStreamExt, quote};
 
   impl ToTokens for Number {
     fn to_tokens(&self, tokens: &mut TokenStream) {

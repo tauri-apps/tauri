@@ -23,15 +23,16 @@
 // files into the `Contents` directory of the bundle.
 
 use super::{
+  cef_helper,
   icon::{app_icon_name_from_assets_car, create_assets_car_file, create_icns_file},
-  sign::{notarize, notarize_auth, notarize_without_stapling, sign, SignTarget},
+  sign::{SignTarget, notarize, notarize_auth, notarize_without_stapling, sign},
 };
 use crate::{
-  bundle::settings::PlistKind,
-  error::{Context, ErrorExt, NotarizeAuthError},
-  utils::{fs_utils, CommandExt},
   Error::GenericError,
   Settings,
+  bundle::settings::{PlistKind, WebviewRuntime},
+  error::{Context, ErrorExt, NotarizeAuthError},
+  utils::{CommandExt, fs_utils},
 };
 
 use std::{
@@ -49,6 +50,8 @@ const NESTED_CODE_FOLDER: [&str; 6] = [
   "XPCServices",
   "Libraries",
 ];
+
+const CEF_FRAMEWORK: &str = "Chromium Embedded Framework.framework";
 
 /// Bundles the project.
 /// Returns a vector of PathBuf that shows where the .app was created.
@@ -96,6 +99,37 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
 
   settings.copy_resources(&resources_dir)?;
 
+  copy_custom_files_to_bundle(&bundle_directory, settings)?;
+
+  // Handle CEF support: the helper apps are per-app and always needed, the
+  // framework only when one is being embedded — an app on a shared runtime
+  // loads it from elsewhere at launch and ships none.
+  if let WebviewRuntime::Cef {
+    distribution,
+    helper: _,
+  } = settings.webview_runtime()
+  {
+    let helper_paths = create_cef_helpers(&bundle_directory, settings)?;
+    // Add helper apps to sign paths
+    sign_paths.extend(helper_paths.into_iter().map(|path| SignTarget {
+      path,
+      is_an_executable: true,
+    }));
+
+    if let Some(cef_path) = distribution {
+      let cef_framework_path = copy_cef_framework(&bundle_directory, cef_path)?;
+      // Add CEF framework to sign paths
+      add_framework_sign_path(
+        &cef_path.join(CEF_FRAMEWORK),
+        &cef_framework_path,
+        &mut sign_paths,
+      );
+    }
+  }
+
+  // Sign CEF nested code first (helper apps/framework internals), then top-level binaries.
+  // Signing the main executable before CEF helpers causes codesign to fail with:
+  // "code object is not signed at all ... In subcomponent: ... Helper (Renderer).app".
   let bin_paths = settings
     .copy_binaries(&bin_dir)
     .with_context(|| "Failed to copy external binaries")?;
@@ -109,8 +143,6 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
     path,
     is_an_executable: true,
   }));
-
-  copy_custom_files_to_bundle(&bundle_directory, settings)?;
 
   if settings.no_sign() {
     log::warn!("Skipping signing due to --no-sign flag.",);
@@ -261,15 +293,13 @@ fn create_info_plist(
     plist.insert("LSMinimumSystemVersion".into(), version.into());
   }
 
-  if let Some(associations) = settings.file_associations() {
-    if let Some(file_associations_plist) =
+  if let Some(associations) = settings.file_associations()
+    && let Some(file_associations_plist) =
       tauri_utils::config::file_associations_plist(associations)
-    {
-      if let Some(plist_dict) = file_associations_plist.as_dictionary() {
-        for (key, value) in plist_dict {
-          plist.insert(key.clone(), value.clone());
-        }
-      }
+    && let Some(plist_dict) = file_associations_plist.as_dictionary()
+  {
+    for (key, value) in plist_dict {
+      plist.insert(key.clone(), value.clone());
     }
   }
 
@@ -288,7 +318,7 @@ fn create_info_plist(
   if let Some(assets_car_file) = assets_car_file {
     if let Some(icon_name) = app_icon_name_from_assets_car(&assets_car_file) {
       // only set CFBundleIconName for the Assets.car, CFBundleIconFile is the fallback icns file
-      plist.insert("CFBundleIconName".into(), icon_name.clone().into());
+      plist.insert("CFBundleIconName".into(), icon_name.into());
     } else {
       log::warn!("Failed to get icon name from Assets.car file");
     }
@@ -318,11 +348,9 @@ fn create_info_plist(
               protocol
                 .name
                 .clone()
-                .unwrap_or(format!(
-                  "{} {}",
-                  settings.bundle_identifier(),
-                  protocol.schemes[0]
-                ))
+                .unwrap_or_else(|| {
+                  format!("{} {}", settings.bundle_identifier(), protocol.schemes[0])
+                })
                 .into(),
             );
             dict.insert("CFBundleTypeRole".into(), protocol.role.to_string().into());
@@ -421,10 +449,10 @@ fn copy_frameworks_to_bundle(
         "Framework path should have .framework extension: {framework}"
       )));
     }
-    if let Some(home_dir) = dirs::home_dir() {
-      if copy_framework_from(&dest_dir, framework, &home_dir.join("Library/Frameworks/"))? {
-        continue;
-      }
+    if let Some(home_dir) = dirs::home_dir()
+      && copy_framework_from(&dest_dir, framework, &home_dir.join("Library/Frameworks/"))?
+    {
+      continue;
     }
     if copy_framework_from(&dest_dir, framework, &PathBuf::from("/Library/Frameworks/"))?
       || copy_framework_from(
@@ -529,6 +557,128 @@ fn add_nested_code_sign_path(src_path: &Path, dest_path: &Path, sign_paths: &mut
   }
 }
 
+/// Creates the CEF helper .app bundles, building their executable for the
+/// bundle's architecture (see [`cef_helper`]).
+/// Returns the paths to the created helper apps for signing.
+fn create_cef_helpers(bundle_directory: &Path, settings: &Settings) -> crate::Result<Vec<PathBuf>> {
+  let mut helper_paths = Vec::new();
+  let exec_name = settings.main_binary_name()?;
+  let frameworks_dir = bundle_directory.join("Frameworks");
+  fs::create_dir_all(&frameworks_dir).fs_context(
+    "failed to create Frameworks directory for CEF helpers",
+    &frameworks_dir,
+  )?;
+
+  let helper_binary = cef_helper::build(settings)?;
+
+  // Create helper .app bundles
+  let helpers = vec![
+    format!("{} Helper (GPU)", exec_name),
+    format!("{} Helper (Renderer)", exec_name),
+    format!("{} Helper (Plugin)", exec_name),
+    format!("{} Helper (Alerts)", exec_name),
+    format!("{} Helper", exec_name),
+  ];
+
+  for helper_name in helpers {
+    let helper_app = frameworks_dir.join(format!("{helper_name}.app"));
+    let helper_contents = helper_app.join("Contents");
+    let helper_macos = helper_contents.join("MacOS");
+    let helper_resources = helper_contents.join("Resources");
+
+    // Create directory structure
+    fs::create_dir_all(&helper_macos).fs_context(
+      "failed to create helper MacOS directory",
+      helper_macos.to_path_buf(),
+    )?;
+    fs::create_dir_all(&helper_resources).fs_context(
+      "failed to create helper Resources directory",
+      helper_resources.to_path_buf(),
+    )?;
+
+    // Create Info.plist for helper
+    let mut plist = plist::Dictionary::new();
+    plist.insert("CFBundleDevelopmentRegion".into(), "English".into());
+    plist.insert("CFBundleDisplayName".into(), helper_name.clone().into());
+    plist.insert("CFBundleExecutable".into(), helper_name.clone().into());
+    plist.insert(
+      "CFBundleIdentifier".into(),
+      format!("{}.helper", settings.bundle_identifier()).into(),
+    );
+    plist.insert("CFBundleInfoDictionaryVersion".into(), "6.0".into());
+    plist.insert("CFBundleName".into(), helper_name.clone().into());
+    plist.insert("CFBundlePackageType".into(), "APPL".into());
+    plist.insert(
+      "CFBundleShortVersionString".into(),
+      settings.version_string().into(),
+    );
+    plist.insert(
+      "CFBundleVersion".into(),
+      settings
+        .macos()
+        .bundle_version
+        .as_deref()
+        .unwrap_or_else(|| settings.version_string())
+        .into(),
+    );
+    plist.insert("LSMinimumSystemVersion".into(), "11.0".into());
+    plist.insert("LSUIElement".into(), "1".into());
+
+    plist::Value::Dictionary(plist).to_file_xml(helper_contents.join("Info.plist"))?;
+
+    let helper_exec = helper_macos.join(&helper_name);
+    fs_utils::copy_file(&helper_binary, &helper_exec)?;
+
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::PermissionsExt;
+      if let Ok(metadata) = fs::metadata(&helper_exec) {
+        let mut perms = metadata.permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&helper_exec, perms)?;
+      }
+    }
+
+    helper_paths.push(helper_app);
+  }
+
+  Ok(helper_paths)
+}
+
+/// Copies the CEF framework from cef_path to the app bundle.
+/// Returns the path to the copied framework.
+fn copy_cef_framework(bundle_directory: &Path, cef_path: &Path) -> crate::Result<PathBuf> {
+  let framework_src = cef_path.join(CEF_FRAMEWORK);
+  if !framework_src.exists() {
+    return Err(GenericError(format!(
+      "CEF framework not found at {}",
+      framework_src.display()
+    )));
+  }
+
+  let frameworks_dir = bundle_directory.join("Frameworks");
+  fs::create_dir_all(&frameworks_dir).fs_context(
+    "failed to create Frameworks directory for CEF",
+    &frameworks_dir,
+  )?;
+
+  let framework_dst = frameworks_dir.join(CEF_FRAMEWORK);
+  if framework_dst.exists() {
+    fs::remove_dir_all(&framework_dst)
+      .fs_context("failed to remove existing CEF framework", &framework_dst)?;
+  }
+
+  fs_utils::copy_dir(&framework_src, &framework_dst).with_context(|| {
+    format!(
+      "Failed to copy CEF framework from {} to {}",
+      framework_src.display(),
+      framework_dst.display()
+    )
+  })?;
+
+  Ok(framework_dst)
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -583,7 +733,7 @@ mod tests {
     let src_file = tmp_dir.path().join("sample.txt");
     fs::write(&src_file, b"hello tauri").expect("failed to write sample file");
 
-    let files_map = HashMap::from([(PathBuf::from("Resources/sample.txt"), src_file.clone())]);
+    let files_map = HashMap::from([(PathBuf::from("Resources/sample.txt"), src_file)]);
 
     let (bundle_dir, settings) = create_test_bundle(tmp_dir.path(), files_map);
 
@@ -605,7 +755,7 @@ mod tests {
     let nested_file = src_dir.join("nested.txt");
     fs::write(&nested_file, b"nested").expect("failed to write nested file");
 
-    let files_map = HashMap::from([(PathBuf::from("MyAssets"), src_dir.clone())]);
+    let files_map = HashMap::from([(PathBuf::from("MyAssets"), src_dir)]);
 
     let (bundle_dir, settings) = create_test_bundle(tmp_dir.path(), files_map);
 
@@ -654,11 +804,13 @@ mod tests {
 
     let result = copy_custom_files_to_bundle(&bundle_dir, &settings);
     assert!(result.is_err());
-    assert!(result
-      .err()
-      .unwrap()
-      .to_string()
-      .contains("Failed to copy directory"));
+    assert!(
+      result
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("Failed to copy directory")
+    );
   }
 
   #[test]
@@ -671,10 +823,12 @@ mod tests {
 
     let result = copy_custom_files_to_bundle(&bundle_dir, &settings);
     assert!(result.is_err());
-    assert!(result
-      .err()
-      .unwrap()
-      .to_string()
-      .contains("is not a file or directory."));
+    assert!(
+      result
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("is not a file or directory.")
+    );
   }
 }

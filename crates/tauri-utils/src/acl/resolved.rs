@@ -4,29 +4,50 @@
 
 //! Resolved ACL for runtime usage.
 
-use std::{collections::BTreeMap, fmt};
+use std::{borrow::Cow, collections::BTreeMap, fmt};
 
 use crate::platform::Target;
 
 use super::{
+  APP_ACL_KEY, Commands, Error, ExecutionContext, Identifier, Permission, PermissionSet, Scopes,
+  Value,
   capability::{Capability, PermissionEntry},
   has_app_manifest,
   manifest::Manifest,
-  Commands, Error, ExecutionContext, Identifier, Permission, PermissionSet, Scopes, Value,
-  APP_ACL_KEY,
 };
 
 /// A key for a scope, used to link a [`ResolvedCommand#structfield.scope`] to the store [`Resolved#structfield.scopes`].
 pub type ScopeKey = u64;
 
+// All the fields are marked with `#[cfg(debug_assertions)]` but not the struct itself is because
+// we want to avoid compilation errors on different `debug_assertions` settings,
+// see https://github.com/tauri-apps/tauri/issues/13865
 /// Metadata for what referenced a [`ResolvedCommand`].
-#[cfg(debug_assertions)]
 #[derive(Default, Clone, PartialEq, Eq)]
 pub struct ResolvedCommandReference {
   /// Identifier of the capability.
+  #[cfg(debug_assertions)]
   pub capability: String,
   /// Identifier of the permission.
+  #[cfg(debug_assertions)]
   pub permission: String,
+}
+
+impl ResolvedCommandReference {
+  /// Internal helper for tauri-macros to avoid compilation errors on different `debug_assertions` settings,
+  /// see https://github.com/tauri-apps/tauri/issues/13865
+  #[doc(hidden)]
+  pub fn new(
+    #[cfg_attr(not(debug_assertions), allow(unused))] capability: String,
+    #[cfg_attr(not(debug_assertions), allow(unused))] permission: String,
+  ) -> Self {
+    Self {
+      #[cfg(debug_assertions)]
+      capability,
+      #[cfg(debug_assertions)]
+      permission,
+    }
+  }
 }
 
 /// A resolved command permission.
@@ -43,6 +64,28 @@ pub struct ResolvedCommand {
   pub webviews: Vec<glob::Pattern>,
   /// The reference of the scope that is associated with this command. See [`Resolved#structfield.command_scopes`].
   pub scope_id: Option<ScopeKey>,
+}
+
+impl ResolvedCommand {
+  /// Internal helper for tauri-macros to avoid compilation errors on different `debug_assertions` settings,
+  /// see https://github.com/tauri-apps/tauri/issues/13865
+  #[doc(hidden)]
+  pub fn new(
+    context: ExecutionContext,
+    #[cfg_attr(not(debug_assertions), allow(unused))] referenced_by: ResolvedCommandReference,
+    windows: Vec<glob::Pattern>,
+    webviews: Vec<glob::Pattern>,
+    scope_id: Option<ScopeKey>,
+  ) -> Self {
+    Self {
+      context,
+      #[cfg(debug_assertions)]
+      referenced_by,
+      windows,
+      webviews,
+      scope_id,
+    }
+  }
 }
 
 impl fmt::Debug for ResolvedCommand {
@@ -82,15 +125,34 @@ pub struct Resolved {
 
 impl Resolved {
   /// Resolves the ACL for the given plugin permissions and app capabilities.
+  ///
+  /// Command scope ids are assigned sequentially starting from `1`.
+  /// See [`Self::resolve_with_base_scope_id`] to assign them past a different id.
+  // TODO: Take `base_scope_id` here and remove `resolve_with_base_scope_id` in v3,
+  // so that callers merging into an already resolved ACL cannot forget to offset the scope ids.
   pub fn resolve(
+    acl: &BTreeMap<String, Manifest>,
+    capabilities: BTreeMap<String, Capability>,
+    target: Target,
+  ) -> Result<Self, Error> {
+    Self::resolve_with_base_scope_id(acl, capabilities, target, 0)
+  }
+
+  /// Resolves the ACL for the given plugin permissions and app capabilities,
+  /// assigning command scope ids sequentially after `base_scope_id` (starting from `base_scope_id + 1`).
+  ///
+  /// This is useful when the result is merged into an already resolved ACL:
+  /// pass its highest scope id so the new [`Self::command_scope`] keys do not collide.
+  pub fn resolve_with_base_scope_id(
     acl: &BTreeMap<String, Manifest>,
     mut capabilities: BTreeMap<String, Capability>,
     target: Target,
+    base_scope_id: ScopeKey,
   ) -> Result<Self, Error> {
     let mut allowed_commands = BTreeMap::new();
     let mut denied_commands = BTreeMap::new();
 
-    let mut current_scope_id = 0;
+    let mut current_scope_id = base_scope_id;
     let mut command_scope = BTreeMap::new();
     let mut global_scope: BTreeMap<String, Vec<Scopes>> = BTreeMap::new();
 
@@ -109,7 +171,7 @@ impl Resolved {
          }| {
           if commands.allow.is_empty() && commands.deny.is_empty() {
             // global scope
-            global_scope.entry(key.to_string()).or_default().push(scope);
+            global_scope.entry(key).or_default().push(scope);
           } else {
             let scope_id = if scope.allow.is_some() || scope.deny.is_some() {
               current_scope_id += 1;
@@ -138,7 +200,7 @@ impl Resolved {
                 capability,
                 scope_id,
                 #[cfg(debug_assertions)]
-                permission_name.to_string(),
+                permission_name,
               )?;
             }
 
@@ -155,7 +217,7 @@ impl Resolved {
                 capability,
                 scope_id,
                 #[cfg(debug_assertions)]
-                permission_name.to_string(),
+                permission_name,
               )?;
             }
           }
@@ -212,7 +274,7 @@ fn resolve_command(
   command: String,
   capability: &Capability,
   scope_id: Option<ScopeKey>,
-  #[cfg(debug_assertions)] referenced_by_permission_identifier: String,
+  #[cfg(debug_assertions)] referenced_by_permission_identifier: &str,
 ) -> Result<(), Error> {
   let mut contexts = Vec::new();
   if capability.local {
@@ -236,7 +298,7 @@ fn resolve_command(
       #[cfg(debug_assertions)]
       referenced_by: ResolvedCommandReference {
         capability: capability.identifier.clone(),
-        permission: referenced_by_permission_identifier.clone(),
+        permission: referenced_by_permission_identifier.to_owned(),
       },
       windows: parse_glob_patterns(capability.windows.clone())?,
       webviews: parse_glob_patterns(capability.webviews.clone())?,
@@ -248,7 +310,7 @@ fn resolve_command(
 }
 
 struct ResolvedPermission<'a> {
-  key: &'a str,
+  key: String,
   permission_name: &'a str,
   commands: Commands,
   scope: Scopes,
@@ -314,7 +376,7 @@ fn with_resolved_permissions<F: FnMut(ResolvedPermission<'_>) -> Result<(), Erro
       commands.deny.extend(permission.commands.deny.clone());
 
       f(ResolvedPermission {
-        key: &key,
+        key,
         permission_name: &permission_name,
         commands,
         scope: resolved_scope,
@@ -332,8 +394,11 @@ pub struct TraversedPermission<'a> {
   pub key: String,
   /// Permission's name
   pub permission_name: String,
-  /// Permission details
-  pub permission: &'a Permission,
+  /// Permission details.
+  ///
+  /// This is borrowed for permissions stored in the [`Manifest`], or owned for the `allow-$command`
+  /// and `deny-$command` permissions [materialized on demand](Manifest::command_permission).
+  pub permission: Cow<'a, Permission>,
 }
 
 /// Expand a permissions id based on the ACL to get the associated permissions (e.g. expand some-plugin:default)
@@ -361,7 +426,14 @@ pub fn get_permissions<'a>(
     Ok(vec![TraversedPermission {
       key: key.to_string(),
       permission_name: permission_name.to_string(),
-      permission,
+      permission: Cow::Borrowed(permission),
+    }])
+  } else if let Some(permission) = manifest.command_permission(permission_name, key == APP_ACL_KEY)
+  {
+    Ok(vec![TraversedPermission {
+      key: key.to_string(),
+      permission_name: permission_name.to_string(),
+      permission: Cow::Owned(permission),
     }])
   } else {
     Err(Error::UnknownPermission {
@@ -409,7 +481,7 @@ fn get_permission_set_permissions<'a>(
       permissions.push(TraversedPermission {
         key: key.to_string(),
         permission_name: permission_name.to_string(),
-        permission,
+        permission: Cow::Borrowed(permission),
       });
     } else if let Some(permission_set) = manifest.permission_sets.get(permission_name) {
       permissions.extend(get_permission_set_permissions(
@@ -418,6 +490,14 @@ fn get_permission_set_permissions<'a>(
         manifest,
         permission_set,
       )?);
+    } else if let Some(permission) =
+      manifest.command_permission(permission_name, key == APP_ACL_KEY)
+    {
+      permissions.push(TraversedPermission {
+        key: key.to_string(),
+        permission_name: permission_name.to_string(),
+        permission: Cow::Owned(permission),
+      });
     } else {
       return Err(Error::SetPermissionNotFound {
         permission: permission_name.to_string(),
@@ -438,10 +518,10 @@ fn display_perm_key(prefix: &str) -> &str {
   }
 }
 
-#[cfg(any(feature = "build", feature = "build-2"))]
+#[cfg(feature = "build")]
 mod build {
   use proc_macro2::TokenStream;
-  use quote::{quote, ToTokens, TokenStreamExt};
+  use quote::{ToTokens, TokenStreamExt, quote};
   use std::convert::identity;
 
   use super::*;
@@ -452,12 +532,9 @@ mod build {
     fn to_tokens(&self, tokens: &mut TokenStream) {
       let capability = str_lit(&self.capability);
       let permission = str_lit(&self.permission);
-      literal_struct!(
-        tokens,
-        ::tauri::utils::acl::resolved::ResolvedCommandReference,
-        capability,
-        permission
-      )
+      tokens.append_all(quote! {
+        ::tauri::utils::acl::resolved::ResolvedCommandReference::new(#capability, #permission)
+      });
     }
   }
 
@@ -465,6 +542,9 @@ mod build {
     fn to_tokens(&self, tokens: &mut TokenStream) {
       #[cfg(debug_assertions)]
       let referenced_by = &self.referenced_by;
+      #[cfg(not(debug_assertions))]
+      let referenced_by =
+        quote!(::tauri::utils::acl::resolved::ResolvedCommandReference::default());
 
       let context = &self.context;
 
@@ -478,27 +558,15 @@ mod build {
       });
       let scope_id = opt_lit(self.scope_id.as_ref());
 
-      #[cfg(debug_assertions)]
-      {
-        literal_struct!(
-          tokens,
-          ::tauri::utils::acl::resolved::ResolvedCommand,
-          context,
-          referenced_by,
-          windows,
-          webviews,
-          scope_id
+      tokens.append_all(quote! {
+        ::tauri::utils::acl::resolved::ResolvedCommand::new(
+          #context,
+          #referenced_by,
+          #windows,
+          #webviews,
+          #scope_id
         )
-      }
-      #[cfg(not(debug_assertions))]
-      literal_struct!(
-        tokens,
-        ::tauri::utils::acl::resolved::ResolvedCommand,
-        context,
-        windows,
-        webviews,
-        scope_id
-      )
+      })
     }
   }
 
@@ -563,7 +631,10 @@ mod build {
 #[cfg(test)]
 mod tests {
 
-  use super::{get_permissions, Identifier, Manifest, Permission, PermissionSet};
+  use super::{
+    APP_ACL_KEY, Identifier, Manifest, Permission, PermissionSet, Resolved, get_permissions,
+  };
+  use crate::platform::Target;
 
   fn manifest<const P: usize, const S: usize>(
     name: &str,
@@ -679,5 +750,158 @@ mod tests {
     assert_eq!(permissions[4].permission_name, "fetch");
     assert_eq!(permissions[5].key, "http");
     assert_eq!(permissions[5].permission_name, "fetch-cancel");
+  }
+
+  fn manifest_with_commands(name: &str, commands: &[&str]) -> (String, Manifest) {
+    (
+      name.to_string(),
+      Manifest {
+        commands: commands.iter().map(|c| c.to_string()).collect(),
+        ..Default::default()
+      },
+    )
+  }
+
+  #[test]
+  fn resolves_implicit_command_permissions() {
+    let acl = [manifest_with_commands("fs", &["read_file", "write_file"])].into();
+
+    // `allow-$command` resolves to the command with the original (snake_case) name
+    let permissions = get_permissions(&id("fs:allow-read-file"), &acl).unwrap();
+    assert_eq!(permissions.len(), 1);
+    assert_eq!(permissions[0].key, "fs");
+    assert_eq!(permissions[0].permission.commands.allow, ["read_file"]);
+    assert!(permissions[0].permission.commands.deny.is_empty());
+
+    // `deny-$command` resolves to the deny side
+    let permissions = get_permissions(&id("fs:deny-write-file"), &acl).unwrap();
+    assert_eq!(permissions.len(), 1);
+    assert_eq!(permissions[0].permission.commands.deny, ["write_file"]);
+
+    // unknown command is still an error
+    assert!(get_permissions(&id("fs:allow-unknown"), &acl).is_err());
+  }
+
+  #[test]
+  fn resolves_wildcard_command_permission() {
+    let acl = [(
+      APP_ACL_KEY.to_string(),
+      manifest_with_commands("__app__", &["read_file", "write_file"]).1,
+    )]
+    .into();
+
+    // the wildcard resolves to a single `*` command instead of one entry per command
+    let permissions = get_permissions(&id("allow-*"), &acl).unwrap();
+    assert_eq!(permissions.len(), 1);
+    assert_eq!(permissions[0].permission.commands.allow, ["*"]);
+
+    let permissions = get_permissions(&id("deny-*"), &acl).unwrap();
+    assert_eq!(permissions.len(), 1);
+    assert_eq!(permissions[0].permission.commands.deny, ["*"]);
+
+    // the wildcard is only available for the app manifest, not for plugins
+    let plugin_acl = [manifest_with_commands("fs", &["read_file", "write_file"])].into();
+    assert!(get_permissions(&id("fs:allow-*"), &plugin_acl).is_err());
+    // but specific command permissions still work for plugins
+    assert!(get_permissions(&id("fs:allow-read-file"), &plugin_acl).is_ok());
+
+    // the wildcard is not a valid permission when the app manifest has no commands
+    let empty = [(APP_ACL_KEY.to_string(), manifest("__app__", [], None, []).1)].into();
+    assert!(get_permissions(&id("allow-*"), &empty).is_err());
+  }
+
+  #[test]
+  fn resolve_wildcard_uses_single_entry() {
+    use crate::acl::{Capability, capability::PermissionEntry};
+
+    let acl = [(
+      APP_ACL_KEY.to_string(),
+      Manifest {
+        commands: ["echo", "ping", "spam"]
+          .iter()
+          .map(|c| c.to_string())
+          .collect(),
+        ..Default::default()
+      },
+    )]
+    .into();
+
+    let capability = Capability {
+      identifier: "main".to_string(),
+      description: String::new(),
+      remote: None,
+      local: true,
+      windows: vec!["main".to_string()],
+      webviews: Vec::new(),
+      permissions: vec![PermissionEntry::PermissionRef(id("allow-*"))],
+      platforms: None,
+    };
+
+    let resolved = Resolved::resolve(
+      &acl,
+      [("main".to_string(), capability)].into(),
+      Target::Linux,
+    )
+    .unwrap();
+
+    // the whole app is allowed through a single resolved entry keyed by `*`
+    assert_eq!(resolved.allowed_commands.len(), 1);
+    assert!(resolved.allowed_commands.contains_key("*"));
+    assert!(resolved.denied_commands.is_empty());
+  }
+
+  #[test]
+  fn resolve_assigns_scope_ids_from_base() {
+    use super::{Capability, Resolved, Target};
+    use std::collections::BTreeMap;
+
+    let acl: BTreeMap<String, Manifest> = [(
+      "http".to_string(),
+      Manifest {
+        permissions: [(
+          "allow-fetch".to_string(),
+          serde_json::from_value::<Permission>(serde_json::json!({
+            "identifier": "allow-fetch",
+            "commands": { "allow": ["fetch"] },
+            "scope": { "allow": [{ "url": "https://example.com" }] }
+          }))
+          .unwrap(),
+        )]
+        .into(),
+        ..Default::default()
+      },
+    )]
+    .into();
+    let capabilities: BTreeMap<String, Capability> = [(
+      "main".to_string(),
+      serde_json::from_value(serde_json::json!({
+        "identifier": "main",
+        "windows": ["main"],
+        "permissions": ["http:allow-fetch"]
+      }))
+      .unwrap(),
+    )]
+    .into();
+
+    let resolved = Resolved::resolve(&acl, capabilities.clone(), Target::current()).unwrap();
+    assert_eq!(
+      resolved.command_scope.keys().copied().collect::<Vec<_>>(),
+      vec![1]
+    );
+    assert_eq!(
+      resolved.allowed_commands["plugin:http|fetch"][0].scope_id,
+      Some(1)
+    );
+
+    let resolved =
+      Resolved::resolve_with_base_scope_id(&acl, capabilities, Target::current(), 10).unwrap();
+    assert_eq!(
+      resolved.command_scope.keys().copied().collect::<Vec<_>>(),
+      vec![11]
+    );
+    assert_eq!(
+      resolved.allowed_commands["plugin:http|fetch"][0].scope_id,
+      Some(11)
+    );
   }
 }

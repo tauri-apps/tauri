@@ -4,8 +4,8 @@
 
 use quote::{format_ident, quote};
 use syn::{
-  parse::{Parse, ParseBuffer, ParseStream},
   Attribute, Ident, Path, Token,
+  parse::{Parse, ParseBuffer, ParseStream},
 };
 
 struct CommandDef {
@@ -116,6 +116,15 @@ fn filter_unused_commands(plugin_name: Option<String>, command_defs: &mut Vec<Co
   } else {
     "".into()
   };
+
+  // the `allow-*` wildcard permission resolves to a single `*` command that allows every command of
+  // the manifest, so keep all of them when it is present.
+  if allowed_commands
+    .commands
+    .contains(&format!("{command_prefix}*"))
+  {
+    return;
+  }
 
   command_defs.retain(|command_def| {
     let mut wrapper = command_def.path.clone();

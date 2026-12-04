@@ -88,6 +88,18 @@ pub enum Error {
   /// The Window's raw handle is invalid for the platform.
   #[error("Unexpected `raw_window_handle` for the current platform")]
   InvalidWindowHandle,
+  /// The active runtime uses a different GTK version than the one this crate was built against.
+  #[cfg(gtk)]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "gtk3", feature = "gtk4"))))]
+  #[error(
+    "the `tauri` crate was built for {expected} but the active runtime uses {active}: enable the matching `gtk3`/`gtk4` feature and link a single runtime crate on Linux"
+  )]
+  GtkVersionMismatch {
+    /// The GTK version the `gtk3`/`gtk4` features selected.
+    expected: tauri_runtime::gtk::Version,
+    /// The GTK version the active runtime declared.
+    active: tauri_runtime::gtk::Version,
+  },
   /// JNI error.
   #[cfg(target_os = "android")]
   #[error("jni error: {0}")]
@@ -122,13 +134,18 @@ pub enum Error {
   /// Path does not have a basename.
   #[error("path does not have a basename")]
   NoBasename,
+  /// Path is not valid UTF-8 and cannot be represented in a URL.
+  #[error("path is not valid UTF-8: {}", .0.display())]
+  NonUtf8Path(std::path::PathBuf),
   /// Cannot resolve current directory.
   #[error("failed to read current dir: {0}")]
   CurrentDir(std::io::Error),
   /// Unknown path.
-  #[cfg(not(target_os = "android"))]
   #[error("unknown path")]
   UnknownPath,
+  /// The `app > appDirectoriesOverride` config contains a path that cannot be resolved.
+  #[error("invalid `app > appDirectoriesOverride` path `{path}`: {reason}", path = .0.display(), reason = .1)]
+  InvalidAppDirectoriesOverride(std::path::PathBuf, String),
   /// Failed to invoke mobile plugin.
   #[cfg(target_os = "android")]
   #[error(transparent)]
@@ -166,6 +183,14 @@ pub enum Error {
   /// tokio oneshot channel failed to receive message
   #[error(transparent)]
   TokioOneshotRecv(#[from] tokio::sync::oneshot::error::RecvError),
+  /// Unexpected menu kind passed to menu/tray plugin command
+  #[error("Unexpected menu kind")]
+  UnexpectedMenuKind,
+  /// [`crate::image::Image::from_icon_resource`] failed
+  #[cfg(windows)]
+  #[cfg_attr(docsrs, doc(cfg(windows)))]
+  #[error("Can not load Image from icon resources: {0}")]
+  ImageFromResource(windows::core::Error),
 }
 
 impl From<getrandom::Error> for Error {

@@ -1,6 +1,6 @@
 [package]
 name = "tauri-plugin"
-version = "2.6.3"
+version = "3.0.0-alpha.4"
 description = "Build script and runtime Tauri plugin definitions"
 authors.workspace = true
 homepage.workspace = true
@@ -21,20 +21,22 @@ build = [
   "dep:glob",
   "dep:plist",
   "dep:walkdir",
+  "dep:tauri-utils",
+  "dep:schemars",
 ]
 runtime = []
 
 [dependencies]
 anyhow = { version = "1", optional = true }
 serde = { version = "1", optional = true }
-tauri-utils = { version = "2.9.3", default-features = false, features = [
-  "build-2",
-], path = "../tauri-utils" }
+tauri-utils = { workspace = true, features = ["build"], optional = true }
 serde_json = { version = "1", optional = true }
 glob = { version = "0.3", optional = true }
-# Our code requires at least 0.8.21 so don't simplify this to 0.8
-schemars = { version = "0.8.21", features = ["preserve_order"] }
+schemars = { version = "1", features = ["preserve_order"], optional = true }
 walkdir = { version = "2", optional = true }
 
 [target."cfg(target_os = \"macos\")".dependencies]
 plist = { version = "1", optional = true }
+
+[lints]
+workspace = true

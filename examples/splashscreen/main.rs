@@ -4,10 +4,10 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Runtime};
 
 #[tauri::command]
-fn close_splashscreen(app: AppHandle) {
+fn close_splashscreen<R: Runtime>(app: AppHandle<R>) {
   // Close splashscreen
   app
     .get_webview_window("splashscreen")
@@ -18,8 +18,14 @@ fn close_splashscreen(app: AppHandle) {
   app.get_webview_window("main").unwrap().show().unwrap();
 }
 
+#[cfg_attr(feature = "cef", tauri_runtime_cef::cef_entry_point)]
 fn main() {
-  tauri::Builder::default()
+  #[cfg(feature = "cef")]
+  let builder = tauri::Builder::default().runtime(tauri_runtime_cef::Cef::default());
+  #[cfg(not(feature = "cef"))]
+  let builder = tauri::Builder::default().runtime(tauri_runtime_wry::Wry::default());
+
+  builder
     .menu(tauri::menu::Menu::default)
     .invoke_handler(tauri::generate_handler![close_splashscreen])
     .run(tauri::generate_context!(

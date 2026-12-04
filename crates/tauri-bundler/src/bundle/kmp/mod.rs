@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
-// Knuth–Morris–Pratt algorithm
+// Knuth-Morris-Pratt algorithm
 // based on https://github.com/howeih/rust_kmp
 pub fn index_of(pattern: &[u8], target: &[u8]) -> Option<usize> {
   let failure_function = find_failure_function(pattern);

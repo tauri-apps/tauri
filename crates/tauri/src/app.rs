@@ -3,23 +3,23 @@
 // SPDX-License-Identifier: MIT
 
 use crate::{
-  image::Image,
-  ipc::{
-    channel::ChannelDataIpcQueue, CallbackFn, CommandArg, CommandItem, Invoke, InvokeError,
-    InvokeHandler, InvokeResponseBody,
-  },
-  manager::{webview::UriSchemeProtocol, AppManager, Asset},
-  plugin::{Plugin, PluginStore},
-  resources::ResourceTable,
-  runtime::{
-    window::{WebviewEvent as RuntimeWebviewEvent, WindowEvent as RuntimeWindowEvent},
-    ExitRequestedEventAction, RunEvent as RuntimeRunEvent,
-  },
-  sealed::{ManagerBase, RuntimeOrDispatch},
-  utils::{config::Config, Env},
-  webview::PageLoadPayload,
   Context, DeviceEventFilter, Emitter, EventLoopMessage, EventName, Listener, Manager, Monitor,
   Runtime, Scopes, StateManager, Theme, Webview, WebviewWindowBuilder, Window,
+  image::Image,
+  ipc::{
+    CallbackFn, CommandArg, CommandItem, Invoke, InvokeError, InvokeHandler, InvokeResponseBody,
+    channel::ChannelDataIpcQueue,
+  },
+  manager::{AppManager, Asset, webview::UriSchemeProtocol},
+  plugin::Plugin,
+  resources::ResourceTable,
+  runtime::{
+    ExitRequestedEventAction, RunEvent as RuntimeRunEvent,
+    window::{WebviewEvent as RuntimeWebviewEvent, WindowEvent as RuntimeWindowEvent},
+  },
+  sealed::{ManagerBase, RuntimeOrDispatch},
+  utils::{Env, config::Config},
+  webview::PageLoadPayload,
 };
 
 #[cfg(desktop)]
@@ -27,27 +27,26 @@ use crate::menu::{Menu, MenuEvent};
 #[cfg(all(desktop, feature = "tray-icon"))]
 use crate::tray::{TrayIcon, TrayIconBuilder, TrayIconEvent, TrayIconId};
 use raw_window_handle::HasDisplayHandle;
-use serialize_to_javascript::{default_template, DefaultTemplate, Template};
-use tauri_macros::default_runtime;
+use serialize_to_javascript::{DefaultTemplate, Template, default_template};
 #[cfg(desktop)]
 use tauri_runtime::EventLoopProxy;
 use tauri_runtime::{
+  RuntimeInitArgs, RuntimeInitAttrs,
   dpi::{PhysicalPosition, PhysicalSize},
   window::DragDropEvent,
-  RuntimeInitArgs,
 };
-use tauri_utils::{assets::AssetsIter, PackageInfo};
+use tauri_utils::{PackageInfo, assets::AssetsIter};
 
 use std::{
   borrow::Cow,
   collections::HashMap,
   fmt,
-  sync::{atomic, mpsc::Sender, Arc, Mutex, MutexGuard},
+  sync::{Arc, Mutex, MutexGuard, atomic, mpsc::Sender},
   thread::ThreadId,
   time::Duration,
 };
 
-use crate::{event::EventId, runtime::RuntimeHandle, Event, EventTarget};
+use crate::{Event, EventTarget, event::EventId, runtime::RuntimeHandle};
 
 #[cfg(target_os = "macos")]
 use crate::ActivationPolicy;
@@ -68,8 +67,8 @@ pub type SetupHook<R> =
 /// A closure that is run every time a page starts or finishes loading.
 pub type OnPageLoad<R> = dyn Fn(&Webview<R>, &PageLoadPayload<'_>) + Send + Sync + 'static;
 /// A closure that is run when the web content process terminates.
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-pub type OnWebContentProcessTerminate<R> = dyn Fn(&Webview<R>) + Send + Sync + 'static;
+pub type OnWebContentProcessTerminate<R> =
+  dyn Fn(&Webview<R>, &crate::webview::WebContentProcessTermination) + Send + Sync + 'static;
 pub type ChannelInterceptor<R> =
   Box<dyn Fn(&Webview<R>, CallbackFn, usize, &InvokeResponseBody) -> bool + Send + Sync + 'static>;
 
@@ -255,11 +254,6 @@ pub enum RunEvent {
   /// This event is useful as a place to put your code that should be run after all state-changing events have been handled and you want to do stuff (updating state, performing calculations, etc) that happens as the "main body" of your event loop.
   MainEventsCleared,
   /// Emitted when the user wants to open the specified resource with the app.
-  #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
-  #[cfg_attr(
-    docsrs,
-    doc(cfg(any(target_os = "macos", target_os = "ios", target_os = "android")))
-  )]
   Opened {
     /// The URL of the resources that is being open.
     urls: Vec<url::Url>,
@@ -286,6 +280,7 @@ pub enum RunEvent {
   /// Scenes created by [`Window::new`] are not emitted with this event.
   /// It is also not emitted for the main scene.
   #[cfg(target_os = "ios")]
+  #[cfg_attr(docsrs, doc(cfg(target_os = "ios")))]
   SceneRequested {
     /// Scene that was requested by the system.
     scene: objc2::rc::Retained<objc2_ui_kit::UIScene>,
@@ -293,6 +288,29 @@ pub enum RunEvent {
     ///
     /// This lets you determine why the scene was requested.
     options: objc2::rc::Retained<objc2_ui_kit::UISceneConnectionOptions>,
+  },
+  /// Emitted when the system created an activity that is not attached to any window.
+  ///
+  /// This happens when the app is launched again while its process is still alive
+  /// but all of its activities were destroyed - for instance when a foreground service keeps
+  /// the process running after the user removed the app from the recents screen
+  /// (which requires preventing the exit with [`ExitRequestApi::prevent_exit`]).
+  ///
+  /// Create a window while handling this event to attach it to the activity, otherwise the activity stays blank.
+  /// This is the Android counterpart of the iOS `SceneRequested` event.
+  ///
+  /// Not emitted for the activity that launched the app, for activities created for a new window
+  /// or for activities that are recreated due to a configuration change.
+  #[cfg(target_os = "android")]
+  #[cfg_attr(docsrs, doc(cfg(target_os = "android")))]
+  ActivityRequested {
+    /// Identifier of the activity.
+    ///
+    /// Pass it to [`WebviewWindowBuilder::activity_id`](crate::webview::WebviewWindowBuilder::activity_id)
+    /// to attach the new window to this activity.
+    activity_id: i32,
+    /// Name of the activity class, relative to the app package.
+    activity_name: String,
   },
 }
 
@@ -381,9 +399,8 @@ impl<R: Runtime> AssetResolver<R> {
 /// A handle to the currently running application.
 ///
 /// This type implements [`Manager`] which allows for manipulation of global application items.
-#[default_runtime(crate::Wry, wry)]
 #[derive(Debug)]
-pub struct AppHandle<R: Runtime> {
+pub struct AppHandle<R: Runtime = crate::DynRuntime> {
   pub(crate) runtime_handle: R::Handle,
   pub(crate) manager: Arc<AppManager<R>>,
   event_loop: Arc<Mutex<EventLoop>>,
@@ -395,32 +412,17 @@ struct EventLoop {
   main_thread_id: ThreadId,
 }
 
-/// APIs specific to the wry runtime.
-#[cfg(feature = "wry")]
-impl AppHandle<crate::Wry> {
-  /// Create a new tao window using a callback. The event loop must be running at this point.
-  pub fn create_tao_window<
-    F: FnOnce() -> (String, tauri_runtime_wry::TaoWindowBuilder) + Send + 'static,
-  >(
-    &self,
-    f: F,
-  ) -> crate::Result<std::sync::Weak<tauri_runtime_wry::Window>> {
-    self.runtime_handle.create_tao_window(f).map_err(Into::into)
+impl<R: Runtime> AppHandle<R> {
+  /// Returns the handle of the underlying runtime.
+  ///
+  /// Mostly useful for runtime-specific extension traits.
+  pub fn runtime_handle(&self) -> &R::Handle {
+    &self.runtime_handle
   }
 
-  /// Sends a window message to the event loop.
-  pub fn send_tao_window_event(
-    &self,
-    window_id: tauri_runtime_wry::TaoWindowId,
-    message: tauri_runtime_wry::WindowMessage,
-  ) -> crate::Result<()> {
-    self
-      .runtime_handle
-      .send_event(tauri_runtime_wry::Message::Window(
-        self.runtime_handle.window_id(window_id),
-        message,
-      ))
-      .map_err(Into::into)
+  /// Returns the version of the webview engine used by the runtime.
+  pub fn webview_version(&self) -> crate::Result<String> {
+    self.runtime_handle.webview_version().map_err(Into::into)
   }
 }
 
@@ -429,47 +431,112 @@ impl<R: Runtime> AppHandle<R> {
   /// Fetches all Data Store Identifiers by this app
   ///
   /// Needs to be called from Main Thread
+  #[deprecated(since = "2.13.0", note = "Use `fetch_profile_identifiers` instead.")]
   pub async fn fetch_data_store_identifiers(&self) -> crate::Result<Vec<[u8; 16]>> {
+    self.fetch_profile_identifiers().await
+  }
+
+  /// Deletes a Data Store of this app
+  ///
+  /// Needs to be called from Main Thread
+  #[deprecated(since = "2.13.0", note = "Use `remove_profile` instead.")]
+  pub async fn remove_data_store(&self, uuid: [u8; 16]) -> crate::Result<()> {
+    self.remove_profile(uuid).await
+  }
+}
+
+#[cfg(any(target_vendor = "apple", windows))]
+impl<R: Runtime> AppHandle<R> {
+  /// Fetches the identifiers of the browsing data profiles of this app,
+  /// see [`WebviewBuilder::profile_identifier`](crate::webview::WebviewBuilder::profile_identifier).
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **macOS / iOS**: Lists the identifiers of the app's [`WKWebsiteDataStore`]s.
+  ///   Available on macOS >= 14 and iOS >= 17.
+  /// - **Windows**: Lists the WebView2 profiles stored in the app local data directory, which is the default data directory,
+  ///   and in the [data directories](crate::webview::WebviewBuilder::data_directory) of the webviews created since the app started.
+  ///
+  /// [`WKWebsiteDataStore`]: https://developer.apple.com/documentation/webkit/wkwebsitedatastore
+  pub async fn fetch_profile_identifiers(&self) -> crate::Result<Vec<[u8; 16]>> {
     let (tx, rx) = tokio::sync::oneshot::channel::<Result<Vec<[u8; 16]>, tauri_runtime::Error>>();
     let lock: Arc<Mutex<Option<_>>> = Arc::new(Mutex::new(Some(tx)));
     let runtime_handle = self.runtime_handle.clone();
+    let data_directories = self.profile_data_directories();
 
     self.run_on_main_thread(move || {
       let cloned_lock = lock.clone();
-      if let Err(err) = runtime_handle.fetch_data_store_identifiers(move |ids| {
+      if let Err(err) = runtime_handle.fetch_profile_identifiers(data_directories, move |ids| {
         if let Some(tx) = cloned_lock.lock().unwrap().take() {
           let _ = tx.send(Ok(ids));
         }
-      }) {
-        if let Some(tx) = lock.lock().unwrap().take() {
-          let _ = tx.send(Err(err));
-        }
+      }) && let Some(tx) = lock.lock().unwrap().take()
+      {
+        let _ = tx.send(Err(err));
       }
     })?;
 
     rx.await?.map_err(Into::into)
   }
-  /// Deletes a Data Store of this app
+
+  /// Deletes the browsing data profile with the given identifier,
+  /// see [`WebviewBuilder::profile_identifier`](crate::webview::WebviewBuilder::profile_identifier).
   ///
-  /// Needs to be called from Main Thread
-  pub async fn remove_data_store(&self, uuid: [u8; 16]) -> crate::Result<()> {
+  /// Every webview using this profile must be closed before calling this function.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **macOS / iOS**: Removes the app's [`WKWebsiteDataStore`] with this identifier.
+  ///   Available on macOS >= 14 and iOS >= 17.
+  /// - **Windows**: Removes the WebView2 profile from the same data directories [`Self::fetch_profile_identifiers`] looks in.
+  ///   Returns an error if a webview still uses the profile. Closing a webview is asynchronous and WebView2 releases
+  ///   the profile files shortly after, so the removal can fail right after closing the last webview using it,
+  ///   in which case the profile is left untouched and the removal can be retried later.
+  ///
+  /// [`WKWebsiteDataStore`]: https://developer.apple.com/documentation/webkit/wkwebsitedatastore
+  pub async fn remove_profile(&self, profile_identifier: [u8; 16]) -> crate::Result<()> {
     let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), tauri_runtime::Error>>();
     let lock: Arc<Mutex<Option<_>>> = Arc::new(Mutex::new(Some(tx)));
     let runtime_handle = self.runtime_handle.clone();
+    let data_directories = self.profile_data_directories();
 
     self.run_on_main_thread(move || {
       let cloned_lock = lock.clone();
-      if let Err(err) = runtime_handle.remove_data_store(uuid, move |result| {
-        if let Some(tx) = cloned_lock.lock().unwrap().take() {
-          let _ = tx.send(result);
-        }
-      }) {
-        if let Some(tx) = lock.lock().unwrap().take() {
-          let _ = tx.send(Err(err));
-        }
+      if let Err(err) =
+        runtime_handle.remove_profile(data_directories, profile_identifier, move |result| {
+          if let Some(tx) = cloned_lock.lock().unwrap().take() {
+            let _ = tx.send(result);
+          }
+        })
+        && let Some(tx) = lock.lock().unwrap().take()
+      {
+        let _ = tx.send(Err(err));
       }
     })?;
     rx.await?.map_err(Into::into)
+  }
+
+  /// The data directories where the webview profiles might be stored, only used on Windows.
+  fn profile_data_directories(&self) -> Vec<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+      let mut data_directories: Vec<_> = self
+        .manager
+        .webview
+        .data_directories
+        .lock()
+        .unwrap()
+        .iter()
+        .cloned()
+        .collect();
+      // the default data directory, see `WebviewManager::prepare_webview`
+      if let Ok(app_local_data_dir) = self.path().app_local_data_dir() {
+        data_directories.push(app_local_data_dir);
+      }
+      data_directories
+    }
+    #[cfg(not(windows))]
+    Vec::new()
   }
 }
 
@@ -491,14 +558,6 @@ impl<'de, R: Runtime> CommandArg<'de, R> for AppHandle<R> {
 }
 
 impl<R: Runtime> AppHandle<R> {
-  /// Runs the given closure on the main thread.
-  pub fn run_on_main_thread<F: FnOnce() + Send + 'static>(&self, f: F) -> crate::Result<()> {
-    self
-      .runtime_handle
-      .run_on_main_thread(f)
-      .map_err(Into::into)
-  }
-
   /// Adds a Tauri application plugin.
   /// This function can be used to register a plugin that is loaded dynamically e.g. after login.
   /// For plugins that are created when the app is started, prefer [`Builder::plugin`].
@@ -533,12 +592,11 @@ impl<R: Runtime> AppHandle<R> {
   /// This method is similar to [`Self::plugin`],
   /// but accepts a boxed trait object instead of a generic type.
   #[cfg_attr(feature = "tracing", tracing::instrument(name = "app::plugin::register", skip(plugin), fields(name = plugin.name())))]
-  pub fn plugin_boxed(&self, mut plugin: Box<dyn Plugin<R>>) -> crate::Result<()> {
-    let mut store = self.manager().plugins.lock().unwrap();
-    store.initialize(&mut plugin, self, &self.config().plugins)?;
-    store.register(plugin);
-
-    Ok(())
+  pub fn plugin_boxed(&self, plugin: Box<dyn Plugin<R>>) -> crate::Result<()> {
+    self
+      .manager()
+      .plugins
+      .initialize_all(vec![plugin], self, &self.config().plugins)
   }
 
   /// Removes the plugin with the given name.
@@ -567,16 +625,33 @@ impl<R: Runtime> AppHandle<R> {
   ///   });
   /// ```
   pub fn remove_plugin(&self, plugin: &str) -> bool {
-    self.manager().plugins.lock().unwrap().unregister(plugin)
+    self.manager().plugins.unregister(plugin)
   }
 
   /// Exits the app by triggering [`RunEvent::ExitRequested`] and [`RunEvent::Exit`].
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **Android**: Unless the exit is prevented, the activity is finished instead of the process being exited directly,
+  ///   so the app closes with the system transition and the activity lifecycle callbacks run.
+  ///   [`RunEvent::Exit`] is triggered once the activity is destroyed, and `exit_code` is not used as the process exit code.
   pub fn exit(&self, exit_code: i32) {
     if let Err(e) = self.runtime_handle.request_exit(exit_code) {
       log::error!("failed to exit: {}", e);
       self.cleanup_before_exit();
       std::process::exit(exit_code);
     }
+  }
+
+  /// Finishes the Android activity, and any other activity of its task, so the app closes gracefully.
+  #[cfg(target_os = "android")]
+  pub(crate) fn finish_activity(&self) -> crate::Result<()> {
+    // the app plugin is a core plugin, so its Android handle is always managed
+    self
+      .state::<crate::app::plugin::AppPlugin<R>>()
+      .0
+      .run_mobile_plugin::<()>("exit", ())?;
+    Ok(())
   }
 
   /// Restarts the app by triggering [`RunEvent::ExitRequested`] with code [`RESTART_EXIT_CODE`](crate::RESTART_EXIT_CODE) and [`RunEvent::Exit`].
@@ -679,7 +754,7 @@ impl<R: Runtime> AppHandle<R> {
   #[cfg(target_os = "ios")]
   pub fn supports_multiple_windows(&self) -> bool {
     let (tx, rx) = std::sync::mpsc::channel();
-    self.run_on_main_thread(move || unsafe {
+    let _ = self.run_on_main_thread(move || {
       let mtm = objc2::MainThreadMarker::new().unwrap();
       let ui_application = objc2_ui_kit::UIApplication::sharedApplication(mtm);
       tx.send(ui_application.supportsMultipleScenes()).unwrap();
@@ -725,8 +800,7 @@ impl<R: Runtime> ManagerBase<R> for AppHandle<R> {
 /// The instance of the currently running application.
 ///
 /// This type implements [`Manager`] which allows for manipulation of global application items.
-#[default_runtime(crate::Wry, wry)]
-pub struct App<R: Runtime> {
+pub struct App<R: Runtime = crate::DynRuntime> {
   runtime: Option<R>,
   setup: Option<SetupHook<R>>,
   manager: Arc<AppManager<R>>,
@@ -782,21 +856,10 @@ impl<R: Runtime> ManagerBase<R> for App<R> {
   }
 }
 
-/// APIs specific to the wry runtime.
-#[cfg(feature = "wry")]
-impl App<crate::Wry> {
-  /// Adds a [`tauri_runtime_wry::Plugin`] using its [`tauri_runtime_wry::PluginBuilder`].
-  ///
-  /// # Stability
-  ///
-  /// This API is unstable.
-  pub fn wry_plugin<P: tauri_runtime_wry::PluginBuilder<EventLoopMessage> + Send + 'static>(
-    &mut self,
-    plugin: P,
-  ) where
-    <P as tauri_runtime_wry::PluginBuilder<EventLoopMessage>>::Plugin: Send,
-  {
-    self.handle.runtime_handle.plugin(plugin);
+impl<R: Runtime> App<R> {
+  /// Returns the version of the webview engine used by the runtime.
+  pub fn webview_version(&self) -> crate::Result<String> {
+    self.handle.webview_version()
   }
 }
 
@@ -870,7 +933,7 @@ macro_rules! shared_app_impl {
       pub fn primary_monitor(&self) -> crate::Result<Option<Monitor>> {
         Ok(match self.runtime() {
           RuntimeOrDispatch::Runtime(h) => h.primary_monitor().map(Into::into),
-          RuntimeOrDispatch::RuntimeHandle(h) => h.primary_monitor().map(Into::into),
+          RuntimeOrDispatch::RuntimeHandle(h) => h.primary_monitor()?.map(Into::into),
           _ => unreachable!(),
         })
       }
@@ -879,7 +942,7 @@ macro_rules! shared_app_impl {
       pub fn monitor_from_point(&self, x: f64, y: f64) -> crate::Result<Option<Monitor>> {
         Ok(match self.runtime() {
           RuntimeOrDispatch::Runtime(h) => h.monitor_from_point(x, y).map(Into::into),
-          RuntimeOrDispatch::RuntimeHandle(h) => h.monitor_from_point(x, y).map(Into::into),
+          RuntimeOrDispatch::RuntimeHandle(h) => h.monitor_from_point(x, y)?.map(Into::into),
           _ => unreachable!(),
         })
       }
@@ -890,9 +953,11 @@ macro_rules! shared_app_impl {
           RuntimeOrDispatch::Runtime(h) => {
             h.available_monitors().into_iter().map(Into::into).collect()
           }
-          RuntimeOrDispatch::RuntimeHandle(h) => {
-            h.available_monitors().into_iter().map(Into::into).collect()
-          }
+          RuntimeOrDispatch::RuntimeHandle(h) => h
+            .available_monitors()?
+            .into_iter()
+            .map(Into::into)
+            .collect(),
           _ => unreachable!(),
         })
       }
@@ -1106,6 +1171,10 @@ macro_rules! shared_app_impl {
       /// Runs necessary cleanup tasks before exiting the process.
       /// **You should always exit the tauri app immediately after this function returns and not use any tauri-related APIs.**
       pub fn cleanup_before_exit(&self) {
+        // run plugin cleanup hooks first so plugins can still use the app resources (e.g. stop sidecars)
+        // cleanup is best-effort, so a plugin store poisoned by an earlier panic must not abort it
+        self.manager.plugins.cleanup_before_exit(self.app_handle());
+
         #[cfg(all(desktop, feature = "tray-icon"))]
         self.manager.tray.icons.lock().unwrap().clear();
         self.manager.resources_table().clear();
@@ -1250,11 +1319,6 @@ impl<R: Runtime> App<R> {
     Ok(())
   }
 
-  /// Runs the given closure on the main thread.
-  pub fn run_on_main_thread<F: FnOnce() + Send + 'static>(&self, f: F) -> crate::Result<()> {
-    self.app_handle().run_on_main_thread(f)
-  }
-
   /// Gets a handle to the application instance.
   pub fn handle(&self) -> &AppHandle<R> {
     &self.handle
@@ -1263,11 +1327,9 @@ impl<R: Runtime> App<R> {
   /// Whether the application supports multiple windows.
   #[cfg(target_os = "ios")]
   pub fn supports_multiple_windows(&self) -> bool {
-    unsafe {
-      let mtm = objc2::MainThreadMarker::new().unwrap();
-      let ui_application = objc2_ui_kit::UIApplication::sharedApplication(mtm);
-      ui_application.supportsMultipleScenes()
-    }
+    let mtm = objc2::MainThreadMarker::new().unwrap();
+    let ui_application = objc2_ui_kit::UIApplication::sharedApplication(mtm);
+    ui_application.supportsMultipleScenes()
   }
 
   /// Sets the activation policy for the application. It is set to `NSApplicationActivationPolicyRegular` by default.
@@ -1416,28 +1478,69 @@ impl<R: Runtime> App<R> {
     mut self,
     mut callback: F,
   ) -> impl FnMut(RuntimeRunEvent<EventLoopMessage>) {
-    let app_handle = self.handle().clone();
-    let manager = self.manager.clone();
+    let _app_handle = self.handle().clone();
+    let _manager = self.manager.clone();
+
+    // whether the activity is being finished to fulfill an exit request the app accepted
+    #[cfg(target_os = "android")]
+    let mut finishing_activity = false;
 
     move |event| match event {
       RuntimeRunEvent::Ready => {
         if let Err(e) = setup(&mut self) {
           panic!("Failed to setup app: {e}");
         }
-        let event = on_event_loop_event(&app_handle, RuntimeRunEvent::Ready, &manager);
-        callback(&app_handle, event);
+        let event = on_event_loop_event(self.handle(), RuntimeRunEvent::Ready, self.manager());
+        callback(self.handle(), event);
       }
       RuntimeRunEvent::Exit => {
-        let event = on_event_loop_event(&app_handle, RuntimeRunEvent::Exit, &manager);
-        callback(&app_handle, event);
-        app_handle.cleanup_before_exit();
+        let event = on_event_loop_event(self.handle(), RuntimeRunEvent::Exit, self.manager());
+        callback(self.handle(), event);
+        self.cleanup_before_exit();
         if self.manager.restart_on_exit.load(atomic::Ordering::Relaxed) {
           crate::process::restart(&self.env());
         }
       }
+      // On Android, exiting the process while the activity is still on screen skips the close transition
+      // and flashes a blank screen, so a programmatic exit finishes the activity instead and the event loop
+      // exits through the regular window destroyed path.
+      #[cfg(target_os = "android")]
+      RuntimeRunEvent::ExitRequested {
+        code: Some(code),
+        tx,
+      } if code != RESTART_EXIT_CODE && !self.manager.windows().is_empty() => {
+        let (app_tx, app_rx) = std::sync::mpsc::channel();
+        let event = on_event_loop_event(
+          self.handle(),
+          RuntimeRunEvent::ExitRequested {
+            code: Some(code),
+            tx: app_tx,
+          },
+          self.manager(),
+        );
+        callback(self.handle(), event);
+
+        if matches!(app_rx.try_recv(), Ok(ExitRequestedEventAction::Prevent)) {
+          let _ = tx.send(ExitRequestedEventAction::Prevent);
+        } else {
+          match self.handle().finish_activity() {
+            Ok(()) => {
+              finishing_activity = true;
+              // keep the event loop running until the activity is destroyed
+              let _ = tx.send(ExitRequestedEventAction::Prevent);
+            }
+            // fall back to exiting the process directly
+            Err(e) => log::error!("failed to finish the activity: {e}"),
+          }
+        }
+      }
+      #[cfg(target_os = "android")]
+      RuntimeRunEvent::ExitRequested { code: None, .. } if finishing_activity => {
+        // the app already accepted this exit when it was requested
+      }
       _ => {
-        let event = on_event_loop_event(&app_handle, event, &manager);
-        callback(&app_handle, event);
+        let event = on_event_loop_event(self.handle(), event, self.manager());
+        callback(self.handle(), event);
       }
     }
   }
@@ -1469,19 +1572,21 @@ impl<R: Runtime> App<R> {
     note = "When called in a loop (as suggested by the name), this function will busy-loop. To re-gain control of control flow after the app has exited, use `App::run_return` instead."
   )]
   pub fn run_iteration<F: FnMut(&AppHandle<R>, RunEvent) + 'static>(&mut self, mut callback: F) {
-    let manager = self.manager.clone();
-    let app_handle = self.handle().clone();
+    let _manager = self.manager.clone();
+    let _app_handle = self.handle().clone();
 
-    if !self.ran_setup {
-      if let Err(e) = setup(self) {
-        panic!("Failed to setup app: {e}");
-      }
+    if !self.ran_setup
+      && let Err(e) = setup(self)
+    {
+      panic!("Failed to setup app: {e}");
     }
+
+    let app_handle = self.handle().clone();
 
     app_handle.event_loop.lock().unwrap().main_thread_id = std::thread::current().id();
 
     self.runtime.as_mut().unwrap().run_iteration(move |event| {
-      let event = on_event_loop_event(&app_handle, event, &manager);
+      let event = on_event_loop_event(&app_handle, event, app_handle.manager());
       callback(&app_handle, event);
     })
   }
@@ -1497,7 +1602,7 @@ impl<R: Runtime> App<R> {
 ///  .expect("error while running tauri application");
 /// ```
 #[allow(clippy::type_complexity)]
-pub struct Builder<R: Runtime> {
+pub struct Builder<R: Runtime = crate::DynRuntime> {
   /// A flag indicating that the runtime must be started on an environment that supports the event loop not on the main thread.
   #[cfg(any(windows, target_os = "linux"))]
   runtime_any_thread: bool,
@@ -1516,12 +1621,14 @@ pub struct Builder<R: Runtime> {
   /// Page load hook.
   on_page_load: Option<Arc<OnPageLoad<R>>>,
 
+  /// Permission request hook.
+  on_permission_request: Option<Arc<crate::webview::PermissionRequestHandler<R>>>,
+
   /// Web content process termination hook.
-  #[cfg(any(target_os = "macos", target_os = "ios"))]
   on_web_content_process_terminate: Option<Arc<OnWebContentProcessTerminate<R>>>,
 
-  /// All passed plugins
-  plugins: PluginStore<R>,
+  /// All passed plugins, initialized in order when the app is built.
+  plugins: Vec<Box<dyn Plugin<R>>>,
 
   /// The webview protocols available to all windows.
   uri_scheme_protocols: HashMap<String, Arc<UriSchemeProtocol<R>>>,
@@ -1545,6 +1652,10 @@ pub struct Builder<R: Runtime> {
   #[allow(unused)]
   enable_macos_default_menu: bool,
 
+  /// Whether to activate the application when launched while another application is active.
+  #[cfg(target_os = "macos")]
+  activate_ignoring_other_apps: bool,
+
   /// Window event handlers that listens to all windows.
   window_event_listeners: Vec<GlobalWindowEventListener<R>>,
 
@@ -1555,6 +1666,8 @@ pub struct Builder<R: Runtime> {
   device_event_filter: DeviceEventFilter,
 
   pub(crate) invoke_key: String,
+
+  runtime_init_attrs: R::RuntimeInitAttrs,
 }
 
 #[derive(Template)]
@@ -1568,18 +1681,11 @@ pub(crate) struct InvokeInitializationScript<'a> {
   pub(crate) invoke_key: &'a str,
 }
 
-/// Make `Wry` the default `Runtime` for `Builder`
-#[cfg(feature = "wry")]
-#[cfg_attr(docsrs, doc(cfg(feature = "wry")))]
-impl Default for Builder<crate::Wry> {
-  fn default() -> Self {
-    Self::new()
-  }
-}
-
-#[cfg(not(feature = "wry"))]
-#[cfg_attr(docsrs, doc(cfg(not(feature = "wry"))))]
-impl<R: Runtime> Default for Builder<R> {
+/// Make the type-erased [`DynRuntime`](crate::DynRuntime) the default `Runtime` for `Builder`.
+///
+/// This is intentionally the only `Default` implementation so `tauri::Builder::default()` infers the runtime type;
+/// use [`Builder::new`] with an explicit runtime type for static dispatch.
+impl Default for Builder<crate::DynRuntime> {
   fn default() -> Self {
     Self::new()
   }
@@ -1606,9 +1712,9 @@ impl<R: Runtime> Builder<R> {
       .into_string(),
       channel_interceptor: None,
       on_page_load: None,
-      #[cfg(any(target_os = "macos", target_os = "ios"))]
+      on_permission_request: None,
       on_web_content_process_terminate: None,
-      plugins: PluginStore::default(),
+      plugins: Vec::new(),
       uri_scheme_protocols: Default::default(),
       state: StateManager::new(),
       #[cfg(desktop)]
@@ -1618,15 +1724,73 @@ impl<R: Runtime> Builder<R> {
       #[cfg(all(desktop, feature = "tray-icon"))]
       tray_icon_event_listeners: Vec::new(),
       enable_macos_default_menu: true,
+      #[cfg(target_os = "macos")]
+      activate_ignoring_other_apps: true,
       window_event_listeners: Vec::new(),
       webview_event_listeners: Vec::new(),
       device_event_filter: Default::default(),
       invoke_key,
+      runtime_init_attrs: Default::default(),
     }
+  }
+
+  /// Selects the runtime that powers the application, using its initialization attributes.
+  ///
+  /// Every runtime crate provides such a type, e.g. `tauri_runtime_wry::Wry` or `tauri_runtime_cef::Cef`.
+  ///
+  /// With the default type-erased [`DynRuntime`](crate::DynRuntime) the attributes of any runtime are accepted,
+  /// and building the application fails with [`tauri_runtime::Error::RuntimeNotConfigured`] if none were given.
+  /// The builder of a concrete runtime (e.g. `Builder::<tauri_runtime_wry::WryRuntime>::new()`)
+  /// only takes the attributes of that runtime.
+  ///
+  /// # Examples
+  ///
+  /// ```rust,ignore
+  /// tauri::Builder::default()
+  ///   .runtime(tauri_runtime_wry::Wry::default())
+  ///   .run(tauri::generate_context!())
+  ///   .expect("error while running tauri application");
+  /// ```
+  #[must_use]
+  pub fn runtime(mut self, attrs: impl Into<R::RuntimeInitAttrs>) -> Self {
+    self.runtime_init_attrs = attrs.into();
+    self
   }
 }
 
 impl<R: Runtime> Builder<R> {
+  #[allow(clippy::too_many_arguments)]
+  fn build_runtime_init_args(
+    identifier: &str,
+    custom_schemes: Vec<String>,
+    runtime_init_attrs: R::RuntimeInitAttrs,
+    #[cfg(any(
+      target_os = "linux",
+      target_os = "dragonfly",
+      target_os = "freebsd",
+      target_os = "netbsd",
+      target_os = "openbsd"
+    ))]
+    app_id: Option<String>,
+    #[cfg(windows)] msg_hook: Option<Box<dyn FnMut(*const std::ffi::c_void) -> bool + 'static>>,
+  ) -> RuntimeInitArgs<R::RuntimeInitAttrs> {
+    RuntimeInitArgs {
+      identifier: identifier.to_string(),
+      custom_schemes,
+      runtime_init_attrs,
+      #[cfg(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+      ))]
+      app_id,
+      #[cfg(windows)]
+      msg_hook,
+    }
+  }
+
   /// Builds a new Tauri application running on any thread, bypassing the main thread requirement.
   ///
   /// ## Platform-specific
@@ -1788,16 +1952,64 @@ tauri::Builder::default()
     self
   }
 
+  /// Defines a closure to be executed when a permission is requested.
+  ///
+  /// The handler receives the [`crate::webview::PermissionKind`] and should return
+  /// the desired [`crate::webview::PermissionResponse`].
+  ///
+  /// This is not called if a [`crate::webview::WebviewBuilder::on_permission_request`]
+  /// is set on the webview and returned a response other than [`crate::webview::PermissionResponse::Default`].
+  ///
+  /// > [!NOTE]
+  /// > This handler only triggers for new permission requests. If the user has already
+  /// > allowed or denied a permission persistently within the webview, the browser
+  /// > will use the saved preference instead of calling this handler.
+  ///
+  /// ## Platform-specific:
+  ///
+  /// - **Windows**: Fully supported via WebView2's PermissionRequested event.
+  /// - **macOS / iOS**: Fully supported via WKUIDelegate's requestMediaCapturePermission.
+  /// - **Linux**: Fully supported via WebKitGTK's permission-request signal.
+  /// - **Android**: Supported via JNI bridge for geolocation, microphone, camera,
+  ///   protected media, and MIDI requests. Android runtime permissions may still
+  ///   trigger native OS prompts before access is granted.
+  ///
+  /// # Examples
+  ///
+  /// ```rust,no_run
+  /// use tauri::webview::{PermissionKind, PermissionResponse};
+  /// tauri::Builder::default()
+  ///   .on_permission_request(|_, kind| match kind {
+  ///     PermissionKind::Geolocation => PermissionResponse::Allow,
+  ///     PermissionKind::Notifications => PermissionResponse::Allow,
+  ///     _ => PermissionResponse::Default,
+  ///   });
+  /// ```
+  #[must_use]
+  pub fn on_permission_request<F>(mut self, on_permission_request: F) -> Self
+  where
+    F: Fn(Webview<R>, crate::webview::PermissionKind) -> crate::webview::PermissionResponse
+      + Send
+      + Sync
+      + 'static,
+  {
+    self
+      .on_permission_request
+      .replace(Arc::new(on_permission_request));
+    self
+  }
+
   /// Defines the web content process termination hook.
   ///
   /// ## Platform-specific
   ///
-  /// - **Linux / Windows / Android:** Unsupported.
-  #[cfg(any(target_os = "macos", target_os = "ios"))]
+  /// - **CEF (macOS / Linux / Windows):** Includes termination reason and native error details.
+  /// - **WebKit (macOS / iOS):** Reports an unknown reason without native error details.
+  /// - **Other runtimes:** No termination notifications are currently available.
   #[must_use]
   pub fn on_web_content_process_terminate<F>(mut self, on_web_content_process_terminate: F) -> Self
   where
-    F: Fn(&Webview<R>) + Send + Sync + 'static,
+    F: Fn(&Webview<R>, &crate::webview::WebContentProcessTermination) + Send + Sync + 'static,
   {
     self
       .on_web_content_process_terminate
@@ -1857,7 +2069,8 @@ tauri::Builder::default()
   /// but accepts a boxed trait object instead of a generic type.
   #[must_use]
   pub fn plugin_boxed(mut self, plugin: Box<dyn Plugin<R>>) -> Self {
-    self.plugins.register(plugin);
+    self.plugins.retain(|p| p.name() != plugin.name());
+    self.plugins.push(plugin);
     self
   }
 
@@ -2041,6 +2254,31 @@ tauri::Builder::default()
     self
   }
 
+  /// Configures whether the application should activate when launched while another application
+  /// is active.
+  ///
+  /// By default, the application ignores other applications and activates when launched.
+  ///
+  /// If `false`, the application activates only if no other application is currently active.
+  /// If `true`, the application activates regardless.
+  ///
+  /// This only affects the initial activation at launch. Explicitly focusing a window later
+  /// (e.g. via [`Window::set_focus`](crate::window::Window::set_focus)) still activates the
+  /// application regardless of this setting.
+  ///
+  /// # Examples
+  /// ```,no_run
+  /// tauri::Builder::default()
+  ///   .activate_ignoring_other_apps(false);
+  /// ```
+  #[cfg(target_os = "macos")]
+  #[cfg_attr(docsrs, doc(cfg(target_os = "macos")))]
+  #[must_use]
+  pub fn activate_ignoring_other_apps(mut self, ignore: bool) -> Self {
+    self.activate_ignoring_other_apps = ignore;
+    self
+  }
+
   /// Registers a window event handler for all windows.
   ///
   /// # Examples
@@ -2090,7 +2328,7 @@ tauri::Builder::default()
   ///
   /// Leverages [setURLSchemeHandler](https://developer.apple.com/documentation/webkit/wkwebviewconfiguration/2875766-seturlschemehandler) on macOS,
   /// [AddWebResourceRequestedFilter](https://docs.microsoft.com/en-us/dotnet/api/microsoft.web.webview2.core.corewebview2.addwebresourcerequestedfilter?view=webview2-dotnet-1.0.774.44) on Windows
-  /// and [webkit-web-context-register-uri-scheme](https://webkitgtk.org/reference/webkit2gtk/stable/WebKitWebContext.html#webkit-web-context-register-uri-scheme) on Linux.
+  /// and [webkit_web_context_register_uri_scheme](https://webkitgtk.org/reference/webkit2gtk/stable/method.WebContext.register_uri_scheme.html) on Linux.
   ///
   /// # Arguments
   ///
@@ -2235,6 +2473,34 @@ tauri::Builder::default()
   }
 
   /// Builds the application.
+  ///
+  /// This creates the underlying webview runtime (the event loop), registers the core plugins and
+  /// initializes everything defined on the builder, but it does not start the application:
+  /// call [`App::run`] or [`App::run_return`] on the returned value to do so, or use [`Self::run`]
+  /// to do both at once.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the application cannot be initialized, in particular when:
+  ///
+  /// - the webview runtime (event loop) cannot be created, for instance when it is created outside
+  ///   the main thread, when the display server cannot be reached or when the WebView2 runtime is
+  ///   missing on Windows;
+  /// - the `app > security > assetProtocol > scope` patterns in the configuration are invalid;
+  /// - the app menu defined with [`Self::menu`] cannot be created;
+  /// - the tray icon defined in the configuration cannot be created;
+  /// - a plugin fails to initialize, i.e. its [`Plugin::initialize`](crate::plugin::Plugin::initialize)
+  ///   hook returns an error, which is also the case when a plugin is registered twice.
+  ///
+  /// # Examples
+  ///
+  /// ```rust,no_run
+  /// tauri::Builder::default()
+  ///   // on an actual app, remove the string argument
+  ///   .build(tauri::generate_context!("test/fixture/src-tauri/tauri.conf.json"))
+  ///   .expect("error while building tauri application")
+  ///   .run(|_app_handle, _event| {});
+  /// ```
   #[allow(clippy::type_complexity, unused_mut)]
   #[cfg_attr(
     feature = "tracing",
@@ -2248,12 +2514,17 @@ tauri::Builder::default()
       }));
     }
 
+    let config = context.config();
+    self
+      .runtime_init_attrs
+      .apply_config(config)
+      .map_err(crate::Error::from)?;
+
     let manager = Arc::new(AppManager::with_handlers(
       context,
-      self.plugins,
       self.invoke_handler,
       self.on_page_load,
-      #[cfg(any(target_os = "macos", target_os = "ios"))]
+      self.on_permission_request,
       self.on_web_content_process_terminate,
       self.uri_scheme_protocols,
       self.state,
@@ -2283,7 +2554,16 @@ tauri::Builder::default()
       None
     };
 
-    let runtime_args = RuntimeInitArgs {
+    let mut custom_schemes = vec!["ipc".to_string(), "tauri".to_string()];
+    #[cfg(feature = "isolation")]
+    if let crate::pattern::Pattern::Isolation { schema, .. } = &*manager.pattern {
+      custom_schemes.push(schema.clone());
+    }
+
+    let runtime_args = Self::build_runtime_init_args(
+      &manager.config.identifier,
+      custom_schemes,
+      self.runtime_init_attrs,
       #[cfg(any(
         target_os = "linux",
         target_os = "dragonfly",
@@ -2292,12 +2572,11 @@ tauri::Builder::default()
         target_os = "openbsd"
       ))]
       app_id,
-
       #[cfg(windows)]
-      msg_hook: {
+      {
         let menus = manager.menu.menus.clone();
-        Some(Box::new(move |msg| {
-          use windows::Win32::UI::WindowsAndMessaging::{TranslateAcceleratorW, HACCEL, MSG};
+        Some(Box::new(move |msg: *const std::ffi::c_void| {
+          use windows::Win32::UI::WindowsAndMessaging::{HACCEL, MSG, TranslateAcceleratorW};
           unsafe {
             let msg = msg as *const MSG;
             for menu in menus.lock().unwrap().values() {
@@ -2312,7 +2591,7 @@ tauri::Builder::default()
           }
         }))
       },
-    };
+    );
 
     // The env var must be set before the Runtime is created so that GetAvailableBrowserVersionString picks it up.
     #[cfg(windows)]
@@ -2320,16 +2599,131 @@ tauri::Builder::default()
       if let crate::utils::config::WebviewInstallMode::FixedRuntime { path } =
         &manager.config.bundle.windows.webview_install_mode
       {
-        if let Some(exe_dir) = crate::utils::platform::current_exe()
-          .ok()
-          .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-        {
-          std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", exe_dir.join(path));
+        // In development the runtime is not copied next to the executable,
+        // so resolve it from the directory the configured path is relative to.
+        #[cfg(dev)]
+        let base_dir = manager.config_parent().cloned();
+        #[cfg(not(dev))]
+        let base_dir: Option<std::path::PathBuf> = None;
+
+        let base_dir = base_dir.or_else(|| {
+          crate::utils::platform::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+        });
+
+        if let Some(base_dir) = base_dir {
+          unsafe {
+            std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", base_dir.join(path));
+          }
         } else {
           #[cfg(debug_assertions)]
           eprintln!(
             "failed to resolve resource directory; fallback to the installed Webview2 runtime."
           );
+        }
+      }
+    }
+
+    // GStreamer only scans directories listed in `GST_PLUGIN_PATH`, and WebKit
+    // inherits the environment when it spawns its web and media processes, so
+    // this must happen before the Runtime is created.
+    //
+    // The plugin reads the requested file itself, without going through the
+    // asset protocol handler, so it is only made reachable for apps that
+    // enabled the asset protocol.
+    #[cfg(target_os = "linux")]
+    {
+      // `assetProtocol > enable` is not part of the embedded config, the
+      // Cargo feature it requires is what turns the protocol on.
+      if cfg!(feature = "protocol-asset") {
+        // Only binaries installed by a package have the plugin next to them.
+        // Anywhere else `../lib` is not ours, e.g. a binary in `/tmp/x` would
+        // load plugins from `/tmp/lib`, which any local user can create.
+        let is_packaged = matches!(
+          crate::utils::platform::bundle_type(),
+          Some(
+            crate::utils::config::BundleType::Deb
+              | crate::utils::config::BundleType::Rpm
+              | crate::utils::config::BundleType::Pacman
+          )
+        );
+        let plugin_dir = if is_packaged {
+          crate::utils::platform::current_exe().ok().and_then(|exe| {
+            let lib_dir = exe.parent()?.join("../lib");
+            // Mirrors the directory the bundler installs the plugin into:
+            // `<prefix>/lib/<product name>/gstreamer-1.0`. The bundler falls back
+            // to the crate name when `productName` is unset, which is also what
+            // the executable is named, so try both.
+            [
+              manager.config.product_name.clone(),
+              exe.file_name().map(|n| n.to_string_lossy().into_owned()),
+            ]
+            .into_iter()
+            .flatten()
+            .map(|name| lib_dir.join(name).join("gstreamer-1.0"))
+            .find(|dir| dir.is_dir())
+          })
+        } else if cfg!(dev) {
+          // Development binaries load the plugin straight from the directory
+          // the CLI downloads it to, so a plain `cargo run` works too once
+          // `tauri dev` or `tauri build` fetched it. Must match the bundler's
+          // `gst_plugin::cache_dir`.
+          dirs::cache_dir()
+            .map(|cache_dir| {
+              cache_dir
+                .join("tauri")
+                .join("gstreamer-1.0")
+                .join(std::env::consts::ARCH)
+            })
+            .filter(|dir| dir.is_dir())
+        } else {
+          None
+        };
+        let current_plugin_path = std::env::var_os("GST_PLUGIN_PATH");
+        if let Some(plugin_dir) = plugin_dir {
+          // Keep the directories the user or a launcher already listed.
+          let mut plugin_path = current_plugin_path
+            .iter()
+            .flat_map(std::env::split_paths)
+            .collect::<Vec<_>>();
+          // `tauri dev` already lists the directory it downloaded the plugin to.
+          if !plugin_path.contains(&plugin_dir) {
+            plugin_path.insert(0, plugin_dir);
+          }
+          if let Ok(plugin_path) = std::env::join_paths(plugin_path) {
+            // SAFETY: the runtime is not created yet, same as the WebView2 variable above.
+            unsafe { std::env::set_var("GST_PLUGIN_PATH", plugin_path) };
+          }
+        } else if is_packaged {
+          #[cfg(debug_assertions)]
+          eprintln!("failed to resolve GStreamer plugin directory; media playback may not work.");
+        } else if cfg!(dev) && current_plugin_path.is_none() {
+          // With a local tools directory the CLI passes the plugin through
+          // `GST_PLUGIN_PATH` instead, so only complain when that is missing too.
+          eprintln!(
+            "the GStreamer plugin for `asset://` media is not downloaded yet, audio and video over `asset://` will not play. Run `tauri dev` or `tauri build` once to fetch it."
+          );
+        }
+
+        // WebKitGTK only hands GStreamer the URI schemes on its own allowlist
+        // plus the ones listed here, so without this `asset://` media is
+        // rejected before the plugin is ever asked. This does not depend on the
+        // directory above: an AppImage has the plugin in the bundled GStreamer
+        // plugin directory instead.
+        let allowed_protocols =
+          std::env::var("WEBKIT_GST_ALLOWED_URI_PROTOCOLS").unwrap_or_default();
+        if !allowed_protocols
+          .split(',')
+          .any(|protocol| protocol.trim().eq_ignore_ascii_case("asset"))
+        {
+          let allowed_protocols = if allowed_protocols.trim().is_empty() {
+            "asset".to_string()
+          } else {
+            format!("{allowed_protocols},asset")
+          };
+          // SAFETY: the runtime is not created yet, same as the WebView2 variable above.
+          unsafe { std::env::set_var("WEBKIT_GST_ALLOWED_URI_PROTOCOLS", allowed_protocols) };
         }
       }
     }
@@ -2343,13 +2737,24 @@ tauri::Builder::default()
     #[cfg(not(any(windows, target_os = "linux")))]
     let mut runtime = R::new(runtime_args)?;
 
+    // Start the deferred resolved-ACL build now that the runtime exists. The builder was set up
+    // (not spawned) at `generate_context!()` time; spawning it here keeps ACL construction off
+    // the startup critical path — it overlaps webview creation and frontend boot — while
+    // guaranteeing no builder thread allocates *during* runtime init. That matters for runtimes
+    // that replace the process allocator in `new` (CEF loads the Chromium framework, swapping
+    // macOS's default malloc zone): an allocation racing the swap corrupts the heap and crashes
+    // at startup. See `RuntimeAuthority::new_async` / `begin_build`.
+    manager.runtime_authority.lock().unwrap().begin_build();
+    #[cfg(target_os = "macos")]
+    runtime.set_activate_ignoring_other_apps(self.activate_ignoring_other_apps);
+
     #[cfg(desktop)]
     {
       // setup menu event handler
       let proxy = runtime.create_proxy();
-      muda::MenuEvent::set_event_handler(Some(move |e: muda::MenuEvent| {
+      muda::MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: muda::MenuEvent| {
         let _ = proxy.send_event(EventLoopMessage::MenuEvent(e.into()));
-      }));
+      })));
 
       // setup tray event handler
       #[cfg(feature = "tray-icon")]
@@ -2364,9 +2769,9 @@ tauri::Builder::default()
     runtime.set_device_event_filter(self.device_event_filter);
 
     let runtime_handle = runtime.handle();
+    manager.set_runtime_handle(runtime_handle.clone());
 
-    #[allow(unused_mut)]
-    let mut app = App {
+    let app = App {
       runtime: Some(runtime),
       setup: Some(self.setup),
       manager: manager.clone(),
@@ -2379,6 +2784,8 @@ tauri::Builder::default()
       },
       ran_setup: false,
     };
+
+    app.register_core_plugins()?;
 
     #[cfg(desktop)]
     if let Some(menu) = self.menu {
@@ -2394,8 +2801,6 @@ tauri::Builder::default()
 
       app.manager.menu.menu_lock().replace(menu);
     }
-
-    app.register_core_plugins()?;
 
     let env = Env::default();
     app.manage(env);
@@ -2418,14 +2823,18 @@ tauri::Builder::default()
     {
       let config = app.config();
       if let Some(tray_config) = &config.app.tray_icon {
-        #[allow(deprecated)]
         let mut tray =
           TrayIconBuilder::with_id(tray_config.id.clone().unwrap_or_else(|| "main".into()))
-            .icon_as_template(tray_config.icon_as_template)
-            .menu_on_left_click(tray_config.menu_on_left_click)
-            .show_menu_on_left_click(tray_config.show_menu_on_left_click);
+            .show_menu_on_left_click(tray_config.show_menu_on_left_click)
+            .show_menu_on_right_click(tray_config.show_menu_on_right_click);
         if let Some(icon) = &app.manager.tray.icon {
-          tray = tray.icon(icon.clone());
+          #[allow(deprecated)]
+          let is_template = tray_config.icon_is_template || tray_config.icon_as_template;
+          tray = if is_template {
+            tray.icon_templated(icon.clone())
+          } else {
+            tray.icon(icon.clone())
+          };
         }
         if let Some(title) = &tray_config.title {
           tray = tray.title(title);
@@ -2433,11 +2842,14 @@ tauri::Builder::default()
         if let Some(tooltip) = &tray_config.tooltip {
           tray = tray.tooltip(tooltip);
         }
+        if let Some(autosave_name) = &tray_config.autosave_name {
+          tray = tray.autosave_name(autosave_name);
+        }
         tray.build(handle)?;
       }
     }
 
-    app.manager.initialize_plugins(handle)?;
+    app.manager.initialize_plugins(handle, self.plugins)?;
 
     Ok(app)
   }
@@ -2487,15 +2899,15 @@ impl<'a, R: Runtime> UriSchemeContext<'a, R> {
 fn init_app_menu<R: Runtime>(menu: &Menu<R>) -> crate::Result<()> {
   menu.inner().init_for_nsapp();
 
-  if let Some(window_menu) = menu.get(crate::menu::WINDOW_SUBMENU_ID) {
-    if let Some(m) = window_menu.as_submenu() {
-      m.set_as_windows_menu_for_nsapp()?;
-    }
+  if let Some(window_menu) = menu.get(crate::menu::WINDOW_SUBMENU_ID)
+    && let Some(m) = window_menu.as_submenu()
+  {
+    m.set_as_windows_menu_for_nsapp()?;
   }
-  if let Some(help_menu) = menu.get(crate::menu::HELP_SUBMENU_ID) {
-    if let Some(m) = help_menu.as_submenu() {
-      m.set_as_help_menu_for_nsapp()?;
-    }
+  if let Some(help_menu) = menu.get(crate::menu::HELP_SUBMENU_ID)
+    && let Some(m) = help_menu.as_submenu()
+  {
+    m.set_as_help_menu_for_nsapp()?;
   }
 
   Ok(())
@@ -2539,13 +2951,15 @@ fn on_event_loop_event<R: Runtime>(
   event: RuntimeRunEvent<EventLoopMessage>,
   manager: &AppManager<R>,
 ) -> RunEvent {
-  if let RuntimeRunEvent::WindowEvent {
+  let closed_window = if let RuntimeRunEvent::WindowEvent {
     label,
     event: RuntimeWindowEvent::Destroyed,
   } = &event
   {
-    manager.on_window_close(label);
-  }
+    manager.on_window_close(label)
+  } else {
+    None
+  };
 
   let event = match event {
     RuntimeRunEvent::Exit => RunEvent::Exit,
@@ -2562,9 +2976,10 @@ fn on_event_loop_event<R: Runtime>(
       event: event.into(),
     },
     RuntimeRunEvent::Ready => {
-      // set the app icon in development
+      // set the app icon in development, unless the app is already running from a bundle
+      // (e.g. the CEF runtime is always bundled in development on macOS) and gets its icon from there
       #[cfg(all(dev, target_os = "macos"))]
-      {
+      if !is_running_from_app_bundle() {
         use objc2::{AllocAnyThread, MainThreadMarker};
         use objc2_app_kit::{NSApplication, NSImage};
         use objc2_foundation::NSData;
@@ -2586,6 +3001,8 @@ fn on_event_loop_event<R: Runtime>(
       match t {
         #[cfg(desktop)]
         EventLoopMessage::MenuEvent(ref e) => {
+          app_handle.manager.menu.dispatch_menu_item_event(e.clone());
+
           for listener in &*app_handle
             .manager
             .menu
@@ -2614,10 +3031,10 @@ fn on_event_loop_event<R: Runtime>(
           }
 
           for (id, listener) in &*app_handle.manager.tray.event_listeners.lock().unwrap() {
-            if e.id() == id {
-              if let Some(tray) = app_handle.tray_by_id(id) {
-                listener(&tray, e.clone());
-              }
+            if e.id() == id
+              && let Some(tray) = app_handle.tray_by_id(id)
+            {
+              listener(&tray, e.clone());
             }
           }
         }
@@ -2626,7 +3043,6 @@ fn on_event_loop_event<R: Runtime>(
       #[allow(unreachable_code)]
       t.into()
     }
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     RuntimeRunEvent::Opened { urls } => RunEvent::Opened { urls },
     #[cfg(target_os = "macos")]
     RuntimeRunEvent::Reopen {
@@ -2638,29 +3054,436 @@ fn on_event_loop_event<R: Runtime>(
     RuntimeRunEvent::SceneRequested { scene, options } => {
       RunEvent::SceneRequested { scene, options }
     }
+    #[cfg(target_os = "android")]
+    RuntimeRunEvent::ActivityRequested {
+      activity_id,
+      activity_name,
+    } => RunEvent::ActivityRequested {
+      activity_id,
+      activity_name,
+    },
     _ => unimplemented!(),
   };
 
-  manager
-    .plugins
-    .lock()
-    .expect("poisoned plugin store")
-    .on_event(app_handle, &event);
+  manager.plugins.on_event(app_handle, &event);
+
+  // hand the event to the listeners registered for this specific window or webview
+  // through `Window::on_window_event` / `Webview::on_webview_event`
+  match &event {
+    RunEvent::WindowEvent {
+      label,
+      event: WindowEvent::Destroyed,
+    } => {
+      // the window is gone for good, so nothing else can arrive for it: its listeners
+      // were detached along with it before running them one last time, so a window
+      // recreated under the same label - by a plugin above, from one of them, or from
+      // another thread - registers into its own list rather than one this sweeps out
+      if let Some(closed) = closed_window {
+        if let Some(listeners) = closed.scoped_event_listeners {
+          listeners.dispatch(&WindowEvent::Destroyed);
+        }
+        // purge the window's Rust listeners only after `tauri://destroyed` was delivered to
+        // them, sparing any a window recreated under the label registered since it was closed
+        manager
+          .listeners()
+          .remove_window_listeners(label, closed.event_listeners_before);
+      }
+    }
+    RunEvent::WindowEvent { label, event } => {
+      manager.window.scoped_event_listeners.dispatch(label, event)
+    }
+    RunEvent::WebviewEvent { label, event } => manager
+      .webview
+      .scoped_event_listeners
+      .dispatch(label, event),
+    _ => {}
+  }
 
   event
 }
 
 #[cfg(test)]
 mod tests {
+  use super::*;
+  use crate::test::{MockRuntime, mock_app};
+
+  fn dispatch_window_event(app: &App<MockRuntime>, label: &str, event: RuntimeWindowEvent) {
+    on_event_loop_event(
+      app.handle(),
+      RuntimeRunEvent::WindowEvent {
+        label: label.into(),
+        event,
+      },
+      app.manager(),
+    );
+  }
+
   #[test]
   fn is_send_sync() {
     crate::test_utils::assert_send::<super::AppHandle>();
     crate::test_utils::assert_sync::<super::AppHandle>();
 
-    #[cfg(feature = "wry")]
-    {
-      crate::test_utils::assert_send::<super::AssetResolver<crate::Wry>>();
-      crate::test_utils::assert_sync::<super::AssetResolver<crate::Wry>>();
-    }
+    crate::test_utils::assert_send::<super::AssetResolver<crate::DynRuntime>>();
+    crate::test_utils::assert_sync::<super::AssetResolver<crate::DynRuntime>>();
   }
+
+  #[test]
+  fn window_event_reaches_scoped_and_global_listeners() {
+    use crate::{
+      test::{mock_builder, mock_context, noop_assets},
+      window::WindowBuilder,
+    };
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+
+    let seen_ = seen.clone();
+    let app = mock_builder()
+      .on_window_event(move |_window, event| {
+        if let WindowEvent::Resized(size) = event {
+          seen_.lock().unwrap().push(("global", *size));
+        }
+      })
+      .build(mock_context(noop_assets()))
+      .unwrap();
+
+    let window = WindowBuilder::new(&app, "main").build().unwrap();
+
+    let seen_ = seen.clone();
+    window.on_window_event(move |event| {
+      if let WindowEvent::Resized(size) = event {
+        seen_.lock().unwrap().push(("scoped", *size));
+      }
+    });
+
+    let size = PhysicalSize::new(800, 600);
+    dispatch_window_event(&app, "main", RuntimeWindowEvent::Resized(size));
+
+    // the global listener runs through the scoped store (registered at window creation),
+    // so it sees events even though it was registered before `Window::on_window_event` existed
+    assert_eq!(
+      *seen.lock().unwrap(),
+      vec![("global", size), ("scoped", size)]
+    );
+  }
+
+  #[test]
+  fn destroyed_reaches_scoped_listeners_and_label_reuse_starts_clean() {
+    use crate::window::WindowBuilder;
+
+    let app = mock_app();
+    let window = WindowBuilder::new(&app, "main").build().unwrap();
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let events_ = events.clone();
+    window.on_window_event(move |event| {
+      let event = match event {
+        WindowEvent::Destroyed => Some(("old", None)),
+        WindowEvent::Focused(focused) => Some(("old", Some(*focused))),
+        _ => None,
+      };
+      if let Some(event) = event {
+        events_.lock().unwrap().push(event);
+      }
+    });
+
+    dispatch_window_event(&app, "main", RuntimeWindowEvent::Destroyed);
+
+    // the listener still sees Destroyed even though the window is already gone
+    // from the manager, and it is dropped right after
+    assert_eq!(*events.lock().unwrap(), vec![("old", None)]);
+    assert!(app.manager().get_window("main").is_none());
+
+    // a window recreated under the same label must not inherit the dead window's listeners
+    let window = WindowBuilder::new(&app, "main").build().unwrap();
+    let events_ = events.clone();
+    window.on_window_event(move |event| {
+      if let WindowEvent::Focused(focused) = event {
+        events_.lock().unwrap().push(("new", Some(*focused)));
+      }
+    });
+
+    dispatch_window_event(&app, "main", RuntimeWindowEvent::Focused(true));
+
+    assert_eq!(
+      *events.lock().unwrap(),
+      vec![("old", None), ("new", Some(true))]
+    );
+  }
+
+  #[test]
+  fn listener_registered_through_a_destroyed_window_is_dropped() {
+    use crate::window::WindowBuilder;
+
+    let app = mock_app();
+    let old = WindowBuilder::new(&app, "main").build().unwrap();
+    dispatch_window_event(&app, "main", RuntimeWindowEvent::Destroyed);
+
+    // a handle that outlived its window must not register a listener that would
+    // fire for the next window reusing the label
+    let count = Arc::new(Mutex::new(0));
+    let count_ = count.clone();
+    old.on_window_event(move |_| *count_.lock().unwrap() += 1);
+
+    let _new = WindowBuilder::new(&app, "main").build().unwrap();
+    dispatch_window_event(&app, "main", RuntimeWindowEvent::Focused(true));
+
+    assert_eq!(*count.lock().unwrap(), 0);
+  }
+
+  #[test]
+  fn window_recreated_from_its_destroyed_listener_keeps_its_listeners() {
+    use crate::{
+      test::{mock_builder, mock_context, noop_assets},
+      window::WindowBuilder,
+    };
+
+    let recreated = Mutex::new(false);
+    let resizes = Arc::new(Mutex::new(0));
+
+    let resizes_ = resizes.clone();
+    let app = mock_builder()
+      .on_window_event(move |window, event| match event {
+        WindowEvent::Destroyed if !std::mem::replace(&mut *recreated.lock().unwrap(), true) => {
+          WindowBuilder::new(window.app_handle(), "main")
+            .build()
+            .unwrap();
+        }
+        WindowEvent::Resized(_) => *resizes_.lock().unwrap() += 1,
+        _ => {}
+      })
+      .build(mock_context(noop_assets()))
+      .unwrap();
+
+    WindowBuilder::new(&app, "main").build().unwrap();
+    dispatch_window_event(&app, "main", RuntimeWindowEvent::Destroyed);
+    assert!(app.manager().get_window("main").is_some());
+
+    dispatch_window_event(
+      &app,
+      "main",
+      RuntimeWindowEvent::Resized(PhysicalSize::new(1, 1)),
+    );
+    assert_eq!(*resizes.lock().unwrap(), 1);
+  }
+
+  #[test]
+  fn window_recreated_from_its_destroyed_listener_keeps_its_rust_event_listeners() {
+    use crate::{
+      Emitter, Listener,
+      test::{mock_builder, mock_context, noop_assets},
+      window::WindowBuilder,
+    };
+
+    let recreated = Mutex::new(false);
+    let old_destroyed = Arc::new(Mutex::new(0));
+    let new_events = Arc::new(Mutex::new(0));
+
+    let new_events_ = new_events.clone();
+    let app = mock_builder()
+      .on_window_event(move |window, event| {
+        if matches!(event, WindowEvent::Destroyed)
+          && !std::mem::replace(&mut *recreated.lock().unwrap(), true)
+        {
+          let new_events = new_events_.clone();
+          WindowBuilder::new(window.app_handle(), "main")
+            .build()
+            .unwrap()
+            .listen("foo", move |_| *new_events.lock().unwrap() += 1);
+        }
+      })
+      .build(mock_context(noop_assets()))
+      .unwrap();
+
+    let old = WindowBuilder::new(&app, "main").build().unwrap();
+    let old_destroyed_ = old_destroyed.clone();
+    old.listen("tauri://destroyed", move |_| {
+      *old_destroyed_.lock().unwrap() += 1
+    });
+
+    dispatch_window_event(&app, "main", RuntimeWindowEvent::Destroyed);
+    // the old window's listeners still saw `tauri://destroyed` before being purged
+    assert_eq!(*old_destroyed.lock().unwrap(), 1);
+
+    app.emit("foo", ()).unwrap();
+    app.emit("tauri://destroyed", ()).unwrap();
+    assert_eq!(*new_events.lock().unwrap(), 1);
+    assert_eq!(*old_destroyed.lock().unwrap(), 1);
+  }
+
+  #[test]
+  fn window_recreated_by_a_plugin_on_destroyed_keeps_its_listeners() {
+    use crate::{
+      plugin::Builder as PluginBuilder,
+      test::{mock_builder, mock_context, noop_assets},
+      window::WindowBuilder,
+    };
+
+    let recreated = Mutex::new(false);
+    let events = Arc::new(Mutex::new(Vec::new()));
+
+    let events_ = events.clone();
+    let app = mock_builder()
+      .plugin(
+        PluginBuilder::<MockRuntime>::new("recreate")
+          .on_event(move |app, event| {
+            if matches!(
+              event,
+              RunEvent::WindowEvent {
+                event: WindowEvent::Destroyed,
+                ..
+              }
+            ) && !std::mem::replace(&mut *recreated.lock().unwrap(), true)
+            {
+              let events = events_.clone();
+              WindowBuilder::new(app, "main")
+                .build()
+                .unwrap()
+                .on_window_event(move |event| events.lock().unwrap().push(format!("{event:?}")));
+            }
+          })
+          .build(),
+      )
+      .build(mock_context(noop_assets()))
+      .unwrap();
+
+    WindowBuilder::new(&app, "main").build().unwrap();
+    dispatch_window_event(&app, "main", RuntimeWindowEvent::Destroyed);
+    assert!(app.manager().get_window("main").is_some());
+
+    // the recreated window neither receives the old window's Destroyed event
+    // nor loses its listeners to it
+    dispatch_window_event(&app, "main", RuntimeWindowEvent::Focused(true));
+    assert_eq!(*events.lock().unwrap(), vec!["Focused(true)"]);
+  }
+
+  #[test]
+  fn closing_a_stale_webview_handle_spares_the_webview_reusing_its_label() {
+    use crate::{webview::WebviewBuilder, window::WindowBuilder};
+
+    let app = mock_app();
+    let window = WindowBuilder::new(&app, "main").build().unwrap();
+    let add_webview = || {
+      window
+        .add_child(WebviewBuilder::new("main-webview", Default::default()))
+        .unwrap()
+    };
+
+    let old = add_webview();
+    old.close().unwrap();
+    let new = add_webview();
+
+    let count = Arc::new(Mutex::new(0));
+    let count_ = count.clone();
+    new.on_webview_event(move |_| *count_.lock().unwrap() += 1);
+
+    // closing the old handle again must not tear down the new webview
+    old.close().unwrap();
+    assert!(app.manager().get_webview("main-webview").is_some());
+
+    on_event_loop_event(
+      app.handle(),
+      RuntimeRunEvent::WebviewEvent {
+        label: "main-webview".into(),
+        event: RuntimeWebviewEvent::DragDrop(DragDropEvent::Leave),
+      },
+      app.manager(),
+    );
+    assert_eq!(*count.lock().unwrap(), 1);
+  }
+
+  #[test]
+  fn webview_event_listeners_are_removed_with_the_window() {
+    use crate::{webview::WebviewBuilder, window::WindowBuilder};
+
+    let app = mock_app();
+    let window = WindowBuilder::new(&app, "main").build().unwrap();
+    let webview = window
+      .add_child(WebviewBuilder::new("main-webview", Default::default()))
+      .unwrap();
+
+    let count = Arc::new(Mutex::new(0));
+    let count_ = count.clone();
+    webview.on_webview_event(move |_| {
+      *count_.lock().unwrap() += 1;
+    });
+
+    let drag_leave = || RuntimeWebviewEvent::DragDrop(DragDropEvent::Leave);
+    on_event_loop_event(
+      app.handle(),
+      RuntimeRunEvent::WebviewEvent {
+        label: "main-webview".into(),
+        event: drag_leave(),
+      },
+      app.manager(),
+    );
+    assert_eq!(*count.lock().unwrap(), 1);
+
+    // webviews have no Destroyed event of their own,
+    // so destroying the parent window tears down their listeners
+    dispatch_window_event(&app, "main", RuntimeWindowEvent::Destroyed);
+
+    on_event_loop_event(
+      app.handle(),
+      RuntimeRunEvent::WebviewEvent {
+        label: "main-webview".into(),
+        event: drag_leave(),
+      },
+      app.manager(),
+    );
+    assert_eq!(*count.lock().unwrap(), 1);
+  }
+
+  #[test]
+  fn close_requested_is_prevented_by_js_listener() {
+    use crate::window::WindowBuilder;
+    use std::sync::mpsc::channel;
+
+    let app = mock_app();
+    let _window = WindowBuilder::new(&app, "main").build().unwrap();
+
+    // without a JS listener the close is not prevented
+    let (tx, rx) = channel();
+    dispatch_window_event(
+      &app,
+      "main",
+      RuntimeWindowEvent::CloseRequested { signal_tx: tx },
+    );
+    assert!(rx.try_recv().is_err());
+
+    // simulate the frontend registering a `tauri://close-requested` listener
+    app.manager().listeners().listen_js(
+      EventName::from_str("tauri://close-requested"),
+      "main-webview",
+      EventTarget::Window {
+        label: "main".into(),
+      },
+      0,
+    );
+
+    let (tx, rx) = channel();
+    dispatch_window_event(
+      &app,
+      "main",
+      RuntimeWindowEvent::CloseRequested { signal_tx: tx },
+    );
+    assert!(matches!(rx.try_recv(), Ok(true)));
+  }
+}
+
+/// Whether the current executable lives inside a macOS application bundle (`*.app/Contents/MacOS`).
+#[cfg(all(dev, target_os = "macos"))]
+fn is_running_from_app_bundle() -> bool {
+  std::env::current_exe()
+    .ok()
+    .and_then(|exe| {
+      exe
+        .parent()
+        .and_then(|macos| macos.parent())
+        .and_then(|contents| contents.parent())
+        .map(|bundle| {
+          bundle.extension().is_some_and(|ext| ext == "app")
+            && exe.parent().is_some_and(|p| p.ends_with("Contents/MacOS"))
+        })
+    })
+    .unwrap_or(false)
 }

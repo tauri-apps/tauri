@@ -3,6 +3,7 @@ members = [
   "crates/tauri",
   "crates/tauri-runtime",
   "crates/tauri-runtime-wry",
+  "crates/tauri-runtime-cef",
   "crates/tauri-macros",
   "crates/tauri-utils",
   "crates/tauri-build",
@@ -14,6 +15,7 @@ members = [
   "crates/tauri-bundler",
   "crates/tauri-macos-sign",
   "crates/tauri-driver",
+  "crates/tauri-examples",
 
   # @tauri-apps/cli rust project
   "packages/cli",
@@ -21,6 +23,7 @@ members = [
   # integration tests
   "crates/tests/restart",
   "crates/tests/acl",
+  "crates/tauri/test/cef-rollback",
 
   # bench
   "bench",
@@ -29,12 +32,13 @@ members = [
   "bench/tests/helloworld/src-tauri",
 
   # examples
+  "examples/cef/src-tauri",
   "examples/file-associations/src-tauri",
   "examples/resources/src-tauri",
   "examples/api/src-tauri",
   "examples/api/src-tauri/tauri-plugin-sample",
 ]
-resolver = "2"
+resolver = "3"
 
 [workspace.package]
 authors = ["Tauri Programme within The Commons Conservancy"]
@@ -42,8 +46,21 @@ homepage = "https://tauri.app/"
 repository = "https://github.com/tauri-apps/tauri"
 categories = ["gui", "web-programming"]
 license = "Apache-2.0 OR MIT"
-edition = "2021"
-rust-version = "1.90"
+edition = "2024"
+rust-version = "1.95"
+
+[workspace.dependencies]
+tauri = { version = "3.0.0-alpha.6", path = "./crates/tauri", default-features = false }
+tauri-runtime = { version = "~3.0.0-alpha.5", path = "./crates/tauri-runtime" }
+tauri-runtime-wry = { version = "~3.0.0-alpha.6", path = "./crates/tauri-runtime-wry", default-features = false }
+tauri-runtime-cef = { version = "~3.0.0-alpha.7", path = "./crates/tauri-runtime-cef", default-features = false }
+tauri-build = { version = "3.0.0-alpha.4", path = "./crates/tauri-build", default-features = false }
+tauri-macros = { version = "~3.0.0-alpha.4", path = "./crates/tauri-macros" }
+tauri-codegen = { version = "~3.0.0-alpha.4", path = "./crates/tauri-codegen" }
+tauri-utils = { version = "~3.0.0-alpha.4", path = "./crates/tauri-utils" }
+tauri-plugin = { version = "3.0.0-alpha.4", path = "./crates/tauri-plugin", default-features = false }
+tauri-bundler = { version = "=3.0.0-alpha.5", path = "./crates/tauri-bundler", default-features = false }
+tauri-macos-sign = { version = "=3.0.0-alpha.3", path = "./crates/tauri-macos-sign" }
 
 # default to small, optimized workspace release binaries
 [profile.release]
@@ -65,10 +82,18 @@ lto = true
 incremental = false
 opt-level = "s"
 
-# Temporary patch to schemars to preserve newlines in docstrings for our reference docs schemas
-# See https://github.com/GREsau/schemars/issues/120 for reference
 [patch.crates-io]
-schemars_derive = { git = 'https://github.com/tauri-apps/schemars.git', branch = 'feat/preserve-description-newlines' }
 tauri = { path = "./crates/tauri" }
 tauri-plugin = { path = "./crates/tauri-plugin" }
 tauri-utils = { path = "./crates/tauri-utils" }
+
+[workspace.lints.clippy]
+# TODO: Update in next PR to keep changes small, see https://github.com/tauri-apps/tauri/pull/16029
+collapsible_if = "allow"
+
+redundant_clone = "warn"
+assigning_clones = "warn"
+or_fun_call = "warn"
+
+[workspace.lints.cargo]
+unused_dependencies = "deny"

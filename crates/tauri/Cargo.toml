@@ -1,9 +1,8 @@
 [package]
 name = "tauri"
-version = "2.11.5"
+version = "3.0.0-alpha.6"
 description = "Make tiny, secure apps for all desktop platforms with Tauri"
 exclude = ["/test", "/.scripts", "CHANGELOG.md", "/target"]
-readme = "README.md"
 links = "Tauri"
 authors.workspace = true
 homepage.workspace = true
@@ -16,7 +15,6 @@ rust-version.workspace = true
 [package.metadata.docs.rs]
 no-default-features = true
 features = [
-  "wry",
   "unstable",
   "custom-protocol",
   "tray-icon",
@@ -27,6 +25,8 @@ features = [
   "specta",
   "dynamic-acl",
   "isolation",
+  # the default target is Linux, where the GTK APIs are only available with a GTK version selected
+  "gtk3",
 ]
 default-target = "x86_64-unknown-linux-gnu"
 targets = [
@@ -36,11 +36,6 @@ targets = [
   "x86_64-linux-android",
   "x86_64-apple-ios",
 ]
-
-[package.metadata.cargo-udeps.ignore]
-normal = ["reqwest"]
-build = ["tauri-build"]
-development = ["quickcheck_macros"]
 
 [dependencies]
 serde_json = { version = "1", features = ["raw_value"] }
@@ -56,16 +51,13 @@ uuid = { version = "1", features = ["v4"], optional = true }
 url = "2"
 anyhow = "1"
 thiserror = "2"
-tauri-runtime = { version = "2.11.3", path = "../tauri-runtime" }
-tauri-macros = { version = "2.6.3", path = "../tauri-macros" }
-tauri-utils = { version = "2.9.3", features = [
-  "resources",
-], path = "../tauri-utils" }
-tauri-runtime-wry = { version = "2.11.4", path = "../tauri-runtime-wry", default-features = false, optional = true }
+tauri-runtime = { workspace = true }
+tauri-macros = { workspace = true }
+tauri-utils = { workspace = true, features = ["resources"] }
 getrandom = "0.3"
 serde_repr = "0.1"
 http = "1"
-dirs = "6"
+dirs = "7"
 percent-encoding = "2"
 raw-window-handle = { version = "0.6", features = ["std"] }
 glob = "0.3"
@@ -75,74 +67,17 @@ serialize-to-javascript = "0.1.2"
 image = { version = "0.25", default-features = false, optional = true }
 http-range = { version = "0.1", optional = true }
 tracing = { version = "0.1", optional = true }
-heck = "0.5"
 log = "0.4.21"
 dunce = "1"
-specta = { version = "^2.0.0-rc.16", optional = true, default-features = false, features = [
+specta = { version = "^2.0.0-rc.25", optional = true, default-features = false, features = [
   "function",
   "derive",
+  "std",
 ] }
 # WARNING: cookie::Cookie is re-exported so bumping this is a breaking change, documented to be done as a minor bump
 cookie = "0.18"
 
-# desktop
-[target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "windows", target_os = "macos"))'.dependencies]
-muda = { version = "0.19", default-features = false, features = [
-  "serde",
-  "gtk",
-] }
-tray-icon = { version = "0.24", default-features = false, features = [
-  "serde",
-  "gtk",
-], optional = true }
-
-# linux
-[target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))'.dependencies]
-gtk = { version = "0.18", features = ["v3_24"] }
-webkit2gtk = { version = "2", features = ["v2_40"], optional = true }
-
-# darwin
-[target.'cfg(target_vendor = "apple")'.dependencies]
-objc2 = "0.6"
-
-# macOS
-[target.'cfg(target_os = "macos")'.dependencies]
-embed_plist = "1.2"
-plist = "1"
-objc2-foundation = { version = "0.3", default-features = false, features = [
-  "std",
-  "NSData",
-  "NSThread",
-] }
-objc2-app-kit = { version = "0.3", default-features = false, features = [
-  "std",
-  "NSApplication",
-  "NSColor",
-  "NSResponder",
-  "NSView",
-  "NSWindow",
-  "NSImage",
-] }
-objc2-web-kit = { version = "0.3", default-features = false, features = [
-  "objc2-app-kit",
-  "WKWebView",
-  "WKWebViewConfiguration",
-  "WKUserContentController",
-] }
-window-vibrancy = "0.6"
-
-# windows
-[target."cfg(windows)".dependencies]
-webview2-com = { version = "0.38", optional = true }
-window-vibrancy = "0.6"
-windows = { version = "0.61", features = [
-  "Win32_Foundation",
-  "Win32_UI",
-  "Win32_UI_WindowsAndMessaging",
-] }
-
-# mobile
-[target.'cfg(any(target_os = "android", all(target_vendor = "apple", not(target_os = "macos"))))'.dependencies]
+# dev server proxy
 bytes = { version = "1", features = ["serde"] }
 reqwest = { version = "0.13", default-features = false, features = [
   "json",
@@ -152,6 +87,58 @@ rustls = { version = "0.23", default-features = false, features = [
   "ring",
 ], optional = true }
 
+# desktop
+[target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "windows", target_os = "macos"))'.dependencies]
+muda = { version = "0.22", default-features = false, features = ["serde"] }
+tray-icon = { version = "0.27", default-features = false, features = [
+  "serde",
+], optional = true }
+
+# linux
+[target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))'.dependencies]
+gtk = { version = "0.19", features = ["v3_24"], optional = true }
+gtk4 = { package = "gtk4", version = "0.11.4", optional = true }
+
+# darwin
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2 = "0.6"
+
+# macOS
+[target.'cfg(target_os = "macos")'.dependencies]
+embed_plist = "1.2"
+plist = "1"
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "NSData",
+  "NSEnumerator",
+  "NSThread",
+] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "NSApplication",
+  "NSColor",
+  "NSResponder",
+  "NSView",
+  "NSWindow",
+  "NSImage",
+] }
+window-vibrancy = "0.8.1"
+
+# windows
+[target."cfg(windows)".dependencies]
+webview2-com = { version = "0.39", optional = true }
+window-vibrancy = "0.8.1"
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_UI",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_System_LibraryLoader",
+  "Win32_Graphics_Gdi",
+] }
+
+# mobile
+[target.'cfg(any(target_os = "android", all(target_vendor = "apple", not(target_os = "macos"))))'.dependencies]
+heck = "0.5"
 # android
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
@@ -159,8 +146,8 @@ jni = "0.21"
 # UIKit, i.e. iOS/tvOS/watchOS/visionOS
 [target.'cfg(all(target_vendor = "apple", not(target_os = "macos")))'.dependencies]
 libc = "0.2"
-swift-rs = "1"
-objc2-ui-kit = { version = "0.3.0", default-features = false, features = [
+swift-rs = "1.0.9"
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
   "UIApplication",
   "UIResponder",
   "UIView",
@@ -169,10 +156,11 @@ objc2-ui-kit = { version = "0.3.0", default-features = false, features = [
 [build-dependencies]
 glob = "0.3"
 heck = "0.5"
-tauri-build = { path = "../tauri-build/", default-features = false, version = "2.6.3" }
-tauri-utils = { path = "../tauri-utils/", version = "2.9.3", features = [
-  "build-2",
-] }
+tauri-utils = { workspace = true, features = ["build"] }
+
+# never built, only here so apps resolve a tauri-build version compatible with this tauri
+[target.'cfg(false)'.build-dependencies]
+tauri-build = { workspace = true }
 
 [dev-dependencies]
 proptest = "1.6.0"
@@ -180,98 +168,49 @@ quickcheck = "1.0.3"
 quickcheck_macros = "1.0.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { path = ".", default-features = false, features = ["wry"] }
+tauri = { path = ".", default-features = false }
 tokio = { version = "1", features = ["full"] }
-cargo_toml = "0.22"
+cargo_toml = "1.0"
 http-range = "0.1.5"
 
 [features]
-default = [
-  "wry",
-  "compression",
-  "common-controls-v6",
-  "dynamic-acl",
-  "x11",
-  "dbus",
-]
-unstable = ["tauri-runtime-wry?/unstable"]
-x11 = ["tauri-runtime-wry?/x11"]
-dbus = ["tauri-runtime-wry?/dbus"]
+default = ["compression", "common-controls-v6", "dynamic-acl"]
+unstable = []
 common-controls-v6 = [
-  "tray-icon?/common-controls-v6",
+  "tray-icon?/muda-common-controls-v6",
   "muda/common-controls-v6",
-  "tauri-runtime-wry?/common-controls-v6",
 ]
-tray-icon = ["dep:tray-icon"]
-tracing = ["dep:tracing", "tauri-macros/tracing", "tauri-runtime-wry?/tracing"]
+# the Linux tray backend defaults to ksni (pure D-Bus StatusNotifierItem), which does not
+# require a GTK version to be selected - see the `linux-libappindicator` feature to opt out.
+tray-icon = ["dep:tray-icon", "tray-icon?/ksni"]
+tracing = ["dep:tracing", "tauri-macros/tracing"]
 test = []
 compression = ["tauri-macros/compression", "tauri-utils/compression"]
-wry = ["webview2-com", "webkit2gtk", "tauri-runtime-wry"]
-# TODO: Remove in v3 - wry does not have this feature anymore
-objc-exception = []
-linux-libxdo = ["tray-icon/libxdo", "muda/libxdo"]
+gtk3 = ["dep:gtk", "muda/gtk3"]
+gtk4 = ["dep:gtk4", "muda/gtk4"]
+# TODO: Remove in v3 - muda does not have this feature anymore
+linux-libxdo = []
+linux-libappindicator = ["tray-icon?/libappindicator"]
 isolation = ["tauri-utils/isolation", "tauri-macros/isolation", "uuid"]
 custom-protocol = ["tauri-macros/custom-protocol"]
 # TODO: Remove these flags in v3 and/or enable them by default behind a mobile flag https://github.com/tauri-apps/tauri/issues/12384
 native-tls = ["reqwest/native-tls"]
 native-tls-vendored = ["reqwest/native-tls-vendored"]
 rustls-tls = ["reqwest/rustls-no-provider", "dep:rustls"]
-devtools = ["tauri-runtime/devtools", "tauri-runtime-wry?/devtools"]
+# the runtime crate (e.g. `tauri-runtime-wry`) must also enable its `devtools` feature
+devtools = ["tauri-runtime/devtools"]
 process-relaunch-dangerous-allow-symlink-macos = [
   "tauri-utils/process-relaunch-dangerous-allow-symlink-macos",
 ]
-macos-private-api = [
-  "tauri-runtime/macos-private-api",
-  "tauri-runtime-wry?/macos-private-api",
-]
-webview-data-url = ["data-url", "tauri-utils/html-manipulation-2"]
+webview-data-url = ["data-url", "tauri-utils/html-manipulation"]
 protocol-asset = ["http-range"]
 config-json5 = ["tauri-macros/config-json5"]
 config-toml = ["tauri-macros/config-toml"]
 image-ico = ["image/ico"]
 image-png = ["image/png"]
-macos-proxy = ["tauri-runtime-wry?/macos-proxy"]
 dynamic-acl = []
 specta = ["dep:specta"]
+url-pattern = ["tauri-utils/url-pattern", "tauri-macros/url-pattern"]
 
-[[example]]
-name = "commands"
-path = "../../examples/commands/main.rs"
-
-[[example]]
-name = "helloworld"
-path = "../../examples/helloworld/main.rs"
-
-[[example]]
-name = "drag"
-path = "../../examples/drag/main.rs"
-
-[[example]]
-name = "multiwebview"
-path = "../../examples/multiwebview/main.rs"
-required-features = ["unstable"]
-
-[[example]]
-name = "multiwindow"
-path = "../../examples/multiwindow/main.rs"
-
-[[example]]
-name = "run-return"
-path = "../../examples/run-return/main.rs"
-
-[[example]]
-name = "splashscreen"
-path = "../../examples/splashscreen/main.rs"
-
-[[example]]
-name = "state"
-path = "../../examples/state/main.rs"
-
-[[example]]
-name = "streaming"
-path = "../../examples/streaming/main.rs"
-
-[[example]]
-name = "isolation"
-path = "../../examples/isolation/main.rs"
-required-features = ["isolation"]
+[lints]
+workspace = true

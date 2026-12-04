@@ -7,12 +7,12 @@
 //
 // foobar_1.2.3_i386.deb   # Actually an ar archive
 //     debian-binary           # Specifies deb format version (2.0 in our case)
-//     control.tar.gz          # Contains files controlling the installation:
+//     control.tar.*           # Contains files controlling the installation:
 //         control                  # Basic package metadata
-//         md5sums                  # Checksums for files in data.tar.gz below
+//         md5sums                  # Checksums for files in data.tar.* below
 //         postinst                 # Post-installation script (optional)
 //         prerm                    # Pre-uninstallation script (optional)
-//     data.tar.gz             # Contains files to be installed:
+//     data.tar.*              # Contains files to be installed:
 //         usr/bin/foobar                            # Binary executable file
 //         usr/share/applications/foobar.desktop     # Desktop file (for apps)
 //         usr/share/icons/hicolor/...               # Icon files (for apps)
@@ -23,23 +23,29 @@
 // metadata, as well as generating the md5sums file.  Currently we do not
 // generate postinst or prerm files.
 
-use super::freedesktop;
+use tauri_utils::config::DebCompression;
+
+use super::{freedesktop, gst_plugin};
 use crate::{
+  Settings,
   bundle::settings::Arch,
   error::{Context, ErrorExt},
-  utils::fs_utils,
-  Settings,
+  utils::{CommandExt, fs_utils},
 };
-use flate2::{write::GzEncoder, Compression};
+use flate2::{Compression, write::GzEncoder};
 use tar::HeaderMode;
 use walkdir::WalkDir;
 
 use std::{
   fs::{self, File, OpenOptions},
   io::{self, Write},
-  os::unix::fs::{MetadataExt, OpenOptionsExt},
+  os::unix::fs::{MetadataExt, OpenOptionsExt, symlink},
   path::{Path, PathBuf},
+  process::Command,
 };
+
+/// The compression used when none is configured.
+const DEFAULT_COMPRESSION: DebCompression = DebCompression::Gzip { level: 6 };
 
 /// Bundles the project.
 /// Returns a vector of PathBuf that shows where the DEB was created.
@@ -77,10 +83,85 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
 
   log::info!(action = "Bundling"; "{} ({})", package_name, package_path.display());
 
-  let (data_dir, _) =
-    generate_data(settings, &package_dir).context("Failed to build data folders and files")?;
+  let (data_dir, _) = generate_data(settings, &package_dir, &settings.deb().desktop_template)
+    .context("Failed to build data folders and files")?;
+  generate_changelog_file(settings, &data_dir)
+    .with_context(|| "Failed to create changelog.gz file")?;
+  copy_gst_plugin(settings, &data_dir)
+    .with_context(|| "Failed to copy the asset GStreamer plugin")?;
   fs_utils::copy_custom_files(&settings.deb().files, &data_dir)
     .context("Failed to copy custom files")?;
+
+  // Handle CEF support when the app embeds a CEF distribution,
+  // using https://github.com/chromiumembedded/cef/blob/master/tools/distrib/linux/README.redistrib.txt as a reference
+  //
+  // Dealing with rpath or LD_LIBRARY_PATH is annoying so we'll somewhat follow the approach of spotify(cef) and electron apps and move the binary out of /usr/bin for now.
+  // This still requires adding $ORIGIN to RUNPATH, which we currently do in tauri-build.
+  if let Some(cef_path) = settings.webview_runtime().cef_distribution() {
+    let share_dir = data_dir.join("usr/share").join(settings.product_name());
+    fs::create_dir_all(&share_dir)?;
+
+    // TODO: we may have to copy all binaries.
+    let main_bin = settings
+      .binaries()
+      .iter()
+      .find(|b| b.main())
+      .expect("one main binary should always exist")
+      .name();
+
+    fs::rename(
+      data_dir.join("usr/bin").join(main_bin),
+      share_dir.join(main_bin),
+    )?;
+
+    symlink(
+      format!("../share/{}/{main_bin}", settings.product_name()),
+      data_dir.join("usr/bin").join(main_bin),
+    )?;
+
+    let cef_files = [
+      // required
+      "libcef.so",
+      "icudtl.dat",
+      "v8_context_snapshot.bin",
+      // required end
+      // "optional" - but not really since we want support for all of this
+      "chrome_100_percent.pak",
+      "chrome_200_percent.pak",
+      "resources.pak",
+      // SwANGLE support
+      "libvk_swiftshader.so",
+      "vk_swiftshader_icd.json",
+      "libvulkan.so.1",
+      // sandbox
+      "chrome-sandbox",
+    ];
+
+    for f in cef_files {
+      let file_dest = share_dir.join(f);
+      fs::copy(cef_path.join(f), &file_dest)?;
+      if f.ends_with(".so") {
+        // since libcef.so is 1.5GB unstripped we will error out if strip fails.
+        Command::new("strip").arg(file_dest).output_ok()?;
+      }
+    }
+    // TODO: Check if/when we need the other lang files
+    let locales = [
+      "en-US.pak",
+      "en-US_FEMININE.pak",
+      "en-US_MASCULINE.pak",
+      "en-US_NEUTER.pak",
+    ];
+
+    let cef_path = cef_path.join("locales");
+    let share_dir = share_dir.join("locales");
+    fs::create_dir_all(&share_dir)?;
+
+    for f in locales {
+      fs::copy(cef_path.join(f), share_dir.join(f))?;
+    }
+    // cef_path and share_dir still point to locales!
+  }
 
   // Generate control files.
   let control_dir = package_dir.join("control");
@@ -95,13 +176,17 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
   create_file_with_data(&debian_binary_path, "2.0\n")
     .context("Failed to create debian-binary file")?;
 
-  // Apply tar/gzip/ar to create the final package file.
-  let control_tar_gz_path =
-    tar_and_gzip_dir(control_dir).with_context(|| "Failed to tar/gzip control directory")?;
-  let data_tar_gz_path =
-    tar_and_gzip_dir(data_dir).with_context(|| "Failed to tar/gzip data directory")?;
+  log::info!(action = "Bundling"; "Creating .deb archive...");
+
+  let compression = settings.deb().compression.unwrap_or(DEFAULT_COMPRESSION);
+
+  // Apply tar/compression/ar to create the final package file.
+  let control_tar_path = tar_and_compress_dir(control_dir, compression)
+    .with_context(|| "Failed to tar/compress control directory")?;
+  let data_tar_path = tar_and_compress_dir(data_dir, compression)
+    .with_context(|| "Failed to tar/compress data directory")?;
   create_archive(
-    vec![debian_binary_path, control_tar_gz_path, data_tar_gz_path],
+    vec![debian_binary_path, control_tar_path, data_tar_path],
     &package_path,
   )
   .with_context(|| "Failed to create package archive")?;
@@ -112,6 +197,7 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
 pub fn generate_data(
   settings: &Settings,
   package_dir: &Path,
+  desktop_template: &Option<PathBuf>,
 ) -> crate::Result<(PathBuf, Vec<freedesktop::Icon>)> {
   // Generate data files.
   let data_dir = package_dir.join("data");
@@ -132,17 +218,14 @@ pub fn generate_data(
 
   let icons = freedesktop::copy_icon_files(settings, &data_dir)
     .with_context(|| "Failed to create icon files")?;
-  freedesktop::generate_desktop_file(settings, &settings.deb().desktop_template, &data_dir)
+  freedesktop::generate_desktop_file(settings, desktop_template, &data_dir)
     .with_context(|| "Failed to create desktop file")?;
-  generate_changelog_file(settings, &data_dir)
-    .with_context(|| "Failed to create changelog.gz file")?;
-
   Ok((data_dir, icons))
 }
 
 /// Generate the Changelog file by compressing, to be stored at /usr/share/doc/package-name/changelog.gz. See
 /// <https://www.debian.org/doc/debian-policy/ch-docs.html#changelog-files-and-release-notes>
-fn generate_changelog_file(settings: &Settings, data_dir: &Path) -> crate::Result<()> {
+pub fn generate_changelog_file(settings: &Settings, data_dir: &Path) -> crate::Result<()> {
   if let Some(changelog_src_path) = &settings.deb().changelog {
     let mut src_file = File::open(changelog_src_path)?;
     let product_name = settings.product_name();
@@ -183,7 +266,7 @@ fn generate_control_file(
         .bundle_identifier()
         .split('.')
         .nth(1)
-        .unwrap_or(settings.bundle_identifier())
+        .unwrap_or_else(|| settings.bundle_identifier())
         .to_string()
     });
 
@@ -331,6 +414,17 @@ fn copy_resource_files(settings: &Settings, data_dir: &Path) -> crate::Result<()
   settings.copy_resources(&resource_dir)
 }
 
+/// Copies the `asset://` GStreamer plugin into its per-app directory in `data_dir`.
+pub fn copy_gst_plugin(settings: &Settings, data_dir: &Path) -> crate::Result<()> {
+  if let Some(plugin) = gst_plugin::download(settings)? {
+    let dest = data_dir
+      .join(gst_plugin::plugin_dir(settings.product_name()))
+      .join(gst_plugin::PLUGIN_FILE_NAME);
+    fs_utils::copy_file(&plugin, &dest)?;
+  }
+  Ok(())
+}
+
 /// Create an empty file at the given path, creating any parent directories as
 /// needed, then write `data` into the file.
 fn create_file_with_data<P: AsRef<Path>>(path: P, data: &str) -> crate::Result<()> {
@@ -360,33 +454,89 @@ fn create_tar_from_dir<P: AsRef<Path>, W: Write>(src_dir: P, dest_file: W) -> cr
     if src_path == src_dir {
       continue;
     }
-    let dest_path = src_path.strip_prefix(src_dir)?;
-    let stat = fs::metadata(src_path)?;
-    let mut header = tar::Header::new_gnu();
-    header.set_metadata_in_mode(&stat, HeaderMode::Deterministic);
-    header.set_mtime(stat.mtime() as u64);
 
-    if entry.file_type().is_dir() {
-      tar_builder.append_data(&mut header, dest_path, &mut io::empty())?;
+    let dest_path = src_path.strip_prefix(src_dir)?;
+
+    let stat_metadata = fs::symlink_metadata(src_path)?;
+    // TODO: This should probably only trigger for the main binary for cef apps
+    if stat_metadata.is_symlink() {
+      let mut header = tar::Header::new_gnu();
+      header.set_metadata_in_mode(&stat_metadata, HeaderMode::Deterministic);
+      header.set_mtime(stat_metadata.mtime() as u64);
+      header.set_entry_type(tar::EntryType::Symlink);
+      let target_path = fs::read_link(src_path)?;
+      tar_builder.append_link(&mut header, dest_path, target_path)?;
     } else {
-      let mut src_file = fs::File::open(src_path)?;
-      tar_builder.append_data(&mut header, dest_path, &mut src_file)?;
+      let stat = fs::metadata(src_path)?;
+      let mut header = tar::Header::new_gnu();
+      header.set_metadata_in_mode(&stat, HeaderMode::Deterministic);
+      header.set_mtime(stat.mtime() as u64);
+      if src_path.ends_with("chrome-sandbox") {
+        header.set_mode(0o4755);
+      }
+
+      if entry.file_type().is_dir() {
+        tar_builder.append_data(&mut header, dest_path, &mut io::empty())?;
+      } else {
+        let mut src_file = fs::File::open(src_path)?;
+        tar_builder.append_data(&mut header, dest_path, &mut src_file)?;
+      }
     }
   }
   let dest_file = tar_builder.into_inner()?;
   Ok(dest_file)
 }
 
-/// Creates a `.tar.gz` file from the given directory (placing the new file
-/// within the given directory's parent directory), then deletes the original
-/// directory and returns the path to the new file.
-fn tar_and_gzip_dir<P: AsRef<Path>>(src_dir: P) -> crate::Result<PathBuf> {
+/// Creates a tar archive from the given directory (placing the new file within
+/// the given directory's parent directory), compressed with the given algorithm,
+/// and returns the path to the new file.
+pub(crate) fn tar_and_compress_dir<P: AsRef<Path>>(
+  src_dir: P,
+  compression: DebCompression,
+) -> crate::Result<PathBuf> {
+  let mut level = compression.level().unwrap_or_default();
+
+  if let Some(min_level) = compression.min_level()
+    && let Some(max_level) = compression.max_level()
+  {
+    let clamped = level.clamp(min_level, max_level);
+    if clamped != level {
+      log::warn!(
+        "deb compression level {level} is outside the range {min_level} - {max_level} supported by this algorithm, clamping to {clamped}"
+      );
+      level = clamped;
+    }
+  }
+
   let src_dir = src_dir.as_ref();
-  let dest_path = src_dir.with_extension("tar.gz");
+  let dest_path = src_dir.with_added_extension(compression.ext());
   let dest_file = fs_utils::create_file(&dest_path)?;
-  let gzip_encoder = GzEncoder::new(dest_file, Compression::default());
-  let gzip_encoder = create_tar_from_dir(src_dir, gzip_encoder)?;
-  let mut dest_file = gzip_encoder.finish()?;
+
+  let mut dest_file = match compression {
+    DebCompression::Xz { .. } => {
+      let encoder = liblzma::write::XzEncoder::new(dest_file, level as u32);
+      let encoder = create_tar_from_dir(src_dir, encoder)?;
+      encoder.finish()?
+    }
+    DebCompression::Zstd { .. } => {
+      let encoder = zstd::stream::Encoder::new(dest_file, level)?;
+      let encoder = create_tar_from_dir(src_dir, encoder)?;
+      encoder.finish()?
+    }
+    DebCompression::Bzip2 { .. } => {
+      let encoder = bzip2::write::BzEncoder::new(dest_file, bzip2::Compression::new(level as u32));
+      let encoder = create_tar_from_dir(src_dir, encoder)?;
+      encoder.finish()?
+    }
+    DebCompression::None => create_tar_from_dir(src_dir, dest_file)?,
+    // gzip, which unknown algorithms also fall back to
+    _ => {
+      let encoder = GzEncoder::new(dest_file, Compression::new(level as u32));
+      let encoder = create_tar_from_dir(src_dir, encoder)?;
+      encoder.finish()?
+    }
+  };
+
   dest_file.flush()?;
   Ok(dest_path)
 }

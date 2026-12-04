@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: MIT
 
 use std::{
-  fs::{create_dir_all, File},
+  fs::{File, create_dir_all},
   io::{Cursor, Read, Write},
   path::Path,
 };
@@ -16,20 +16,21 @@ use zip::ZipArchive;
 
 const BUNDLER_USER_AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"),);
 
-fn generate_github_mirror_url_from_template(github_url: &str) -> Option<String> {
-  std::env::var("TAURI_BUNDLER_TOOLS_GITHUB_MIRROR_TEMPLATE")
-    .ok()
-    .and_then(|template| {
-      let re =
-        Regex::new(r"https://github.com/([^/]+)/([^/]+)/releases/download/([^/]+)/(.*)").unwrap();
-      re.captures(github_url).map(|caps| {
-        template
-          .replace("<owner>", &caps[1])
-          .replace("<repo>", &caps[2])
-          .replace("<version>", &caps[3])
-          .replace("<asset>", &caps[4])
-      })
+fn generate_github_mirror_url_from_template(
+  github_url: &str,
+  template: Option<&str>,
+) -> Option<String> {
+  template.and_then(|template| {
+    let re =
+      Regex::new(r"https://github.com/([^/]+)/([^/]+)/releases/download/([^/]+)/(.*)").unwrap();
+    re.captures(github_url).map(|caps| {
+      template
+        .replace("<owner>", &caps[1])
+        .replace("<repo>", &caps[2])
+        .replace("<version>", &caps[3])
+        .replace("<asset>", &caps[4])
     })
+  })
 }
 
 fn generate_github_mirror_url_from_base(github_url: &str) -> Option<String> {
@@ -47,21 +48,26 @@ fn generate_github_alternative_url(url: &str) -> Option<(ureq::Agent, String)> {
     return None;
   }
 
-  generate_github_mirror_url_from_template(url)
-    .or_else(|| generate_github_mirror_url_from_base(url))
-    .map(|alt_url| {
-      (
-        ureq::Agent::config_builder()
-          .user_agent(BUNDLER_USER_AGENT)
-          .build()
-          .into(),
-        alt_url,
-      )
-    })
+  generate_github_mirror_url_from_template(
+    url,
+    std::env::var("TAURI_BUNDLER_TOOLS_GITHUB_MIRROR_TEMPLATE")
+      .ok()
+      .as_deref(),
+  )
+  .or_else(|| generate_github_mirror_url_from_base(url))
+  .map(|alt_url| {
+    (
+      ureq::Agent::config_builder()
+        .user_agent(BUNDLER_USER_AGENT)
+        .build()
+        .into(),
+      alt_url,
+    )
+  })
 }
 
 fn create_agent_and_url(url: &str) -> (ureq::Agent, String) {
-  generate_github_alternative_url(url).unwrap_or((base_ureq_agent(), url.to_owned()))
+  generate_github_alternative_url(url).unwrap_or_else(|| (base_ureq_agent(), url.to_owned()))
 }
 
 pub(crate) fn base_ureq_agent() -> ureq::Agent {
@@ -97,7 +103,6 @@ pub fn download(url: &str) -> crate::Result<Vec<u8>> {
 #[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub enum HashAlgorithm {
-  #[cfg(target_os = "windows")]
   Sha256,
   Sha1,
 }
@@ -118,7 +123,6 @@ pub fn download_and_verify(
 #[allow(dead_code)]
 pub fn verify_hash(data: &[u8], hash: &str, hash_algorithm: HashAlgorithm) -> crate::Result<()> {
   match hash_algorithm {
-    #[cfg(target_os = "windows")]
     HashAlgorithm::Sha256 => {
       let hasher = sha2::Sha256::new();
       verify_data_with_hasher(data, hash, hasher)
@@ -189,27 +193,27 @@ pub fn extract_zip(data: &[u8], path: &Path) -> crate::Result<()> {
 #[cfg(test)]
 mod tests {
   use super::generate_github_mirror_url_from_template;
-  use std::env;
 
   const GITHUB_ASSET_URL: &str =
     "https://github.com/wixtoolset/wix3/releases/download/wix3112rtm/wix311-binaries.zip";
   const NON_GITHUB_ASSET_URL: &str = "https://someotherwebsite.com/somefile.zip";
 
   #[test]
+  #[serial_test::serial]
   fn test_generate_mirror_url_no_env_var() {
-    env::remove_var("TAURI_BUNDLER_TOOLS_GITHUB_MIRROR_TEMPLATE");
-
-    assert!(generate_github_mirror_url_from_template(GITHUB_ASSET_URL).is_none());
+    assert!(generate_github_mirror_url_from_template(GITHUB_ASSET_URL, None).is_none());
   }
 
   #[test]
+  #[serial_test::serial]
   fn test_generate_mirror_url_non_github_url() {
-    env::set_var(
-      "TAURI_BUNDLER_TOOLS_GITHUB_MIRROR_TEMPLATE",
-      "https://mirror.example.com/<owner>/<repo>/releases/download/<version>/<asset>",
+    assert!(
+      generate_github_mirror_url_from_template(
+        NON_GITHUB_ASSET_URL,
+        Some("https://mirror.example.com/<owner>/<repo>/releases/download/<version>/<asset>"),
+      )
+      .is_none()
     );
-
-    assert!(generate_github_mirror_url_from_template(NON_GITHUB_ASSET_URL).is_none());
   }
 
   struct TestCase {
@@ -218,22 +222,22 @@ mod tests {
   }
 
   #[test]
+  #[serial_test::serial]
   fn test_generate_mirror_url_correctly() {
     let test_cases = vec![
-            TestCase {
-                template: "https://mirror.example.com/<owner>/<repo>/releases/download/<version>/<asset>",
-                expected_url: "https://mirror.example.com/wixtoolset/wix3/releases/download/wix3112rtm/wix311-binaries.zip",
-            },
-            TestCase {
-                template: "https://mirror.example.com/<asset>",
-                expected_url: "https://mirror.example.com/wix311-binaries.zip",
-            },
-        ];
+      TestCase {
+        template: "https://mirror.example.com/<owner>/<repo>/releases/download/<version>/<asset>",
+        expected_url: "https://mirror.example.com/wixtoolset/wix3/releases/download/wix3112rtm/wix311-binaries.zip",
+      },
+      TestCase {
+        template: "https://mirror.example.com/<asset>",
+        expected_url: "https://mirror.example.com/wix311-binaries.zip",
+      },
+    ];
 
     for case in test_cases {
-      env::set_var("TAURI_BUNDLER_TOOLS_GITHUB_MIRROR_TEMPLATE", case.template);
       assert_eq!(
-        generate_github_mirror_url_from_template(GITHUB_ASSET_URL),
+        generate_github_mirror_url_from_template(GITHUB_ASSET_URL, Some(case.template)),
         Some(case.expected_url.to_string())
       );
     }

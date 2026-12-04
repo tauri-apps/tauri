@@ -5,14 +5,14 @@
 
 use super::category::AppCategory;
 use crate::{bundle::platform::target_triple, error::Context, utils::fs_utils};
-pub use tauri_utils::config::WebviewInstallMode;
+pub use tauri_utils::config::{DebCompression, RpmCompression, WebviewInstallMode};
 use tauri_utils::{
   config::{
     BundleType, DeepLinkProtocol, FileAssociation, NSISInstallerMode, NsisCompression,
-    RpmCompression,
+    NsisInstallerTarget,
   },
   platform::Target as TargetPlatform,
-  resources::{external_binaries, ResourcePaths},
+  resources::{ResourcePaths, external_binaries},
 };
 
 use std::{
@@ -38,6 +38,8 @@ pub enum PackageType {
   Rpm,
   /// The Linux AppImage bundle (.AppImage).
   AppImage,
+  /// The Linux Pacman bundle (PKGBUILD)
+  Pacman,
   /// The macOS DMG bundle (.dmg).
   Dmg,
   /// The Updater bundle.
@@ -50,6 +52,7 @@ impl From<BundleType> for PackageType {
       BundleType::Deb => Self::Deb,
       BundleType::Rpm => Self::Rpm,
       BundleType::AppImage => Self::AppImage,
+      BundleType::Pacman => Self::Pacman,
       BundleType::Msi => Self::WindowsMsi,
       BundleType::Nsis => Self::Nsis,
       BundleType::App => Self::MacOsBundle,
@@ -60,7 +63,7 @@ impl From<BundleType> for PackageType {
 
 impl PackageType {
   /// Maps a short name to a PackageType.
-  /// Possible values are "deb", "ios", "msi", "app", "rpm", "appimage", "dmg", "updater".
+  /// Possible values are "deb", "ios", "msi", "app", "rpm", "appimage", "pacman", "dmg", "updater".
   pub fn from_short_name(name: &str) -> Option<PackageType> {
     // Other types we may eventually want to support: apk.
     match name {
@@ -71,6 +74,7 @@ impl PackageType {
       "app" => Some(PackageType::MacOsBundle),
       "rpm" => Some(PackageType::Rpm),
       "appimage" => Some(PackageType::AppImage),
+      "pacman" => Some(PackageType::Pacman),
       "dmg" => Some(PackageType::Dmg),
       "updater" => Some(PackageType::Updater),
       _ => None,
@@ -88,6 +92,7 @@ impl PackageType {
       PackageType::MacOsBundle => "app",
       PackageType::Rpm => "rpm",
       PackageType::AppImage => "appimage",
+      PackageType::Pacman => "pacman",
       PackageType::Dmg => "dmg",
       PackageType::Updater => "updater",
     }
@@ -113,6 +118,7 @@ impl PackageType {
       PackageType::Deb => 0,
       PackageType::Rpm => 0,
       PackageType::AppImage => 0,
+      PackageType::Pacman => 0,
       PackageType::Dmg => 1,
       PackageType::Updater => 2,
     }
@@ -132,6 +138,8 @@ const ALL_PACKAGE_TYPES: &[PackageType] = &[
   PackageType::MacOsBundle,
   #[cfg(target_os = "linux")]
   PackageType::Rpm,
+  #[cfg(target_os = "linux")]
+  PackageType::Pacman,
   #[cfg(target_os = "macos")]
   PackageType::Dmg,
   #[cfg(target_os = "linux")]
@@ -213,6 +221,8 @@ pub struct DebianSettings {
   /// Path to script that will be executed after the package is removed. See
   /// <https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html>
   pub post_remove_script: Option<PathBuf>,
+  /// Compression algorithm and level. Defaults to `Gzip` with level 6.
+  pub compression: Option<DebCompression>,
 }
 
 /// The Linux AppImage bundle settings.
@@ -223,6 +233,10 @@ pub struct AppImageSettings {
   /// Whether to include gstreamer plugins for audio/media support.
   pub bundle_media_framework: bool,
   /// Whether to include the `xdg-open` binary.
+  #[deprecated(
+    since = "2.12.0",
+    note = "Bundling xdg-open in an AppImage does not work and therefore was disabled."
+  )]
   pub bundle_xdg_open: bool,
 }
 
@@ -313,6 +327,102 @@ pub struct IosSettings {
   pub bundle_version: Option<String>,
 }
 
+/// The Linux Pacman bundle settings.
+///
+/// The package license is `bundle > license` (`unknown` when it is not set),
+/// and `bundle > licenseFile` is installed to `/usr/share/licenses/<pkgname>/`.
+/// Must Read https://wiki.archlinux.org/title/PKGBUILD
+#[derive(Clone, Debug, Default)]
+pub struct PacmanSettings {
+  /// The package name.
+  ///
+  /// Defaults to the kebab-cased product name with the `-bin` suffix the AUR requires for
+  /// packages that ship prebuilt binaries, for instance `my-app-bin`.
+  /// When the name ends with `-bin`, the package also provides and conflicts with the name
+  /// without the suffix.
+  ///
+  /// See : <https://wiki.archlinux.org/title/AUR_submission_guidelines#Rules_of_submission>
+  pub pkgname: Option<String>,
+  /// The package release number, to be incremented when the package changes but the app
+  /// version does not, for instance to fix a packaging mistake. Reset it to `1` on new versions.
+  /// Defaults to `1`.
+  ///
+  /// See : <https://wiki.archlinux.org/title/PKGBUILD#pkgrel>
+  pub pkgrel: Option<String>,
+  /// Forces the package to be seen as newer than any previous version with a lower epoch,
+  /// used when the versioning scheme changes. Must not be decreased.
+  ///
+  /// See : <https://wiki.archlinux.org/title/PKGBUILD#epoch>
+  pub epoch: Option<u32>,
+  /// The package maintainer, written to the `# Maintainer:` comment the AUR expects at the top
+  /// of the PKGBUILD, for instance `Jane Doe <jane at example dot com>`.
+  /// Defaults to the app authors.
+  pub maintainer: Option<String>,
+  /// List of softwares that must be installed for the app to build and run.
+  ///
+  /// See : <https://wiki.archlinux.org/title/PKGBUILD#depends>
+  pub depends: Option<Vec<String>>,
+  /// Optional packages that enable additional features of the app, but are not required to run it.
+  /// Each entry is the package name, optionally followed by `: ` and the reason,
+  /// for instance `libappindicator-gtk3: tray icon support`.
+  ///
+  /// See : <https://wiki.archlinux.org/title/PKGBUILD#optdepends>
+  pub optdepends: Option<Vec<String>>,
+  /// Additional packages that are provided by this app.
+  ///
+  /// See : <https://wiki.archlinux.org/title/PKGBUILD#provides>
+  pub provides: Option<Vec<String>>,
+  /// Packages that conflict or cause problems with the app.
+  /// All these packages and packages providing this item will need to be removed
+  ///
+  /// See : <https://wiki.archlinux.org/title/PKGBUILD#conflicts>
+  pub conflicts: Option<Vec<String>>,
+  /// Only use if this app replaces some obsolete packages.
+  /// For example, if you rename any package.
+  ///
+  /// See : <https://wiki.archlinux.org/title/PKGBUILD#replaces>
+  pub replaces: Option<Vec<String>>,
+  /// List of custom files to add to the package.
+  /// Maps the path on the package to the path of the file to include (relative to the current working directory).
+  pub files: HashMap<PathBuf, PathBuf>,
+  /// Path to a custom desktop file Handlebars template.
+  ///
+  /// Available variables: `categories`, `comment` (optional), `exec`, `icon` and `name`.
+  ///
+  /// Default file contents:
+  /// ```text
+  #[doc = include_str!("./linux/freedesktop/main.desktop")]
+  /// ```
+  pub desktop_template: Option<PathBuf>,
+  /// Path to the install script, a bash script that defines any of the `pre_install`,
+  /// `post_install`, `pre_upgrade`, `post_upgrade`, `pre_remove` and `post_remove` functions
+  /// pacman runs when the package is installed, upgraded or removed.
+  /// It is written next to the PKGBUILD as `<pkgname>.install` and must be published with it.
+  ///
+  /// See : <https://wiki.archlinux.org/title/PKGBUILD#install>
+  pub install: Option<PathBuf>,
+  /// Path to the changelog file, shown by `pacman -Qc`.
+  /// It is written next to the PKGBUILD as `<pkgname>.changelog` and must be published with it.
+  ///
+  /// See : <https://wiki.archlinux.org/title/PKGBUILD#changelog>
+  pub changelog: Option<PathBuf>,
+  /// Source of the package to be stored at PKGBUILD.
+  /// PKGBUILD is a bash script, so version can be referred as ${pkgver}
+  ///
+  /// To publish the package to the AUR, upload the generated `.tar.gz` archive and set the
+  /// first entry to its download URL, for instance
+  /// `https://github.com/me/app/releases/download/v${_pkgver}/app_${_pkgver}_x86_64.tar.gz`.
+  /// `${pkgver}` has `-` (and any `:`, `/` or whitespace) replaced with `_`, `${_pkgver}` is the app version as is.
+  /// The first entry is saved under the archive name and its checksum is written to
+  /// `sha512sums_<arch>`. Additional entries are not verified (`SKIP`).
+  /// Defaults to the local archive file name.
+  ///
+  /// The sources are architecture specific (`source_<arch>`), so the PKGBUILDs generated
+  /// for each target architecture can be merged into one that supports all of them by
+  /// combining their `arch`, `source_<arch>` and `sha512sums_<arch>` entries.
+  pub source: Option<Vec<String>>,
+}
+
 /// The macOS bundle settings.
 #[derive(Clone, Debug, Default)]
 pub struct MacOsSettings {
@@ -345,7 +455,7 @@ pub struct MacOsSettings {
   pub exception_domain: Option<String>,
   /// Code signing identity.
   pub signing_identity: Option<String>,
-  /// Whether to wait for notarization to finish and `staple` the ticket onto the app.
+  /// Skip stapling the notarization ticket onto the app and do not wait for notarization to finish.
   ///
   /// Gatekeeper will look for stapled tickets to tell whether your app was notarized without
   /// reaching out to Apple's servers which is helpful in offline environments.
@@ -460,6 +570,14 @@ pub struct WixSettings {
 pub struct NsisSettings {
   /// A custom .nsi template to use.
   pub template: Option<PathBuf>,
+  /// The CPU architecture and character encoding of the installer executable and its NSIS plugins.
+  /// Defaults to `x86-unicode`, a 32-bit Unicode installer.
+  /// `x86-ansi` produces a 32-bit installer whose text is limited to the system's ANSI code page.
+  ///
+  /// The bundled application keeps the architecture selected when building it. For example,
+  /// a 32-bit `x86-unicode` installer can install a 64-bit application; selecting
+  /// `amd64-unicode` makes the installer itself a native 64-bit executable.
+  pub installer_target: NsisInstallerTarget,
   /// The path to a bitmap file to display on the header of installers pages.
   ///
   /// The recommended dimensions are 150px x 57px.
@@ -484,7 +602,7 @@ pub struct NsisSettings {
   /// By default the OS language is used. If the OS language is not in the list of languages, the first language will be used.
   /// To allow the user to select the language, set [`Self::display_language_selector`] to `true`.
   ///
-  /// See <https://github.com/kichik/nsis/tree/9465c08046f00ccb6eda985abbdbf52c275c6c4d/Contrib/Language%20files> for the complete list of languages.
+  /// See <https://github.com/nsis-dev/nsis/tree/master/Contrib/Language%20files> for the complete list of languages.
   pub languages: Option<Vec<String>>,
   /// An key-value pair where the key is the language and the
   /// value is the path to a custom `.nsi` file that holds the translated text for tauri's custom messages.
@@ -515,6 +633,9 @@ pub struct NsisSettings {
   /// - `NSIS_HOOK_POSTINSTALL`: This hook runs after the installer has finished copying all files, setting the registry keys and created shortcuts.
   /// - `NSIS_HOOK_PREUNINSTALL`: This hook runs before removing any files, registry keys and shortcuts.
   /// - `NSIS_HOOK_POSTUNINSTALL`: This hook runs after files, registry keys and shortcuts have been removed.
+  /// - `NSIS_HOOK_PREFINISHPAGE`: This hook is inserted right before the installer's finish page is created,
+  ///   use it to `!undef` or redefine the `MUI_FINISHPAGE_*` defines of that page
+  ///   (e.g. `!undef MUI_FINISHPAGE_RUN` removes the "Run" checkbox).
   ///
   ///
   /// ### Example
@@ -579,11 +700,15 @@ pub struct WindowsSettings {
   pub icon_path: PathBuf,
   /// The installation mode for the Webview2 runtime.
   pub webview_install_mode: WebviewInstallMode,
-  /// Validates a second app installation, blocking the user from installing an older version if set to `false`.
+  /// Whether an older version can be installed when a newer one is already installed.
   ///
-  /// For instance, if `1.2.1` is installed, the user won't be able to install app version `1.2.0` or `1.1.5`.
+  /// For instance, if `1.2.1` is installed and this is set to `false`:
   ///
-  /// /// The default value of this flag is `true`.
+  /// - The MSI installer won't install version `1.2.0` or `1.1.5`.
+  /// - The NSIS installer won't install them over `1.2.1` in silent, passive or update mode.
+  ///   The interactive installer only lets the user install them after uninstalling `1.2.1` first.
+  ///
+  /// The default value of this flag is `true`.
   pub allow_downgrades: bool,
 
   /// Specify a custom command to sign the binaries.
@@ -603,6 +728,13 @@ pub struct WindowsSettings {
   /// if the user's WebView2 is older than this version,
   /// the installer will try to trigger a WebView2 update.
   pub minimum_webview2_version: Option<String>,
+  /// Whether to bundle the Visual C++ runtime DLLs alongside the application.
+  ///
+  /// This can be particularly useful when the application includes sidecars or DLLs that do not
+  /// statically link the Visual C++ runtime and require the runtime DLLs at runtime, and users
+  /// should not be required to install the Visual C++ Redistributable. This can also be useful
+  /// when `static_vc_runtime` is set to `false`.
+  pub bundle_vc_runtime: bool,
 }
 
 impl WindowsSettings {
@@ -629,7 +761,70 @@ mod _default {
         allow_downgrades: true,
         sign_command: None,
         minimum_webview2_version: None,
+        bundle_vc_runtime: false,
       }
+    }
+  }
+}
+
+/// The webview runtime linked into the application, which decides the runtime-specific files the bundler ships.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum WebviewRuntime {
+  /// [wry](https://github.com/tauri-apps/wry): the system webview, backed by webkit2gtk on Linux and WebView2 on Windows.
+  ///
+  /// The AppImage ships the webkit2gtk helper processes, and the Windows installers
+  /// install WebView2 as configured by [`WindowsSettings::webview_install_mode`].
+  #[default]
+  Wry,
+  /// The Chromium Embedded Framework, shipped with the application.
+  ///
+  /// The macOS helper apps are always created: they are per-app,
+  /// and CEF launches them by path from inside the bundle.
+  Cef {
+    /// The CEF binary distribution to copy into the bundle.
+    ///
+    /// `None` for an app on a shared runtime, which loads CEF at run time from outside its bundle:
+    /// nothing of the distribution ships.
+    distribution: Option<PathBuf>,
+    /// The build of the executable of the macOS helper apps, see [`CefHelperSettings`].
+    ///
+    /// Required when bundling for macOS, `None` for the other targets, which have no helper apps.
+    helper: Option<CefHelperSettings>,
+  },
+  /// A runtime the bundler has no specific support for; nothing runtime-specific is shipped.
+  Other,
+}
+
+impl WebviewRuntime {
+  /// Whether the runtime relies on WebView2 on Windows.
+  ///
+  /// The Windows installers only install WebView2 and enforce its minimum version for such runtimes.
+  pub fn uses_webview2(&self) -> bool {
+    match self {
+      Self::Wry => true,
+      Self::Cef { .. } | Self::Other => false,
+    }
+  }
+
+  /// The CEF binary distribution to copy into the bundle, when the application embeds CEF.
+  pub fn cef_distribution(&self) -> Option<&Path> {
+    match self {
+      Self::Cef {
+        distribution,
+        helper: _,
+      } => distribution.as_deref(),
+      Self::Wry | Self::Other => None,
+    }
+  }
+
+  /// The build of the executable of the macOS CEF helper apps, when the application uses CEF.
+  pub fn cef_helper(&self) -> Option<&CefHelperSettings> {
+    match self {
+      Self::Cef {
+        distribution: _,
+        helper,
+      } => helper.as_ref(),
+      Self::Wry | Self::Other => None,
     }
   }
 }
@@ -700,6 +895,8 @@ pub struct BundleSettings {
   pub deep_link_protocols: Option<Vec<DeepLinkProtocol>>,
   /// Debian-specific settings.
   pub deb: DebianSettings,
+  /// Pacman-specific settings.
+  pub pacman: PacmanSettings,
   /// AppImage-specific settings.
   pub appimage: AppImageSettings,
   /// Rpm-specific settings.
@@ -714,6 +911,28 @@ pub struct BundleSettings {
   pub updater: Option<UpdaterSettings>,
   /// Windows-specific settings.
   pub windows: WindowsSettings,
+  /// The webview runtime linked into the application. Defaults to [`WebviewRuntime::Wry`].
+  pub webview_runtime: WebviewRuntime,
+}
+
+/// The build of the executable of the macOS CEF helper apps.
+///
+/// The bundler carries the helper's Rust source and compiles it with cargo at
+/// bundle time, for the target being bundled only.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CefHelperSettings {
+  /// Directory of the exact resolved `cef` crate used by the application.
+  /// This preserves registry, Git, and local patches in the helper build.
+  pub cef_crate_path: PathBuf,
+  /// Directory of the exact resolved `cef-dll-sys` crate used by the application.
+  pub cef_dll_sys_crate_path: PathBuf,
+  /// `CEF_PATH` for the helper's build: where `cef-dll-sys` resolves the CEF
+  /// binary distribution from, downloading into it when missing. The value
+  /// the app was built with, so the helper's build finds the app's
+  /// distribution instead of downloading its own.
+  pub cef_path: PathBuf,
+  /// Directory the helper crate is laid out and built in.
+  pub build_dir: PathBuf,
 }
 
 /// A binary to bundle.
@@ -807,6 +1026,9 @@ pub struct Settings {
   package_types: Option<Vec<PackageType>>,
   /// the directory where the bundles will be placed.
   project_out_directory: PathBuf,
+  /// the directory holding the project's `tauri.conf.json`, if the caller knows
+  /// it. `None` when the bundler is driven by something other than the CLI.
+  tauri_dir: Option<PathBuf>,
   /// the directory to place tools used by the bundler,
   /// if `None`, tools are placed in the current user's platform-specific cache directory.
   local_tools_directory: Option<PathBuf>,
@@ -822,13 +1044,15 @@ pub struct Settings {
   target: String,
   /// Whether to disable code signing during the bundling process.
   no_sign: bool,
+  /// Whether to patch the main binary with bundle type information.
+  binary_patching: bool,
 }
 
 /// A builder for [`Settings`].
-#[derive(Default)]
 pub struct SettingsBuilder {
   log_level: Option<log::Level>,
   project_out_directory: Option<PathBuf>,
+  tauri_dir: Option<PathBuf>,
   package_types: Option<Vec<PackageType>>,
   package_settings: Option<PackageSettings>,
   bundle_settings: BundleSettings,
@@ -836,12 +1060,32 @@ pub struct SettingsBuilder {
   target: Option<String>,
   local_tools_directory: Option<PathBuf>,
   no_sign: bool,
+  binary_patching: bool,
+}
+
+impl Default for SettingsBuilder {
+  fn default() -> Self {
+    Self {
+      log_level: None,
+      project_out_directory: None,
+      tauri_dir: None,
+      package_types: None,
+      package_settings: None,
+      bundle_settings: BundleSettings::default(),
+      binaries: Vec::new(),
+      target: None,
+      local_tools_directory: None,
+      no_sign: false,
+      // Binary patching is on by default; disabled via `--no-binary-patching`.
+      binary_patching: true,
+    }
+  }
 }
 
 impl SettingsBuilder {
   /// Creates the default settings builder.
   pub fn new() -> Self {
-    Default::default()
+    Self::default()
   }
 
   /// Sets the project output directory. It's used as current working directory.
@@ -850,6 +1094,16 @@ impl SettingsBuilder {
     self
       .project_out_directory
       .replace(path.as_ref().to_path_buf());
+    self
+  }
+
+  /// Sets the tauri directory, i.e. the one holding `tauri.conf.json`.
+  ///
+  /// Optional: the bundler works without it, and the formats that can use it
+  /// leave the corresponding value out when it is not set.
+  #[must_use]
+  pub fn tauri_dir<P: AsRef<Path>>(mut self, path: P) -> Self {
+    self.tauri_dir.replace(path.as_ref().to_path_buf());
     self
   }
 
@@ -912,6 +1166,13 @@ impl SettingsBuilder {
     self
   }
 
+  /// Sets whether to patch the main binary with bundle type information. Defaults to `true`.
+  #[must_use]
+  pub fn binary_patching(mut self, binary_patching: bool) -> Self {
+    self.binary_patching = binary_patching;
+    self
+  }
+
   /// Builds a Settings from the CLI args.
   ///
   /// Package settings will be read from Cargo.toml.
@@ -942,6 +1203,7 @@ impl SettingsBuilder {
       project_out_directory: self
         .project_out_directory
         .ok_or_else(|| crate::Error::GenericError("out directory is required".into()))?,
+      tauri_dir: self.tauri_dir,
       local_tools_directory: self.local_tools_directory,
       binaries: self.binaries,
       bundle_settings: BundleSettings {
@@ -956,6 +1218,7 @@ impl SettingsBuilder {
       target_platform,
       target,
       no_sign: self.no_sign,
+      binary_patching: self.binary_patching,
     })
   }
 }
@@ -974,6 +1237,12 @@ impl Settings {
   /// Returns the directory where the bundle should be placed.
   pub fn project_out_directory(&self) -> &Path {
     &self.project_out_directory
+  }
+
+  /// Returns the tauri directory (the one holding `tauri.conf.json`), if the
+  /// caller provided it.
+  pub fn tauri_dir(&self) -> Option<&Path> {
+    self.tauri_dir.as_deref()
   }
 
   /// Returns the target triple.
@@ -1044,21 +1313,13 @@ impl Settings {
   pub fn binary_path(&self, binary: &BundleBinary) -> PathBuf {
     let target_os = self.target_platform();
 
-    let mut path = self.project_out_directory.join(binary.name());
+    let path = self.project_out_directory.join(binary.name());
 
     if matches!(target_os, TargetPlatform::Windows) {
-      // Append the `.exe` extension without overriding the existing extensions
-      let extension = if let Some(extension) = path.extension() {
-        let mut extension = extension.to_os_string();
-        extension.push(".exe");
-        extension
-      } else {
-        "exe".into()
-      };
-      path.set_extension(extension);
-    };
-
-    path
+      path.with_added_extension("exe")
+    } else {
+      path
+    }
   }
 
   /// Returns the list of binaries to bundle.
@@ -1081,12 +1342,17 @@ impl Settings {
     let platform_types = match target_os {
       TargetPlatform::MacOS => vec![PackageType::MacOsBundle, PackageType::Dmg],
       TargetPlatform::Ios => vec![PackageType::IosBundle],
-      TargetPlatform::Linux => vec![PackageType::Deb, PackageType::Rpm, PackageType::AppImage],
+      TargetPlatform::Linux => vec![
+        PackageType::Deb,
+        PackageType::Rpm,
+        PackageType::AppImage,
+        PackageType::Pacman,
+      ],
       TargetPlatform::Windows => vec![PackageType::WindowsMsi, PackageType::Nsis],
       os => {
         return Err(crate::Error::GenericError(format!(
           "Native {os} bundles not yet supported."
-        )))
+        )));
       }
     };
 
@@ -1271,6 +1537,10 @@ impl Settings {
   pub fn deb(&self) -> &DebianSettings {
     &self.bundle_settings.deb
   }
+  /// Returns the pacman settings.
+  pub fn pacman(&self) -> &PacmanSettings {
+    &self.bundle_settings.pacman
+  }
 
   /// Returns the appimage settings.
   pub fn appimage(&self) -> &AppImageSettings {
@@ -1297,9 +1567,43 @@ impl Settings {
     &self.bundle_settings.macos
   }
 
+  /// Returns the bundle settings.
+  pub fn bundle_settings(&self) -> &BundleSettings {
+    &self.bundle_settings
+  }
+
   /// Returns the Windows settings.
   pub fn windows(&self) -> &WindowsSettings {
     &self.bundle_settings.windows
+  }
+
+  /// Returns the webview runtime linked into the application.
+  pub fn webview_runtime(&self) -> &WebviewRuntime {
+    &self.bundle_settings.webview_runtime
+  }
+
+  /// The WebView2 installation step of the Windows installers.
+  ///
+  /// This is the configured [`WindowsSettings::webview_install_mode`] when the runtime uses WebView2,
+  /// and [`WebviewInstallMode::Skip`] otherwise.
+  pub fn webview_install_mode(&self) -> WebviewInstallMode {
+    if self.webview_runtime().uses_webview2() {
+      self.windows().webview_install_mode.clone()
+    } else {
+      WebviewInstallMode::Skip
+    }
+  }
+
+  /// The minimum WebView2 version enforced by the Windows installers.
+  ///
+  /// This is the configured [`WindowsSettings::minimum_webview2_version`] when the runtime uses WebView2,
+  /// and `None` otherwise.
+  pub fn minimum_webview2_version(&self) -> Option<&str> {
+    if self.webview_runtime().uses_webview2() {
+      self.windows().minimum_webview2_version.as_deref()
+    } else {
+      None
+    }
   }
 
   /// Returns the Updater settings.
@@ -1315,5 +1619,15 @@ impl Settings {
   /// Set whether to skip signing.
   pub fn set_no_sign(&mut self, no_sign: bool) {
     self.no_sign = no_sign;
+  }
+
+  /// Whether the main binary is patched with bundle type information.
+  pub fn binary_patching(&self) -> bool {
+    self.binary_patching
+  }
+
+  /// Set whether to patch the main binary with bundle type information.
+  pub fn set_binary_patching(&mut self, binary_patching: bool) {
+    self.binary_patching = binary_patching;
   }
 }

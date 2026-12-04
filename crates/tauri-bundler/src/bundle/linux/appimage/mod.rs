@@ -7,15 +7,24 @@ use std::{
   path::{Path, PathBuf},
 };
 
-use crate::Settings;
+use crate::{Settings, bundle::settings::WebviewRuntime};
 
 mod linuxdeploy;
+mod sharun_cef;
 
+// TODO: Consider auto fallback to linuxdeploy on unsupported systems.
 pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
-  linuxdeploy::bundle_project(settings)
+  // A CEF app takes the sharun path whether it embeds the runtime or resolves
+  // one from a shared store at launch: either way it needs Chromium's host
+  // dependencies deployed, which linuxdeploy's GTK path does not provide.
+  if matches!(settings.webview_runtime(), WebviewRuntime::Cef { .. }) {
+    sharun_cef::bundle_project(settings)
+  } else {
+    linuxdeploy::bundle_project(settings)
+  }
 }
 
-fn write_and_make_executable(path: &Path, data: Vec<u8>) -> std::io::Result<()> {
+fn write_and_make_executable(path: &Path, data: &[u8]) -> std::io::Result<()> {
   use std::os::unix::fs::PermissionsExt;
 
   fs::write(path, data)?;

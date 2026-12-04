@@ -7,6 +7,8 @@
 pub(crate) mod plugin;
 mod webview_window;
 
+#[cfg(desktop)]
+use tauri_runtime::dpi::Rect;
 pub use webview_window::{WebviewWindow, WebviewWindowBuilder};
 
 /// Cookie crate used for [`Webview::set_cookie`] and [`Webview::delete_cookie`].
@@ -17,57 +19,74 @@ pub use webview_window::{WebviewWindow, WebviewWindowBuilder};
 pub use cookie;
 use http::HeaderMap;
 use serde::Serialize;
-use tauri_macros::default_runtime;
-pub use tauri_runtime::webview::{NewWindowFeatures, PageLoadEvent, ScrollBarStyle};
+
+pub use tauri_runtime::webview::{
+  InitializationScript, NewWindowFeatures, PageLoadEvent, PermissionKind, PermissionResponse,
+  ScrollBarStyle, WebContentProcessTermination, WebContentProcessTerminationReason,
+};
 // Remove this re-export in v3
 pub use tauri_runtime::Cookie;
+use tauri_runtime::{
+  WebviewDispatch,
+  webview::{DetachedWebview, PendingWebview, WebviewAttributes},
+};
 #[cfg(desktop)]
 use tauri_runtime::{
-  dpi::{PhysicalPosition, PhysicalSize, Position, Size},
   WindowDispatch,
-};
-use tauri_runtime::{
-  webview::{DetachedWebview, InitializationScript, PendingWebview, WebviewAttributes},
-  WebviewDispatch,
+  dpi::{PhysicalPosition, PhysicalSize, Position, Size},
 };
 pub use tauri_utils::config::Color;
-use tauri_utils::config::{BackgroundThrottlingPolicy, WebviewUrl, WindowConfig};
+use tauri_utils::config::{BackgroundThrottlingPolicy, OnNewWindow, WebviewUrl, WindowConfig};
 pub use url::Url;
 
 use crate::{
+  AppHandle, Emitter, Event, EventId, EventLoopMessage, EventName, Listener, Manager,
+  ResourceTable, Runtime, Window,
   app::{UriSchemeResponder, WebviewEvent},
   event::{EmitArgs, EventTarget},
   ipc::{
     CallbackFn, CommandArg, CommandItem, CommandScope, GlobalScope, Invoke, InvokeBody,
     InvokeError, InvokeMessage, InvokeResolver, Origin, OwnedInvokeResponder, ScopeObject,
   },
-  manager::AppManager,
+  manager::{AppManager, scoped_listener::Listeners},
   path::SafePathBuf,
   sealed::{ManagerBase, RuntimeOrDispatch},
-  AppHandle, Emitter, Event, EventId, EventLoopMessage, EventName, Listener, Manager,
-  ResourceTable, Runtime, Window,
 };
 
+#[cfg(desktop)]
+use std::sync::atomic::AtomicUsize;
 use std::{
   borrow::Cow,
   hash::{Hash, Hasher},
   path::{Path, PathBuf},
-  sync::{Arc, Mutex, MutexGuard},
+  sync::{Arc, Mutex, MutexGuard, Weak},
 };
 
 pub(crate) type WebResourceRequestHandler =
   dyn Fn(http::Request<Vec<u8>>, &mut http::Response<Cow<'static, [u8]>>) + Send + Sync;
 pub(crate) type NavigationHandler = dyn Fn(&Url) -> bool + Send;
-pub(crate) type NewWindowHandler<R> = dyn Fn(Url, NewWindowFeatures) -> NewWindowResponse<R> + Send;
+pub(crate) type NewWindowHandler<R> = dyn Fn(Url, tauri_runtime::webview::NewWindowFeatures<EventLoopMessage, R>) -> NewWindowResponse<R>
+  + Send
+  + Sync;
 pub(crate) type UriSchemeProtocolHandler =
   Box<dyn Fn(&str, http::Request<Vec<u8>>, UriSchemeResponder) + Send + Sync>;
 pub(crate) type OnPageLoad<R> = dyn Fn(Webview<R>, PageLoadPayload<'_>) + Send + Sync + 'static;
 pub(crate) type OnDocumentTitleChanged<R> = dyn Fn(Webview<R>, String) + Send + 'static;
 pub(crate) type DownloadHandler<R> = dyn Fn(Webview<R>, DownloadEvent<'_>) -> bool + Send + Sync;
+pub(crate) type PermissionRequestHandler<R> =
+  dyn Fn(Webview<R>, PermissionKind) -> PermissionResponse + Send + Sync + 'static;
 
 #[derive(Clone, Serialize)]
 pub(crate) struct CreatedEvent {
   pub(crate) label: String,
+}
+
+fn is_url_for_custom_protocol(current_url: &Url, protocol: &str, protocol_url: &Url) -> bool {
+  if protocol_url.scheme() == protocol {
+    current_url.scheme() == protocol
+  } else {
+    current_url.scheme() == protocol_url.scheme() && current_url.domain() == protocol_url.domain()
+  }
 }
 
 /// Download event for the [`WebviewBuilder#method.on_download`] hook.
@@ -145,93 +164,42 @@ pub struct InvokeRequest {
   pub invoke_key: String,
 }
 
-/// The platform webview handle. Accessed with [`Webview#method.with_webview`];
-#[cfg(feature = "wry")]
-#[cfg_attr(docsrs, doc(cfg(feature = "wry")))]
-pub struct PlatformWebview(tauri_runtime_wry::Webview);
+/// The platform webview handle. Accessed with [`Webview#method.with_webview`].
+///
+/// This dereferences to the webview type defined by the runtime
+/// (e.g. `tauri_runtime_wry::Webview` for the wry runtime or
+/// `tauri_runtime_cef::Webview` for the CEF runtime), which exposes the
+/// platform webview APIs.
+///
+/// With the type-erased [`DynRuntime`](crate::DynRuntime) the target is
+/// [`DynWebview`](tauri_runtime::dynamic::DynWebview); use [`PlatformWebview::downcast_ref`]
+/// to reach the runtime's webview type regardless of the runtime generic in use.
+pub struct PlatformWebview<R: Runtime = crate::DynRuntime>(R::Webview);
 
-#[cfg(feature = "wry")]
-impl PlatformWebview {
-  /// Returns [`webkit2gtk::WebView`] handle.
-  #[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-  ))]
-  #[cfg_attr(
-    docsrs,
-    doc(cfg(any(
-      target_os = "linux",
-      target_os = "dragonfly",
-      target_os = "freebsd",
-      target_os = "netbsd",
-      target_os = "openbsd"
-    )))
-  )]
-  pub fn inner(&self) -> webkit2gtk::WebView {
-    self.0.clone()
+impl<R: Runtime> std::ops::Deref for PlatformWebview<R> {
+  type Target = R::Webview;
+
+  fn deref(&self) -> &Self::Target {
+    &self.0
   }
+}
 
-  /// Returns the WebView2 controller.
-  #[cfg(windows)]
-  #[cfg_attr(docsrs, doc(cfg(windows)))]
-  pub fn controller(
-    &self,
-  ) -> webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller {
-    self.0.controller.clone()
-  }
-
-  /// Returns the WebView2 environment.
-  #[cfg(windows)]
-  #[cfg_attr(docsrs, doc(cfg(windows)))]
-  pub fn environment(
-    &self,
-  ) -> webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment {
-    self.0.environment.clone()
-  }
-
-  /// Returns the [WKWebView] handle.
-  ///
-  /// [WKWebView]: https://developer.apple.com/documentation/webkit/wkwebview
-  #[cfg(any(target_os = "macos", target_os = "ios"))]
-  #[cfg_attr(docsrs, doc(cfg(any(target_os = "macos", target_os = "ios"))))]
-  pub fn inner(&self) -> *mut std::ffi::c_void {
-    self.0.webview
-  }
-
-  /// Returns WKWebView [controller] handle.
-  ///
-  /// [controller]: https://developer.apple.com/documentation/webkit/wkusercontentcontroller
-  #[cfg(any(target_os = "macos", target_os = "ios"))]
-  #[cfg_attr(docsrs, doc(cfg(any(target_os = "macos", target_os = "ios"))))]
-  pub fn controller(&self) -> *mut std::ffi::c_void {
-    self.0.manager
-  }
-
-  /// Returns [NSWindow] associated with the WKWebView webview.
-  ///
-  /// [NSWindow]: https://developer.apple.com/documentation/appkit/nswindow
-  #[cfg(target_os = "macos")]
-  #[cfg_attr(docsrs, doc(cfg(target_os = "macos")))]
-  pub fn ns_window(&self) -> *mut std::ffi::c_void {
-    self.0.ns_window
-  }
-
-  /// Returns [UIViewController] used by the WKWebView webview NSWindow.
-  ///
-  /// [UIViewController]: https://developer.apple.com/documentation/uikit/uiviewcontroller
-  #[cfg(target_os = "ios")]
-  #[cfg_attr(docsrs, doc(cfg(target_os = "ios")))]
-  pub fn view_controller(&self) -> *mut std::ffi::c_void {
-    self.0.view_controller
-  }
-
-  /// Returns handle for JNI execution.
-  #[cfg(target_os = "android")]
-  pub fn jni_handle(&self) -> tauri_runtime_wry::wry::JniHandle {
+impl<R: Runtime> PlatformWebview<R> {
+  /// Returns the inner runtime webview handle.
+  pub fn into_inner(self) -> R::Webview {
     self.0
+  }
+
+  /// Returns a reference to the runtime's webview type, if the runtime in use matches.
+  ///
+  /// Works both when `R` is the concrete runtime type and when it is the type-erased
+  /// [`DynRuntime`](crate::DynRuntime).
+  pub fn downcast_ref<W: std::any::Any>(&self) -> Option<&W> {
+    let inner: &dyn std::any::Any = &self.0;
+    match inner.downcast_ref::<tauri_runtime::dynamic::DynWebview>() {
+      Some(erased) => erased.downcast_ref::<W>(),
+      None => inner.downcast_ref::<W>(),
+    }
   }
 }
 
@@ -243,9 +211,12 @@ pub enum NewWindowResponse<R: Runtime> {
   ///
   /// ## Platform-specific:
   ///
-  /// **Linux**: The webview must be related to the caller webview. See [`WebviewBuilder::with_related_view`].
-  /// **Windows**: The webview must use the same environment as the caller webview. See [`WebviewBuilder::with_environment`].
-  /// **macOS**: The webview must use the same webview configuration as the caller webview. See [`WebviewBuilder::with_webview_configuration`] and [`NewWindowFeatures::webview_configuration`].
+  /// With the wry runtime the new webview must be linked to the caller webview using
+  /// [`NewWindowFeatures::into_opener`] or the `tauri_runtime_wry::WebviewWindowBuilderWryExt` extension trait:
+  ///
+  /// **Linux**: The webview must be related to the caller webview (`with_related_view`).
+  /// **Windows**: The webview must use the same environment as the caller webview (`with_environment`).
+  /// **macOS**: The webview must use the same webview configuration as the caller webview (`with_webview_configuration`).
   Create {
     /// Window that was created.
     window: crate::WebviewWindow<R>,
@@ -271,14 +242,108 @@ unstable_struct!(
   struct WebviewBuilder<R: Runtime> {
     pub(crate) label: String,
     pub(crate) webview_attributes: WebviewAttributes,
+    pub(crate) opener: Option<R::WindowOpener>,
+    pub(crate) runtime_specific_attributes: R::RuntimeWebviewAttributes,
     pub(crate) web_resource_request_handler: Option<Box<WebResourceRequestHandler>>,
     pub(crate) navigation_handler: Option<Box<NavigationHandler>>,
-    pub(crate) new_window_handler: Option<Box<NewWindowHandler<R>>>,
+    pub(crate) on_new_window_handler: Option<OnNewWindowHandler<R>>,
     pub(crate) on_page_load_handler: Option<Box<OnPageLoad<R>>>,
     pub(crate) document_title_changed_handler: Option<Box<OnDocumentTitleChanged<R>>>,
     pub(crate) download_handler: Option<Arc<DownloadHandler<R>>>,
+    pub(crate) permission_request_handler: Option<Box<PermissionRequestHandler<R>>>,
   }
 );
+
+pub(crate) enum OnNewWindowHandler<R: Runtime> {
+  Fn(Box<NewWindowHandler<R>>),
+  Config(#[cfg_attr(mobile, allow(dead_code))] OnNewWindow),
+}
+
+type RuntimeNewWindowHandler<R> = tauri_runtime::webview::NewWindowHandler<EventLoopMessage, R>;
+
+/// Builds the runtime new window handler for a [`OnNewWindow`] configuration.
+///
+/// Returns `None` when new windows are denied, which is also the runtime default.
+#[cfg(desktop)]
+fn config_new_window_handler<R: Runtime>(
+  app_handle: AppHandle<R>,
+  webview_label: &str,
+  on_new_window: OnNewWindow,
+) -> Option<Box<RuntimeNewWindowHandler<R>>> {
+  use tauri_runtime::webview::NewWindowResponse as Response;
+
+  let (create_tauri_window, urls) = match on_new_window {
+    OnNewWindow::AllowDefault { urls } => (false, urls),
+    OnNewWindow::AllowTauriWindow { urls } => (true, urls),
+    _ => return None,
+  };
+
+  let webview_label = webview_label.to_string();
+  let created_window_count = AtomicUsize::new(0);
+
+  let urls = urls.map(Arc::new);
+
+  Some(Box::new(move |url: Url, features| {
+    let allowed = urls
+      .as_ref()
+      .is_none_or(|urls| urls.iter().any(|pattern| pattern.test(&url)));
+    if !allowed {
+      return Response::Deny;
+    }
+    if !create_tauri_window {
+      return Response::Allow;
+    }
+
+    let label = loop {
+      let number = created_window_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+      let label = format!("{webview_label}-created-{number}");
+      if app_handle.manager.get_webview(&label).is_none()
+        && app_handle.manager.get_window(&label).is_none()
+      {
+        break label;
+      }
+    };
+
+    let mut builder = WebviewWindowBuilder::new(
+      &app_handle,
+      label,
+      WebviewUrl::External("about:blank".parse().expect("about:blank is a valid URL")),
+    )
+    .window_features(features)
+    .on_document_title_changed(|window, title| {
+      if let Err(e) = window.set_title(&title) {
+        log::error!("failed to set window title: {e}");
+      }
+    })
+    .title(url.as_str());
+
+    // the scope must also apply to navigations inside the created window,
+    // otherwise the opener could redirect it to any URL after it is created
+    if let Some(urls) = &urls {
+      builder = builder.on_navigation(created_window_navigation_handler(urls.clone()));
+    }
+
+    match builder.build() {
+      Ok(window) => Response::Create {
+        window_id: window.window.window.id,
+      },
+      Err(e) => {
+        log::error!("failed to create window for new window request: {e}");
+        Response::Deny
+      }
+    }
+  }))
+}
+
+/// Navigation handler for windows created by [`OnNewWindow::AllowTauriWindow`] when `urls` is set.
+///
+/// `about:blank` is always allowed since it is the initial URL of the created window.
+#[cfg(desktop)]
+fn created_window_navigation_handler(
+  urls: Arc<Vec<tauri_utils::url::UrlScope>>,
+) -> impl Fn(&Url) -> bool + Send + 'static {
+  move |url| url.as_str() == "about:blank" || urls.iter().any(|pattern| pattern.test(url))
+}
 
 #[cfg_attr(not(feature = "unstable"), allow(dead_code))]
 impl<R: Runtime> WebviewBuilder<R> {
@@ -300,8 +365,10 @@ impl<R: Runtime> WebviewBuilder<R> {
 tauri::Builder::default()
   .setup(|app| {
     let window = tauri::window::WindowBuilder::new(app, "label").build()?;
-    let webview_builder = tauri::webview::WebviewBuilder::new("label", tauri::WebviewUrl::App("index.html".into()));
-    let webview = window.add_child(webview_builder, tauri::LogicalPosition::new(0, 0), window.inner_size().unwrap());
+    let webview_builder = tauri::webview::WebviewBuilder::new("label", tauri::WebviewUrl::App("index.html".into()))
+      .position(tauri::LogicalPosition::new(0, 0))
+      .size(window.inner_size().unwrap());
+    let webview = window.add_child(webview_builder);
     Ok(())
   });
 ```
@@ -319,8 +386,10 @@ tauri::Builder::default()
     let handle = app.handle().clone();
     std::thread::spawn(move || {
       let window = tauri::window::WindowBuilder::new(&handle, "label").build().unwrap();
-      let webview_builder = tauri::webview::WebviewBuilder::new("label", tauri::WebviewUrl::App("index.html".into()));
-      window.add_child(webview_builder, tauri::LogicalPosition::new(0, 0), window.inner_size().unwrap());
+      let webview_builder = tauri::webview::WebviewBuilder::new("label", tauri::WebviewUrl::App("index.html".into()))
+        .position(tauri::LogicalPosition::new(0, 0))
+        .size(window.inner_size().unwrap());
+      window.add_child(webview_builder);
     });
     Ok(())
   });
@@ -337,8 +406,10 @@ tauri::Builder::default()
 #[tauri::command]
 async fn create_window(app: tauri::AppHandle) {
   let window = tauri::window::WindowBuilder::new(&app, "label").build().unwrap();
-  let webview_builder = tauri::webview::WebviewBuilder::new("label", tauri::WebviewUrl::External("https://tauri.app/".parse().unwrap()));
-  window.add_child(webview_builder, tauri::LogicalPosition::new(0, 0), window.inner_size().unwrap());
+  let webview_builder = tauri::webview::WebviewBuilder::new("label", tauri::WebviewUrl::External("https://tauri.app/".parse().unwrap()))
+    .position(tauri::LogicalPosition::new(0, 0))
+    .size(window.inner_size().unwrap());
+  window.add_child(webview_builder);
 }
 ```
   "####
@@ -349,18 +420,26 @@ async fn create_window(app: tauri::AppHandle) {
     Self {
       label: label.into(),
       webview_attributes: WebviewAttributes::new(url),
+      opener: None,
+      runtime_specific_attributes: Default::default(),
       web_resource_request_handler: None,
       navigation_handler: None,
-      new_window_handler: None,
+      on_new_window_handler: None,
       on_page_load_handler: None,
       document_title_changed_handler: None,
       download_handler: None,
+      permission_request_handler: None,
     }
   }
 
   /// Initializes a webview builder from a [`WindowConfig`] from tauri.conf.json.
   /// Keep in mind that you can't create 2 webviews with the same `label` so make sure
   /// that the initial webview was closed or change the label of the new [`WebviewBuilder`].
+  ///
+  /// New window requests are handled according to [`WindowConfig::on_new_window`].
+  /// Note that windows created by [`OnNewWindow::AllowTauriWindow`] are labeled `{label}-created-{n}`,
+  /// so capabilities matching them with a glob (such as `*` or `{label}*`) also apply to them.
+  /// See [`OnNewWindow::AllowTauriWindow`] for more information.
   ///
   /// # Known issues
   ///
@@ -378,8 +457,10 @@ async fn create_window(app: tauri::AppHandle) {
 #[tauri::command]
 async fn create_window(app: tauri::AppHandle) {
   let window = tauri::window::WindowBuilder::new(&app, "label").build().unwrap();
-  let webview_builder = tauri::webview::WebviewBuilder::from_config(&app.config().app.windows.get(0).unwrap().clone());
-  window.add_child(webview_builder, tauri::LogicalPosition::new(0, 0), window.inner_size().unwrap());
+  let webview_builder = tauri::webview::WebviewBuilder::from_config(&app.config().app.windows.get(0).unwrap().clone())
+    .position(tauri::LogicalPosition::new(0, 0))
+    .size(window.inner_size().unwrap());
+  window.add_child(webview_builder);
 }
 ```
   "####
@@ -390,12 +471,12 @@ async fn create_window(app: tauri::AppHandle) {
     let mut config = config.to_owned();
 
     if let Some(data_directory) = &config.data_directory {
-      let resolve_data_dir_res = dirs::data_local_dir()
-        .or({
-          #[cfg(feature = "tracing")]
-          tracing::error!("failed to resolve data directory");
-          None
-        })
+      let local_dir = dirs::data_local_dir();
+      if local_dir.is_none() {
+        #[cfg(feature = "tracing")]
+        tracing::error!("failed to resolve data directory");
+      }
+      let resolve_data_dir_res = local_dir
         .and_then(|local_dir| {
           SafePathBuf::new(data_directory.clone())
             .inspect_err(|_err| {
@@ -420,20 +501,29 @@ async fn create_window(app: tauri::AppHandle) {
               None
             }
         });
-      if let Some(resolved_data_directory) = resolve_data_dir_res {
-        config.data_directory = Some(resolved_data_directory);
-      }
+      config.data_directory = resolve_data_dir_res;
     }
 
     Self {
       label: config.label.clone(),
       webview_attributes: WebviewAttributes::from(&config),
+      opener: None,
+      runtime_specific_attributes: Default::default(),
       web_resource_request_handler: None,
       navigation_handler: None,
-      new_window_handler: None,
+      on_new_window_handler: Some(OnNewWindowHandler::Config(config.on_new_window)),
       on_page_load_handler: None,
       document_title_changed_handler: None,
       download_handler: None,
+      permission_request_handler: None,
+    }
+  }
+
+  #[cfg(desktop)]
+  fn default_bounds() -> Rect {
+    Rect {
+      position: Position::Logical((0, 0).into()),
+      size: Size::Logical((200., 200.).into()),
     }
   }
 
@@ -475,9 +565,11 @@ tauri::Builder::default()
             *csp = HeaderValue::from_str(&csp_string).unwrap();
           }
         }
-      });
+      })
+      .position(tauri::LogicalPosition::new(0, 0))
+      .size(window.inner_size().unwrap());
 
-    let webview = window.add_child(webview_builder, tauri::LogicalPosition::new(0, 0), window.inner_size().unwrap())?;
+    let webview = window.add_child(webview_builder)?;
 
     Ok(())
   });
@@ -517,9 +609,11 @@ tauri::Builder::default()
       .on_navigation(|url| {
         // allow the production URL or localhost on dev
         url.scheme() == "tauri" || (cfg!(dev) && url.host_str() == Some("localhost"))
-      });
+      })
+      .position(tauri::LogicalPosition::new(0, 0))
+      .size(window.inner_size().unwrap());
 
-    let webview = window.add_child(webview_builder, tauri::LogicalPosition::new(0, 0), window.inner_size().unwrap())?;
+    let webview = window.add_child(webview_builder)?;
     Ok(())
   });
 ```
@@ -568,9 +662,11 @@ tauri::Builder::default()
 
         let window = builder.build().unwrap();
         tauri::webview::NewWindowResponse::Create { window }
-      });
+      })
+      .position(tauri::LogicalPosition::new(0, 0))
+      .size(window.inner_size().unwrap());
 
-    let webview = window.add_child(webview_builder, tauri::LogicalPosition::new(0, 0), window.inner_size().unwrap())?;
+    let webview = window.add_child(webview_builder)?;
     Ok(())
   });
 ```
@@ -582,11 +678,21 @@ tauri::Builder::default()
   /// - **Android / iOS**: Not supported.
   ///
   /// [window.open]: https://developer.mozilla.org/en-US/docs/Web/API/Window/open
-  pub fn on_new_window<F: Fn(Url, NewWindowFeatures) -> NewWindowResponse<R> + Send + 'static>(
+  pub fn on_new_window<
+    F: Fn(
+        Url,
+        tauri_runtime::webview::NewWindowFeatures<EventLoopMessage, R>,
+      ) -> NewWindowResponse<R>
+      + Send
+      + Sync
+      + 'static,
+  >(
     mut self,
     f: F,
   ) -> Self {
-    self.new_window_handler.replace(Box::new(f));
+    self
+      .on_new_window_handler
+      .replace(OnNewWindowHandler::Fn(Box::new(f)));
     self
   }
 
@@ -632,9 +738,11 @@ tauri::Builder::default()
         }
         // let the download start
         true
-      });
+      })
+      .position(tauri::LogicalPosition::new(0, 0))
+      .size(window.inner_size().unwrap());
 
-    let webview = window.add_child(webview_builder, tauri::LogicalPosition::new(0, 0), window.inner_size().unwrap())?;
+    let webview = window.add_child(webview_builder)?;
     Ok(())
   });
 ```
@@ -678,8 +786,10 @@ tauri::Builder::default()
             println!("{} finished loading", payload.url());
           }
         }
-      });
-    let webview = window.add_child(webview_builder, tauri::LogicalPosition::new(0, 0), window.inner_size().unwrap())?;
+      })
+      .position(tauri::LogicalPosition::new(0, 0))
+      .size(window.inner_size().unwrap());
+    let webview = window.add_child(webview_builder)?;
     Ok(())
   });
 ```
@@ -693,36 +803,112 @@ tauri::Builder::default()
     self
   }
 
+  /// Defines a closure to be executed when a permission is requested.
+  ///
+  /// The handler receives the [`PermissionKind`] and should return
+  /// the desired [`PermissionResponse`].
+  ///
+  /// This is called before [`crate::Builder::on_permission_request`],
+  /// and skips it if the returned response is not [`crate::webview::PermissionResponse::Default`].
+  ///
+  /// > [!NOTE]
+  /// > This handler only triggers for new permission requests. If the user has already
+  /// > allowed or denied a permission persistently within the webview, the browser
+  /// > will use the saved preference instead of calling this handler.
+  ///
+  /// ## Platform-specific:
+  ///
+  /// - **Windows**: Fully supported via WebView2's PermissionRequested event.
+  /// - **macOS / iOS**: Fully supported via WKUIDelegate's requestMediaCapturePermission.
+  /// - **Linux**: Fully supported via WebKitGTK's permission-request signal.
+  /// - **Android**: Supported via JNI bridge for geolocation, microphone, camera,
+  ///   protected media, and MIDI requests. Android runtime permissions may still
+  ///   trigger native OS prompts before access is granted.
+  ///
+  /// # Examples
+  ///
+  #[cfg_attr(
+    feature = "unstable",
+    doc = r####"
+```rust,no_run
+use tauri::webview::{WebviewBuilder, PermissionKind, PermissionResponse};
+tauri::Builder::default()
+  .setup(|app| {
+    let window = tauri::window::WindowBuilder::new(app, "label").build()?;
+    let webview_builder = WebviewBuilder::new("core", tauri::WebviewUrl::App("index.html".into()))
+      .position(tauri::LogicalPosition::new(0, 0))
+      .size(window.inner_size().unwrap())
+      .on_permission_request(|webview, kind| {
+        match kind {
+          PermissionKind::Geolocation => PermissionResponse::Allow,
+          PermissionKind::Notifications => PermissionResponse::Allow,
+          _ => PermissionResponse::Default,
+        }
+      });
+    let webview = window.add_child(webview_builder)?;
+    Ok(())
+  });
+```
+  "####
+  )]
+  pub fn on_permission_request<
+    F: Fn(Webview<R>, PermissionKind) -> PermissionResponse + Send + Sync + 'static,
+  >(
+    mut self,
+    f: F,
+  ) -> Self {
+    self.permission_request_handler.replace(Box::new(f));
+    self
+  }
+
+  /// Set information about the opener of the window.
+  ///
+  /// Must be when creating a new window on the [`WebviewBuilder::on_new_window`] handler.
+  pub fn opener(mut self, opener: R::WindowOpener) -> Self {
+    self.opener.replace(opener);
+    self
+  }
+
   pub(crate) fn into_pending_webview<M: Manager<R>>(
     mut self,
     manager: &M,
     window_label: &str,
   ) -> crate::Result<PendingWebview<EventLoopMessage, R>> {
-    let mut pending = PendingWebview::new(self.webview_attributes, self.label.clone())?;
+    let mut pending = PendingWebview::new(
+      self.webview_attributes,
+      self.runtime_specific_attributes,
+      self.label.clone(),
+    )?;
+    pending.opener = self.opener.take();
     pending.navigation_handler = self.navigation_handler.take();
-    pending.new_window_handler = self.new_window_handler.take().map(|handler| {
-      Box::new(
-        move |url, features: NewWindowFeatures| match handler(url, features) {
-          NewWindowResponse::Allow => tauri_runtime::webview::NewWindowResponse::Allow,
-          #[cfg(mobile)]
-          NewWindowResponse::Create { window: _ } => {
-            tauri_runtime::webview::NewWindowResponse::Allow
-          }
-          #[cfg(desktop)]
-          NewWindowResponse::Create { window } => {
-            tauri_runtime::webview::NewWindowResponse::Create {
-              window_id: window.window.window.id,
+    pending.new_window_handler = match self.on_new_window_handler.take() {
+      Some(OnNewWindowHandler::Fn(handler)) => Some(Box::new(
+        move |url, features: tauri_runtime::webview::NewWindowFeatures<EventLoopMessage, R>| {
+          match handler(url, features) {
+            NewWindowResponse::Allow => tauri_runtime::webview::NewWindowResponse::Allow,
+            #[cfg(mobile)]
+            NewWindowResponse::Create { window: _ } => {
+              tauri_runtime::webview::NewWindowResponse::Allow
             }
+            #[cfg(desktop)]
+            NewWindowResponse::Create { window } => {
+              tauri_runtime::webview::NewWindowResponse::Create {
+                window_id: window.window.window.id,
+              }
+            }
+            NewWindowResponse::Deny => tauri_runtime::webview::NewWindowResponse::Deny,
           }
-          NewWindowResponse::Deny => tauri_runtime::webview::NewWindowResponse::Deny,
         },
-      )
-        as Box<
-          dyn Fn(Url, NewWindowFeatures) -> tauri_runtime::webview::NewWindowResponse
-            + Send
-            + 'static,
-        >
-    });
+      ) as Box<RuntimeNewWindowHandler<R>>),
+      #[cfg(desktop)]
+      Some(OnNewWindowHandler::Config(on_new_window)) => {
+        config_new_window_handler(manager.app_handle().clone(), &self.label, on_new_window)
+      }
+      // new window requests are not supported on mobile
+      #[cfg(mobile)]
+      Some(OnNewWindowHandler::Config(_)) => None,
+      None => None,
+    };
 
     if let Some(document_title_changed_handler) = self.document_title_changed_handler.take() {
       let label = pending.label.clone();
@@ -735,6 +921,7 @@ tauri::Builder::default()
           }
         }));
     }
+
     pending.web_resource_request_handler = self.web_resource_request_handler.take();
 
     if let Some(download_handler) = self.download_handler.take() {
@@ -764,12 +951,24 @@ tauri::Builder::default()
     pending
       .on_page_load_handler
       .replace(Box::new(move |url, event| {
-        if let Some(w) = manager_.get_webview(&label_) {
-          if let Some(handler) = self.on_page_load_handler.as_ref() {
-            handler(w, PageLoadPayload { url: &url, event });
-          }
+        if let Some(w) = manager_.get_webview(&label_)
+          && let Some(handler) = self.on_page_load_handler.as_ref()
+        {
+          handler(w, PageLoadPayload { url: &url, event });
         }
       }));
+
+    let label_ = pending.label.clone();
+    let manager_ = manager.manager_owned();
+    if let Some(handler) = self.permission_request_handler {
+      pending.permission_request_handler = Some(Box::new(move |kind| {
+        if let Some(w) = manager_.get_webview(&label_) {
+          handler(w, kind)
+        } else {
+          PermissionResponse::Default
+        }
+      }));
+    }
 
     manager
       .manager()
@@ -779,19 +978,13 @@ tauri::Builder::default()
 
   /// Creates a new webview on the given window.
   #[cfg(desktop)]
-  pub(crate) fn build(
-    self,
-    window: Window<R>,
-    position: Position,
-    size: Size,
-  ) -> crate::Result<Webview<R>> {
+  pub(crate) fn build(self, window: Window<R>) -> crate::Result<Webview<R>> {
     let app_manager = window.manager();
 
-    let mut pending = self.into_pending_webview(&window, window.label())?;
-
-    pending.webview_attributes.bounds = Some(tauri_runtime::dpi::Rect { size, position });
+    let pending = self.into_pending_webview(&window, window.label())?;
 
     let use_https_scheme = pending.webview_attributes.use_https_scheme;
+    let devtools = pending.webview_attributes.devtools;
 
     let webview = match &mut window.runtime() {
       RuntimeOrDispatch::Dispatch(dispatcher) => dispatcher.create_webview(pending),
@@ -800,7 +993,7 @@ tauri::Builder::default()
     .map(|webview| {
       app_manager
         .webview
-        .attach_webview(window.clone(), webview, use_https_scheme)
+        .attach_webview(window.clone(), webview, use_https_scheme, devtools)
     })?;
 
     Ok(webview)
@@ -808,8 +1001,15 @@ tauri::Builder::default()
 }
 
 /// Webview attributes.
+#[cfg_attr(not(feature = "unstable"), allow(dead_code))]
 impl<R: Runtime> WebviewBuilder<R> {
   /// Sets whether clicking an inactive window also clicks through to the webview.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **CEF runtime:** Unsupported. Chromium decides on its own whether the click that activates
+  ///   the window reaches the page: it is swallowed on regular windows and only clicks through on
+  ///   always-on-top windows or while a DevTools debugger is attached.
   #[must_use]
   pub fn accept_first_mouse(mut self, accept: bool) -> Self {
     self.webview_attributes.accept_first_mouse = accept;
@@ -853,8 +1053,10 @@ fn main() {
     .setup(|app| {
       let window = tauri::window::WindowBuilder::new(app, "label").build()?;
       let webview_builder = tauri::webview::WebviewBuilder::new("label", tauri::WebviewUrl::App("index.html".into()))
-        .initialization_script(INIT_SCRIPT);
-      let webview = window.add_child(webview_builder, tauri::LogicalPosition::new(0, 0), window.inner_size().unwrap())?;
+        .initialization_script(INIT_SCRIPT)
+        .position(tauri::LogicalPosition::new(0, 0))
+        .size(window.inner_size().unwrap());
+      let webview = window.add_child(webview_builder)?;
       Ok(())
     });
 }
@@ -912,8 +1114,10 @@ fn main() {
     .setup(|app| {
       let window = tauri::window::WindowBuilder::new(app, "label").build()?;
       let webview_builder = tauri::webview::WebviewBuilder::new("label", tauri::WebviewUrl::App("index.html".into()))
-        .initialization_script_for_all_frames(INIT_SCRIPT);
-      let webview = window.add_child(webview_builder, tauri::LogicalPosition::new(0, 0), window.inner_size().unwrap())?;
+        .initialization_script_for_all_frames(INIT_SCRIPT)
+        .position(tauri::LogicalPosition::new(0, 0))
+        .size(window.inner_size().unwrap());
+      let webview = window.add_child(webview_builder)?;
       Ok(())
     });
 }
@@ -947,8 +1151,13 @@ fn main() {
   /// ## Platform-specific
   ///
   /// - **macOS / Linux / Android / iOS**: Unsupported.
+  /// - **CEF runtime**: Unsupported. Chromium's command line is per process, not per webview,
+  ///   so pass switches through `Cef::command_line_arg` instead; the runtime logs a warning
+  ///   when a webview sets this.
   ///
   /// ## Warning
+  ///
+  /// Webview instances with different browser arguments must also have different [data directories](Self::data_directory).
   ///
   /// By default wry passes `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`
   /// so if you use this method, you also need to disable these components by yourself if you want.
@@ -968,7 +1177,9 @@ fn main() {
     self
   }
 
-  /// Disables the drag and drop handler. This is required to use HTML5 drag and drop APIs on the frontend on Windows.
+  /// Disables the drag and drop handler used internally to generate [`DragDropEvent`](crate::DragDropEvent)s.
+  ///
+  /// This is required to use HTML5 drag and drop APIs on the frontend on Windows since we replace the drag drop handler of WebView2.
   #[must_use]
   pub fn disable_drag_drop_handler(mut self) -> Self {
     self.webview_attributes.drag_drop_handler_enabled = false;
@@ -1013,11 +1224,6 @@ fn main() {
   }
 
   /// Enable or disable transparency for the WebView.
-  #[cfg(any(not(target_os = "macos"), feature = "macos-private-api"))]
-  #[cfg_attr(
-    docsrs,
-    doc(cfg(any(not(target_os = "macos"), feature = "macos-private-api")))
-  )]
   #[must_use]
   pub fn transparent(mut self, transparent: bool) -> Self {
     self.webview_attributes.transparent = transparent;
@@ -1028,6 +1234,40 @@ fn main() {
   #[must_use]
   pub fn focused(mut self, focus: bool) -> Self {
     self.webview_attributes.focus = focus;
+    self
+  }
+
+  /// Sets the webview bounds relative to its parent window.
+  #[cfg(desktop)]
+  #[must_use]
+  pub fn bounds(mut self, bounds: Rect) -> Self {
+    self.webview_attributes.bounds = Some(bounds);
+    self
+  }
+
+  /// Sets the webview size while preserving its configured position.
+  /// The position defaults to `(0, 0)`.
+  #[cfg(desktop)]
+  #[must_use]
+  pub fn size<S: Into<Size>>(mut self, size: S) -> Self {
+    self
+      .webview_attributes
+      .bounds
+      .get_or_insert_with(Self::default_bounds)
+      .size = size.into();
+    self
+  }
+
+  /// Sets the webview position relative to its parent window while preserving its configured size.
+  /// The size defaults to `200 x 200`.
+  #[cfg(desktop)]
+  #[must_use]
+  pub fn position<P: Into<Position>>(mut self, position: P) -> Self {
+    self
+      .webview_attributes
+      .bounds
+      .get_or_insert_with(Self::default_bounds)
+      .position = position.into();
     self
   }
 
@@ -1059,9 +1299,24 @@ fn main() {
   ///
   /// - **Windows**: Enables the WebView2 environment's [`AreBrowserExtensionsEnabled`](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/winrt/microsoft_web_webview2_core/corewebview2environmentoptions?view=webview2-winrt-1.0.2739.15#arebrowserextensionsenabled)
   /// - **MacOS / Linux / iOS / Android** - Unsupported.
+  /// - **CEF runtime**: Unsupported. CEF removed its extension loading API; the runtime logs a warning.
   #[must_use]
   pub fn browser_extensions_enabled(mut self, enabled: bool) -> Self {
     self.webview_attributes.browser_extensions_enabled = enabled;
+    self
+  }
+
+  /// Whether browser keyboard shortcuts (such as F5, Ctrl+R, Ctrl+F, Ctrl+P) are enabled.
+  ///
+  /// Defaults to `true`.
+  ///
+  /// ## Platform-specific:
+  ///
+  /// - **Windows**: Maps to [`ICoreWebView2Settings3::AreBrowserAcceleratorKeysEnabled`](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/winrt/microsoft_web_webview2_core/corewebview2settings#arebrowseracceleratorkeysenabled).
+  /// - **Linux / macOS / Android / iOS**: Unsupported.
+  #[must_use]
+  pub fn browser_accelerator_keys(mut self, enabled: bool) -> Self {
+    self.webview_attributes.browser_accelerator_keys = enabled;
     self
   }
 
@@ -1071,6 +1326,7 @@ fn main() {
   ///
   /// - **Windows**: Browser extensions must first be enabled. See [`browser_extensions_enabled`](Self::browser_extensions_enabled)
   /// - **MacOS / iOS / Android** - Unsupported.
+  /// - **CEF runtime**: Unsupported. CEF removed its extension loading API; the runtime logs a warning.
   #[must_use]
   pub fn extensions_path(mut self, path: impl AsRef<Path>) -> Self {
     self.webview_attributes.extensions_path = Some(path.as_ref().to_path_buf());
@@ -1082,11 +1338,42 @@ fn main() {
   ///
   /// - **macOS / iOS**: Available on macOS >= 14 and iOS >= 17
   /// - **Windows / Linux / Android**: Unsupported.
+  /// - **CEF runtime**: Supported. The identifier names a profile directory under the runtime's cache path, the same isolation [`data_directory`](Self::data_directory) gives; `data_directory` wins when both are set.
   ///
   /// Note: Enable incognito mode to use the `nonPersistent` DataStore.
   #[must_use]
+  #[deprecated(
+    since = "2.13.0",
+    note = "Use `profile_identifier` instead, which is also supported on Windows."
+  )]
   pub fn data_store_identifier(mut self, data_store_identifier: [u8; 16]) -> Self {
     self.webview_attributes.data_store_identifier = Some(data_store_identifier);
+    self
+  }
+
+  /// Isolates the webview's browsing data (cookies, local storage, IndexedDB, cache, etc.)
+  /// in a profile identified by the given 16 bytes, usually a UUID.
+  ///
+  /// Webviews using the same identifier share their browsing data,
+  /// while webviews using different identifiers are fully isolated from each other.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **macOS / iOS**: Uses a [`WKWebsiteDataStore`] created with this identifier.
+  ///   Available on macOS >= 14 and iOS >= 17. Enable [incognito](Self::incognito) to use a
+  ///   non-persistent data store instead.
+  /// - **Windows**: Uses a [WebView2 profile] named after the lowercase hex representation of the identifier,
+  ///   stored inside the [data directory](Self::data_directory), so webviews sharing a data directory
+  ///   still share a single browser process. Requires WebView2 Runtime 101+, older runtimes ignore this setting.
+  /// - **Linux / Android**: Unsupported.
+  ///
+  /// Use `AppHandle::fetch_profile_identifiers` and `AppHandle::remove_profile` to manage the profiles.
+  ///
+  /// [`WKWebsiteDataStore`]: https://developer.apple.com/documentation/webkit/wkwebsitedatastore/init(foridentifier:)
+  /// [WebView2 profile]: https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/multi-profile-support
+  #[must_use]
+  pub fn profile_identifier(mut self, profile_identifier: [u8; 16]) -> Self {
+    self.webview_attributes.profile_identifier = Some(profile_identifier);
     self
   }
 
@@ -1099,6 +1386,11 @@ fn main() {
   /// ## Warning
   ///
   /// Changing this value between releases will change the IndexedDB, cookies and localstorage location and your app will not be able to access the old data.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **Android**: When `app > androidTauriProtocolHostname` is set, the app itself is always served from
+  ///   `https://<androidTauriProtocolHostname>`; this setting only applies to the other custom protocols.
   #[must_use]
   pub fn use_https_scheme(mut self, enabled: bool) -> Self {
     self.webview_attributes.use_https_scheme = enabled;
@@ -1145,6 +1437,7 @@ fn main() {
   /// - **Linux / Windows / Android**: Unsupported. Workarounds like a pending WebLock transaction might suffice.
   /// - **iOS**: Supported since version 17.0+.
   /// - **macOS**: Supported since version 14.0+.
+  /// - **CEF runtime**: Unsupported per webview. Chromium throttles hidden pages process-wide; pass `--disable-background-timer-throttling` through `Cef::command_line_arg` to turn that off for every webview.
   ///
   /// see <https://github.com/tauri-apps/tauri/issues/5250#issuecomment-2569380578>
   #[must_use]
@@ -1173,6 +1466,7 @@ fn main() {
   ///   - This option must be given the same value for all webviews that target the same data directory. Use
   ///     [`WebviewBuilder::data_directory`] to change data directories if needed.
   /// - **Linux / Android / iOS / macOS**: Unsupported. Only supports `Default` and performs no operation.
+  /// - **CEF runtime**: Unsupported per webview. Overlay scrollbars are a process-wide Chromium feature; enable them for every webview with `Cef::enable_features(["OverlayScrollbar"])`.
   #[must_use]
   pub fn scroll_bar_style(mut self, style: ScrollBarStyle) -> Self {
     self.webview_attributes = self.webview_attributes.scroll_bar_style(style);
@@ -1196,6 +1490,7 @@ fn main() {
   ///   elements in some cases.
   /// - **Linux / Android / iOS / macOS**: Unsupported and performs no
   ///   operation.
+  /// - **CEF runtime**: Autofill is already off on this runtime (it disables `autofill.profile_enabled` on every profile), so `false` is the state you get; turn it on with `Cef::profile_preference("autofill.profile_enabled", true)`.
   #[must_use]
   pub fn general_autofill_enabled(mut self, enabled: bool) -> Self {
     self.webview_attributes = self.webview_attributes.general_autofill_enabled(enabled);
@@ -1211,12 +1506,69 @@ fn main() {
   /// ## Platform-specific
   ///
   /// - **Linux / Windows / Android:** Unsupported.
+  /// - **CEF runtime:** Not applicable, Chromium has no link previews.
   #[cfg(target_os = "macos")]
   #[must_use]
   pub fn allow_link_preview(mut self, allow_link_preview: bool) -> Self {
     self.webview_attributes = self
       .webview_attributes
       .allow_link_preview(allow_link_preview);
+    self
+  }
+  /// Whether to limit navigations to App-Bound Domains. This is necessary to
+  /// enable Service Workers on iOS according to
+  /// [StackOverflow](https://stackoverflow.com/questions/49673399/service-workers-unavailable-in-wkwebview-in-ios-11-3/64155509#64155509).
+  ///
+  /// Default is false.
+  ///
+  /// Note: If you pass in `true` make sure to add localhost and any [`registrable
+  /// domains`](https://developer.mozilla.org/en-US/docs/Glossary/Registrable_domain)
+  /// used in this webview to tauri-src/Info.ios.plist:
+  ///
+  /// ```xml
+  /// <plist>
+  /// <dict>
+  ///     <key>WKAppBoundDomains</key>
+  ///     <array>
+  ///         <string>localhost</string>
+  ///         <string>aregistrabledomain.example</string>
+  ///     </array>
+  /// </dict>
+  /// </plist>
+  /// ```
+  ///
+  /// You must add `localhost` if any webview with this set to true opens a
+  /// local webpage, makes any localhost calls, or uses the isolation pattern
+  /// because Tauri uses the `localhost` domain for hosting the application
+  /// webpage, the IPC protocol, and the isolation pattern's iframe.
+  ///
+  /// Requests served through custom uri schemes are allowed so long as they use
+  /// a registrable domain specified in the `WKAppBoundDomains` array for all the
+  /// requests from the app, including requests for the `localhost` domain.
+  ///
+  /// In theory, you can whitelist an entire uri scheme by including the
+  /// protocol name followed by a colon. For example, to allow all requests
+  /// using a custom "stream" uri scheme (see [this tauri
+  /// example](https://github.com/tauri-apps/tauri/blob/dev/examples/streaming/main.rs)),
+  /// you could add `stream:` to the AppBoundDomains array. That said, I'm not
+  /// sure whether Apple would let your app through app review if you do
+  /// whitelist an entire protocol because this feature is not mentioned in
+  /// [their blog post on App-Bound
+  /// Domains](https://webkit.org/blog/10882/app-bound-domains/).
+  ///
+  /// See https://webkit.org/blog/10882/app-bound-domains/ and
+  /// https://developer.apple.com/documentation/webkit/wkwebviewconfiguration/limitsnavigationstoappbounddomains
+  /// for the official documentation on App-Bound Domains.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **iOS**: Supported since version 14.0+.
+  /// - **Linux / Windows / Android / MacOS:** Unsupported.
+  #[must_use]
+  pub fn limit_navigations_to_app_bound_domains(mut self, limit_navigations: bool) -> Self {
+    self.webview_attributes = self
+      .webview_attributes
+      .limit_navigations_to_app_bound_domains(limit_navigations);
     self
   }
 
@@ -1249,53 +1601,20 @@ fn main() {
       ));
     self
   }
+}
 
-  /// Set the environment for the webview.
-  /// Useful if you need to share the same environment, for instance when using the [`Self::on_new_window`].
-  #[cfg(all(feature = "wry", windows))]
-  pub fn with_environment(
-    mut self,
-    environment: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment,
-  ) -> Self {
-    self.webview_attributes.environment.replace(environment);
-    self
-  }
-
-  /// Creates a new webview sharing the same web process with the provided webview.
-  /// Useful if you need to link a webview to another, for instance when using the [`Self::on_new_window`].
-  #[cfg(all(
-    feature = "wry",
-    any(
-      target_os = "linux",
-      target_os = "dragonfly",
-      target_os = "freebsd",
-      target_os = "netbsd",
-      target_os = "openbsd",
-    )
-  ))]
-  pub fn with_related_view(mut self, related_view: webkit2gtk::WebView) -> Self {
-    self.webview_attributes.related_view.replace(related_view);
-    self
-  }
-
-  /// Set the webview configuration.
-  /// Useful if you need to share the use a predefined webview configuration, for instance when using the [`Self::on_new_window`].
-  #[cfg(target_os = "macos")]
-  pub fn with_webview_configuration(
-    mut self,
-    webview_configuration: objc2::rc::Retained<objc2_web_kit::WKWebViewConfiguration>,
-  ) -> Self {
-    self
-      .webview_attributes
-      .webview_configuration
-      .replace(webview_configuration);
-    self
+#[cfg_attr(not(feature = "unstable"), allow(dead_code))]
+impl<R: Runtime> WebviewBuilder<R> {
+  /// Returns a mutable reference to the runtime-specific webview attributes.
+  ///
+  /// Mostly useful for runtime-specific extension traits (e.g. sharing a WebView2 environment with wry).
+  pub fn runtime_specific_attributes_mut(&mut self) -> &mut R::RuntimeWebviewAttributes {
+    &mut self.runtime_specific_attributes
   }
 }
 
 /// Webview.
-#[default_runtime(crate::Wry, wry)]
-pub struct Webview<R: Runtime> {
+pub struct Webview<R: Runtime = crate::DynRuntime> {
   pub(crate) window: Arc<Mutex<Window<R>>>,
   /// The webview created by the runtime.
   pub(crate) webview: DetachedWebview<EventLoopMessage, R>,
@@ -1304,6 +1623,10 @@ pub struct Webview<R: Runtime> {
   pub(crate) app_handle: AppHandle<R>,
   pub(crate) resources_table: Arc<Mutex<ResourceTable>>,
   use_https_scheme: bool,
+  /// DevTools preference from webview creation (`Some(false)` means inspector disabled).
+  pub(crate) devtools: Option<bool>,
+  /// The listeners registered through [`Webview::on_webview_event`].
+  pub(crate) event_listeners: Weak<Listeners<WebviewEvent>>,
 }
 
 impl<R: Runtime> std::fmt::Debug for Webview<R> {
@@ -1312,6 +1635,7 @@ impl<R: Runtime> std::fmt::Debug for Webview<R> {
       .field("window", &self.window.lock().unwrap())
       .field("webview", &self.webview)
       .field("use_https_scheme", &self.use_https_scheme)
+      .field("devtools", &self.devtools)
       .finish()
   }
 }
@@ -1325,6 +1649,8 @@ impl<R: Runtime> Clone for Webview<R> {
       app_handle: self.app_handle.clone(),
       resources_table: self.resources_table.clone(),
       use_https_scheme: self.use_https_scheme,
+      devtools: self.devtools,
+      event_listeners: self.event_listeners.clone(),
     }
   }
 }
@@ -1346,12 +1672,29 @@ impl<R: Runtime> PartialEq for Webview<R> {
 
 /// Base webview functions.
 impl<R: Runtime> Webview<R> {
+  /// Whether this webview instance is still registered on the manager.
+  ///
+  /// Returns false once the webview is closed, even if a new webview with the same label exists.
+  pub(crate) fn is_registered(&self) -> bool {
+    self
+      .manager
+      .get_webview(self.label())
+      // clones share the resources table, so it identifies the webview instance
+      .is_some_and(|w| Arc::ptr_eq(&w.resources_table, &self.resources_table))
+  }
+
   /// Create a new webview that is attached to the window.
   pub(crate) fn new(
     window: Window<R>,
     webview: DetachedWebview<EventLoopMessage, R>,
     use_https_scheme: bool,
+    devtools: Option<bool>,
   ) -> Self {
+    let event_listeners = window
+      .manager
+      .webview
+      .scoped_event_listeners
+      .register(&webview.label);
     Self {
       manager: window.manager.clone(),
       app_handle: window.app_handle.clone(),
@@ -1359,6 +1702,8 @@ impl<R: Runtime> Webview<R> {
       webview,
       resources_table: Default::default(),
       use_https_scheme,
+      devtools,
+      event_listeners,
     }
   }
 
@@ -1369,15 +1714,6 @@ impl<R: Runtime> Webview<R> {
   #[cfg_attr(docsrs, doc(cfg(feature = "unstable")))]
   pub fn builder<L: Into<String>>(label: L, url: WebviewUrl) -> WebviewBuilder<R> {
     WebviewBuilder::new(label.into(), url)
-  }
-
-  /// Runs the given closure on the main thread.
-  pub fn run_on_main_thread<F: FnOnce() + Send + 'static>(&self, f: F) -> crate::Result<()> {
-    self
-      .webview
-      .dispatcher
-      .run_on_main_thread(f)
-      .map_err(Into::into)
   }
 
   /// The webview label.
@@ -1391,11 +1727,17 @@ impl<R: Runtime> Webview<R> {
   }
 
   /// Registers a webview event listener.
+  ///
+  /// Does nothing once the webview is closed, other than logging a warning.
   pub fn on_webview_event<F: Fn(&WebviewEvent) + Send + 'static>(&self, f: F) {
-    self
-      .webview
-      .dispatcher
-      .on_webview_event(move |event| f(&event.clone().into()));
+    if let Some(listeners) = self.event_listeners.upgrade() {
+      listeners.add(Box::new(f));
+    } else {
+      log::warn!(
+        "ignoring a webview event listener registered on `{}`, which was already closed",
+        self.label()
+      );
+    }
   }
 
   /// Resolves the given command scope for this webview on the currently loaded URL.
@@ -1501,7 +1843,7 @@ impl<R: Runtime> Webview<R> {
   /// Closes this webview.
   pub fn close(&self) -> crate::Result<()> {
     self.webview.dispatcher.close()?;
-    self.manager().on_webview_close(self.label());
+    self.manager().on_webview_close(self);
     Ok(())
   }
 
@@ -1548,6 +1890,46 @@ impl<R: Runtime> Webview<R> {
   }
 
   /// Move the webview to the given window.
+  ///
+  /// The webview keeps its size and its position relative to the window client area,
+  /// so you usually want to call [`Self::set_position`] and [`Self::set_size`] afterwards
+  /// (or [`Self::set_auto_resize`] to let it follow the new parent window size).
+  ///
+  /// # Errors
+  ///
+  /// Returns [`Error::CannotReparentWebviewWindow`](crate::Error::CannotReparentWebviewWindow)
+  /// when the `unstable` Cargo feature is disabled and either this webview or the target window
+  /// belongs to a [`WebviewWindow`] - without that feature a window and its webview are a single
+  /// object that cannot be split apart. With the `unstable` feature enabled any webview can be
+  /// moved to any window.
+  ///
+  /// # Examples
+  ///
+  #[cfg_attr(
+    feature = "unstable",
+    doc = r####"
+```
+use tauri::{LogicalPosition, LogicalSize, WebviewUrl};
+
+tauri::Builder::default()
+  .setup(|app| {
+    let first = tauri::Window::builder(app, "first").build()?;
+    let second = tauri::Window::builder(app, "second").build()?;
+
+    let webview = first.add_child(
+      tauri::webview::WebviewBuilder::new("child", WebviewUrl::App(Default::default()))
+        .position(LogicalPosition::new(0., 0.))
+        .size(LogicalSize::new(800., 600.)),
+    )?;
+
+    // move the webview to the second window
+    webview.reparent(&second)?;
+
+    Ok(())
+  });
+```
+  "####
+  )]
   pub fn reparent(&self, window: &Window<R>) -> crate::Result<()> {
     #[cfg(not(feature = "unstable"))]
     {
@@ -1562,6 +1944,14 @@ impl<R: Runtime> Webview<R> {
   }
 
   /// Sets whether the webview should automatically grow and shrink its size and position when the parent window resizes.
+  ///
+  /// Child webviews created with `Window::add_child` (`unstable` feature) have a fixed position and size
+  /// by default: resizing the window leaves them where they are. When auto resize is enabled, the webview bounds
+  /// are scaled with the window client area, keeping the same proportions it had when auto resize was enabled.
+  ///
+  /// The same can be set when creating the webview with `WebviewBuilder::auto_resize`.
+  ///
+  /// This is a no-op for [`WebviewWindow`] webviews, which always fill their window.
   pub fn set_auto_resize(&self, auto_resize: bool) -> crate::Result<()> {
     self
       .webview
@@ -1601,78 +1991,78 @@ impl<R: Runtime> Webview<R> {
     self.window.lock().unwrap()
   }
 
-  pub(crate) fn window_label(&self) -> String {
-    self.window_ref().label().to_string()
-  }
-
   /// Executes a closure, providing it with the webview handle that is specific to the current platform.
   ///
   /// The closure is executed on the main thread.
   ///
-  /// Note that `webview2-com`, `webkit2gtk`, `objc2_web_kit` and similar crates may be updated in minor releases of Tauri.
+  /// Note that `webview2-com`, `webkit2gtk`, `objc2_web_kit`, `cef` (in case of CEF runtime) and similar crates may be updated in minor releases of Tauri.
   /// Therefore it's recommended to pin Tauri to at least a minor version when you're using `with_webview`.
+  ///
+  /// The closure receives a [`PlatformWebview`](crate::webview::PlatformWebview), which dereferences
+  /// to the webview type defined by the runtime in use (e.g. `tauri_runtime_wry::Webview`).
+  /// When using the type-erased [`DynRuntime`](crate::DynRuntime) (the default), use
+  /// [`PlatformWebview::downcast_ref`](crate::webview::PlatformWebview::downcast_ref) to reach it,
+  /// or the extension traits provided by the runtime crate (e.g. `tauri_runtime_wry::WebviewWryExt::with_wry_webview`).
   ///
   /// # Examples
   ///
-  #[cfg_attr(
-    feature = "unstable",
-    doc = r####"
-```rust,no_run
-use tauri::Manager;
-
-tauri::Builder::default()
-  .setup(|app| {
-    let main_webview = app.get_webview("main").unwrap();
-    main_webview.with_webview(|webview| {
-      #[cfg(target_os = "linux")]
-      {
-        // see <https://docs.rs/webkit2gtk/2.0.0/webkit2gtk/struct.WebView.html>
-        // and <https://docs.rs/webkit2gtk/2.0.0/webkit2gtk/trait.WebViewExt.html>
-        use webkit2gtk::WebViewExt;
-        webview.inner().set_zoom_level(4.);
-      }
-
-      #[cfg(windows)]
-      unsafe {
-        // see https://docs.rs/webview2-com/0.19.1/webview2_com/Microsoft/Web/WebView2/Win32/struct.ICoreWebView2Controller.html
-        webview.controller().SetZoomFactor(4.).unwrap();
-      }
-
-      #[cfg(target_os = "macos")]
-      unsafe {
-        let view: &objc2_web_kit::WKWebView = &*webview.inner().cast();
-        let controller: &objc2_web_kit::WKUserContentController = &*webview.controller().cast();
-        let window: &objc2_app_kit::NSWindow = &*webview.ns_window().cast();
-
-        view.setPageZoom(4.);
-        controller.removeAllUserScripts();
-        let bg_color = objc2_app_kit::NSColor::colorWithDeviceRed_green_blue_alpha(0.5, 0.2, 0.4, 1.);
-        window.setBackgroundColor(Some(&bg_color));
-      }
-
-      #[cfg(target_os = "android")]
-      {
-        use jni::objects::JValue;
-        webview.jni_handle().exec(|env, _, webview| {
-          env.call_method(webview, "zoomBy", "(F)V", &[JValue::Float(4.)]).unwrap();
-        })
-      }
-    });
-    Ok(())
-});
-```
-  "####
-  )]
-  #[cfg(feature = "wry")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "wry")))]
-  pub fn with_webview<F: FnOnce(PlatformWebview) + Send + 'static>(
+  /// ```rust,ignore
+  /// use tauri::Manager;
+  ///
+  /// tauri::Builder::default()
+  ///   .runtime(tauri_runtime_wry::Wry::default())
+  ///   .setup(|app| {
+  ///     let main_webview = app.get_webview_window("main").unwrap();
+  ///     main_webview.with_webview(|webview| {
+  ///       let Some(webview) = webview.downcast_ref::<tauri_runtime_wry::Webview>() else {
+  ///         return;
+  ///       };
+  ///
+  ///       #[cfg(target_os = "linux")]
+  ///       {
+  ///         // see <https://docs.rs/webkit2gtk/2.0.0/webkit2gtk/struct.WebView.html>
+  ///         // and <https://docs.rs/webkit2gtk/2.0.0/webkit2gtk/trait.WebViewExt.html>
+  ///         use webkit2gtk::WebViewExt;
+  ///         webview.inner().set_zoom_level(4.);
+  ///       }
+  ///
+  ///       #[cfg(windows)]
+  ///       unsafe {
+  ///         // see <https://docs.rs/webview2-com/0.19.1/webview2_com/Microsoft/Web/WebView2/Win32/struct.ICoreWebView2Controller.html>
+  ///         webview.controller().SetZoomFactor(4.).unwrap();
+  ///       }
+  ///
+  ///       #[cfg(target_os = "macos")]
+  ///       unsafe {
+  ///         let view: &objc2_web_kit::WKWebView = &*webview.inner().cast();
+  ///         let controller: &objc2_web_kit::WKUserContentController = &*webview.controller().cast();
+  ///         let window: &objc2_app_kit::NSWindow = &*webview.ns_window().cast();
+  ///
+  ///         view.setPageZoom(4.);
+  ///         controller.removeAllUserScripts();
+  ///         let bg_color = objc2_app_kit::NSColor::colorWithDeviceRed_green_blue_alpha(0.5, 0.2, 0.4, 1.);
+  ///         window.setBackgroundColor(Some(&bg_color));
+  ///       }
+  ///
+  ///       #[cfg(target_os = "android")]
+  ///       {
+  ///         use jni::objects::JValue;
+  ///         webview.jni_handle().exec(|env, _, webview| {
+  ///           env.call_method(webview, "zoomBy", "(F)V", &[JValue::Float(4.)]).unwrap();
+  ///         })
+  ///       }
+  ///     });
+  ///     Ok(())
+  ///   });
+  /// ```
+  pub fn with_webview<F: FnOnce(PlatformWebview<R>) + Send + 'static>(
     &self,
     f: F,
   ) -> crate::Result<()> {
     self
       .webview
       .dispatcher
-      .with_webview(|w| f(PlatformWebview(*w.downcast().unwrap())))
+      .with_webview(|w| f(PlatformWebview(w)))
       .map_err(Into::into)
   }
 
@@ -1686,23 +2076,125 @@ tauri::Builder::default()
   }
 
   /// Navigates the webview to the defined url.
+  ///
+  /// This is the Rust equivalent of setting `window.location` on the frontend and behaves like any other
+  /// top-level navigation:
+  ///
+  /// - the navigation handler defined with `WebviewBuilder::on_navigation` and the
+  ///   [`Plugin::on_navigation`](crate::plugin::Plugin::on_navigation) hooks are called and can cancel it;
+  /// - the initialization scripts registered when the webview was created
+  ///   (including Tauri's own IPC bridge) run again on the new document, so `window.__TAURI__` and the scripts
+  ///   added with `WebviewBuilder::initialization_script` keep working after the navigation;
+  /// - [`Builder::on_page_load`](crate::Builder::on_page_load) is triggered for the new document;
+  /// - the ACL origin of the IPC changes with the URL: after navigating to a remote URL the webview can only
+  ///   execute commands allowed by a capability whose `remote` context matches it.
+  ///
+  /// The navigation is asynchronous: this function returns as soon as the request is sent to the webview,
+  /// the page is not loaded yet when it returns.
   pub fn navigate(&self, url: Url) -> crate::Result<()> {
     self.webview.dispatcher.navigate(url).map_err(Into::into)
   }
 
   /// Reloads the current page.
+  ///
+  /// Reloading re-runs the initialization scripts and triggers the navigation and page load hooks
+  /// for the same URL, exactly like [`Self::navigate`] to [`Self::url`] would.
+  /// In-memory state of the page (JavaScript variables, unsaved form data, channels created by the frontend)
+  /// is lost, but cookies and other browsing data are kept - use [`Self::clear_all_browsing_data`] to clear those.
   pub fn reload(&self) -> crate::Result<()> {
     self.webview.dispatcher.reload().map_err(Into::into)
   }
 
+  /// Navigates the webview back to the previous page.
+  pub fn go_back(&self) -> crate::Result<()> {
+    self.webview.dispatcher.go_back().map_err(Into::into)
+  }
+
+  /// Checks whether the webview can navigate back.
+  pub fn can_go_back(&self) -> crate::Result<bool> {
+    self.webview.dispatcher.can_go_back().map_err(Into::into)
+  }
+
+  /// Navigates the webview forward to the next page.
+  pub fn go_forward(&self) -> crate::Result<()> {
+    self.webview.dispatcher.go_forward().map_err(Into::into)
+  }
+
+  /// Checks whether the webview can navigate forward.
+  pub fn can_go_forward(&self) -> crate::Result<bool> {
+    self.webview.dispatcher.can_go_forward().map_err(Into::into)
+  }
+
+  /// Converts a file path to a URL that can be loaded by this webview.
+  ///
+  /// This is the Rust equivalent of the JavaScript `convertFileSrc` function.
+  ///
+  /// The `protocol-asset` Cargo feature must be enabled and the file must be included in the
+  /// [`app.security.assetProtocol`](https://v2.tauri.app/reference/config/#assetprotocolconfig)
+  /// scope. The protocol origin must also be allowed by the relevant
+  /// [`app.security.csp`](https://v2.tauri.app/reference/config/#csp-1) directive,
+  /// e.g. `img-src 'self' asset: http://asset.localhost`.
+  ///
+  /// The URL origin is defined by the runtime (see [`tauri_runtime::RuntimeHandle::custom_scheme_url`]).
+  /// With `tauri-runtime-wry`, on Windows and Android the URL is `http://{protocol}.localhost/{path}`
+  /// (or `https://` if the webview was built with [`WebviewBuilder::use_https_scheme`]);
+  /// on macOS, Linux and iOS it is `{protocol}://localhost/{path}`.
+  ///
+  /// # Arguments
+  ///
+  /// * `path` - The file path to convert.
+  /// * `protocol` - The custom protocol to use. Defaults to `asset`; you only need to set this
+  ///   when using a protocol registered with [`Builder::register_uri_scheme_protocol`](crate::Builder::register_uri_scheme_protocol).
+  ///
+  /// # Errors
+  ///
+  /// Returns [`Error::NonUtf8Path`](crate::Error::NonUtf8Path) if the path is not valid UTF-8,
+  /// since the asset protocol could not resolve such a URL back to the file.
+  ///
+  /// # Examples
+  ///
+  /// ```rust,no_run
+  /// use tauri::Manager;
+  /// tauri::Builder::default()
+  ///   .setup(|app| {
+  ///     let webview = app.get_webview_window("main").unwrap();
+  ///     let video_path = app.path().app_data_dir()?.join("video.mp4");
+  ///     let url = webview.convert_file_src(&video_path, None)?;
+  ///     webview.eval(format!("document.querySelector('video').src = '{url}'"))?;
+  ///     Ok(())
+  ///   });
+  /// ```
+  pub fn convert_file_src<P: AsRef<Path>>(
+    &self,
+    path: P,
+    protocol: Option<&str>,
+  ) -> crate::Result<String> {
+    let path = dunce::simplified(path.as_ref());
+    let path = path
+      .to_str()
+      .ok_or_else(|| crate::Error::NonUtf8Path(path.to_path_buf()))?;
+    Ok(format!(
+      "{}/{}",
+      self
+        .manager()
+        .custom_scheme_url(protocol.unwrap_or("asset"), self.use_https_scheme),
+      percent_encoding::utf8_percent_encode(path, crate::protocol::ENCODE_URI_COMPONENT)
+    ))
+  }
+
   fn is_local_url(&self, current_url: &Url) -> bool {
-    let uses_https = current_url.scheme() == "https";
+    // webview serves `http(s)://<protocol>.localhost` on the configured scheme only,
+    // the other scheme goes to the network where `*.localhost` resolves to loopback
+    let uses_https = self.use_https_scheme;
 
     // if from `tauri://` custom protocol
-    ({
-      let protocol_url = self.manager().tauri_protocol_url(uses_https);
-      current_url.scheme() == protocol_url.scheme()
-      && current_url.domain() == protocol_url.domain()
+    (match &self.manager().custom_app_origin {
+      Some(origin) => current_url.origin() == origin.origin(),
+      None => {
+        let protocol_url = Url::parse(&self.manager().custom_scheme_url("tauri", uses_https)).unwrap();
+        current_url.scheme() == protocol_url.scheme()
+        && current_url.domain() == protocol_url.domain()
+      }
     }) ||
 
     // or if relative to `devUrl` or `frontendDist`
@@ -1714,27 +2206,14 @@ tauri::Builder::default()
 
       // or from a custom protocol registered by the user
       || ({
-        let scheme = current_url.scheme();
         let protocols = self.manager().webview.uri_scheme_protocols.lock().unwrap();
 
-        #[cfg(all(not(windows), not(target_os = "android")))]
-        let local = protocols.contains_key(scheme);
+        // `tauri` is checked above, and is not served from its custom scheme URL with a custom app origin
+        protocols.keys().filter(|protocol| *protocol != "tauri").any(|protocol| {
+          let protocol_url = Url::parse(&self.manager().custom_scheme_url(protocol, uses_https)).unwrap();
 
-        // on window and android, custom protocols are `http://<protocol-name>.path/to/route`
-        // so we check using the first part of the domain
-        #[cfg(any(windows, target_os = "android"))]
-        let local = {
-          let scheme = scheme == self.manager().tauri_protocol_url(uses_https).scheme();
-          let protocol = current_url
-            .domain()
-            .and_then(|d| d.strip_suffix(".localhost"))
-            .map(|protocol| protocols.contains_key(protocol))
-            .unwrap_or_default();
-
-          scheme && protocol
-        };
-
-        local
+          is_url_for_custom_protocol(current_url, protocol, &protocol_url)
+        })
       })
   }
 
@@ -1776,13 +2255,7 @@ tauri::Builder::default()
     #[cfg(mobile)]
     let app_handle = self.app_handle.clone();
 
-    let message = InvokeMessage::new(
-      self,
-      manager.state(),
-      request.cmd.to_string(),
-      request.body,
-      request.headers,
-    );
+    let message = InvokeMessage::new(self, request.cmd.to_string(), request.body, request.headers);
 
     let acl_origin = if is_local {
       Origin::Local
@@ -1854,56 +2327,56 @@ tauri::Builder::default()
     if let Some((plugin, command_name)) = plugin_command {
       invoke.message.command = command_name;
 
+      #[cfg(desktop)]
       let command = invoke.message.command.clone();
 
       #[cfg(mobile)]
       let message = invoke.message.clone();
 
       #[allow(unused_mut)]
-      let mut handled = manager.extend_api(plugin, invoke);
+      let mut handled = manager.run_plugin_invoke_handler(plugin, invoke);
+
+      if handled {
+        return;
+      }
 
       #[cfg(mobile)]
       {
-        if !handled {
-          handled = true;
+        fn load_channels<R: Runtime>(payload: &serde_json::Value, webview: &Webview<R>) {
+          use std::str::FromStr;
 
-          fn load_channels<R: Runtime>(payload: &serde_json::Value, webview: &Webview<R>) {
-            use std::str::FromStr;
-
-            if let serde_json::Value::Object(map) = payload {
-              for v in map.values() {
-                if let serde_json::Value::String(s) = v {
-                  let _ = crate::ipc::JavaScriptChannelId::from_str(s)
-                    .map(|id| id.channel_on::<R, ()>(webview.clone()));
-                }
+          if let serde_json::Value::Object(map) = payload {
+            for v in map.values() {
+              if let serde_json::Value::String(s) = v {
+                let _ = crate::ipc::JavaScriptChannelId::from_str(s)
+                  .map(|id| id.channel_on::<R, ()>(webview.clone()));
               }
             }
           }
+        }
 
-          let payload = message.payload.into_json();
-          // initialize channels
-          load_channels(&payload, &message.webview);
+        let payload = message.payload.into_json();
+        // initialize channels
+        load_channels(&payload, &message.webview);
 
-          let resolver_ = resolver.clone();
-          if let Err(e) = crate::plugin::mobile::run_command(
-            plugin,
-            &app_handle,
-            heck::AsLowerCamelCase(message.command).to_string(),
-            payload,
-            move |response| match response {
-              Ok(r) => resolver_.resolve(r),
-              Err(e) => resolver_.reject(e),
-            },
-          ) {
-            resolver.reject(e.to_string());
-            return;
-          }
+        let resolver_ = resolver.clone();
+        if let Err(e) = crate::plugin::mobile::run_command(
+          plugin,
+          &app_handle,
+          None,
+          heck::AsLowerCamelCase(message.command).to_string(),
+          payload,
+          move |response| match response {
+            Ok(r) => resolver_.resolve(r),
+            Err(e) => resolver_.reject(e),
+          },
+        ) {
+          resolver.reject(e.to_string());
         }
       }
 
-      if !handled {
-        resolver.reject(format!("Command {command} not found"));
-      }
+      #[cfg(desktop)]
+      resolver.reject(format!("Command {command} not found"));
     } else {
       let command = invoke.message.command.clone();
       let handled = manager.run_invoke_handler(invoke);
@@ -2120,6 +2593,26 @@ tauri::Builder::default()
   }
 
   /// Clear all browsing data for this webview.
+  ///
+  /// This deletes every website data type the underlying webview knows about: cookies, local storage,
+  /// session storage, IndexedDB databases, the HTTP cache and service workers. It does not reload the
+  /// current page, so the document that is currently loaded keeps its in-memory state until it navigates
+  /// or you call [`Self::reload`].
+  ///
+  /// The deletion is asynchronous on every platform: the data is not necessarily gone when this function returns.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **Linux**: the data is cleared for the whole WebKit web context, which is shared by every webview
+  ///   using the same data directory, not only this one.
+  /// - **macOS / iOS**: clears the [`WKWebsiteDataStore`] of this webview. Webviews created with a custom
+  ///   [`WebviewBuilder::profile_identifier`] have their own store, so only that store is affected.
+  /// - **Windows**: clears the WebView2 profile of this webview, which is shared by every webview using the
+  ///   same data directory and [`WebviewBuilder::profile_identifier`]. Implemented with
+  ///   `ICoreWebView2Profile2::ClearBrowsingDataAll`, so an error is returned
+  ///   if the installed WebView2 runtime is too old to provide it.
+  ///
+  /// [`WKWebsiteDataStore`]: https://developer.apple.com/documentation/webkit/wkwebsitedatastore
   pub fn clear_all_browsing_data(&self) -> crate::Result<()> {
     self
       .webview
@@ -2198,6 +2691,15 @@ tauri::Builder::default()
       .dispatcher
       .delete_cookie(cookie)
       .map_err(Into::into)
+  }
+}
+
+impl<R: Runtime> Webview<R> {
+  /// Returns the runtime dispatcher of this webview.
+  ///
+  /// Mostly useful for runtime-specific extension traits.
+  pub fn dispatcher(&self) -> &R::WebviewDispatcher {
+    &self.webview.dispatcher
   }
 }
 
@@ -2356,6 +2858,18 @@ impl<T: ScopeObject> ResolvedScope<T> {
 mod tests {
   use url::Url;
 
+  #[test]
+  fn no_permission_handler_preserves_runtime_default() {
+    use crate::test::{mock_builder, mock_context, noop_assets};
+
+    let app = mock_builder().build(mock_context(noop_assets())).unwrap();
+    let pending = super::WebviewBuilder::new("test", crate::WebviewUrl::default())
+      .into_pending_webview(&app, "test")
+      .unwrap();
+
+    assert!(pending.permission_request_handler.is_none());
+  }
+
   fn test_webview_window() -> crate::WebviewWindow<crate::test::MockRuntime> {
     use crate::test::{mock_builder, mock_context, noop_assets};
 
@@ -2368,6 +2882,18 @@ mod tests {
       .unwrap()
   }
 
+  #[cfg(desktop)]
+  #[test]
+  fn created_window_navigation_is_scoped() {
+    let urls: Vec<tauri_utils::url::UrlScope> =
+      serde_json::from_value(serde_json::json!(["https://allowed.com/**"])).unwrap();
+    let handler = super::created_window_navigation_handler(std::sync::Arc::new(urls));
+
+    assert!(handler(&"about:blank".parse().unwrap()));
+    assert!(handler(&"https://allowed.com/page".parse().unwrap()));
+    assert!(!handler(&"https://evil.com/".parse().unwrap()));
+  }
+
   #[test]
   fn webview_is_send_sync() {
     crate::test_utils::assert_send::<super::Webview>();
@@ -2375,22 +2901,70 @@ mod tests {
   }
 
   #[test]
+  fn convert_file_src_matches_js() {
+    use crate::test::{mock_builder, mock_context, noop_assets};
+
+    let app = mock_builder().build(mock_context(noop_assets())).unwrap();
+    let http = crate::WebviewWindowBuilder::new(&app, "http", crate::WebviewUrl::default())
+      .build()
+      .unwrap();
+    let https = crate::WebviewWindowBuilder::new(&app, "https", crate::WebviewUrl::default())
+      .use_https_scheme(true)
+      .build()
+      .unwrap();
+    assert!(!http.webview.use_https_scheme());
+    assert!(https.webview.use_https_scheme());
+
+    // `encoded` is what `encodeURIComponent(path)` returns in JS
+    #[cfg(windows)]
+    let (path, encoded) = (
+      r"C:\Users\me\my-file (1).mp4",
+      "C%3A%5CUsers%5Cme%5Cmy-file%20(1).mp4",
+    );
+    #[cfg(not(windows))]
+    let (path, encoded) = (
+      "/home/me/my-file (1).mp4",
+      "%2Fhome%2Fme%2Fmy-file%20(1).mp4",
+    );
+
+    let convert =
+      |w: &crate::WebviewWindow<_>, protocol| w.convert_file_src(path, protocol).unwrap();
+
+    // the origin comes from the runtime; the mock runtime serves every custom scheme
+    // as `{scheme}://localhost` on all platforms and ignores `use_https_scheme`
+    assert_eq!(convert(&http, None), format!("asset://localhost/{encoded}"));
+    assert_eq!(
+      convert(&https, None),
+      format!("asset://localhost/{encoded}")
+    );
+    assert_eq!(
+      convert(&http, Some("custom")),
+      format!("custom://localhost/{encoded}")
+    );
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn convert_file_src_rejects_non_utf8_path() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let webview = test_webview_window();
+    let path = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/tmp/\xff.mp4"));
+    assert!(matches!(
+      webview.convert_file_src(path, None),
+      Err(crate::Error::NonUtf8Path(_))
+    ));
+  }
+
+  #[test]
   fn tauri_protocol_is_local() {
     let webview = test_webview_window().webview;
 
-    #[cfg(all(not(windows), not(target_os = "android")))]
     assert!(webview.is_local_url(&Url::parse("tauri://localhost/").unwrap()));
-
-    #[cfg(any(windows, target_os = "android"))]
-    assert!(webview.is_local_url(&Url::parse("https://tauri.localhost/").unwrap()));
   }
 
-  // On Windows/Android, custom protocols are served as `https://<name>.localhost/`.
-  // We ensure only `.localhost` domains are accepted to prevent a subdomain being able to
-  // impersonate a protocol name.
-  #[cfg(any(windows, target_os = "android"))]
   #[test]
-  fn windows_custom_protocol_rejects_spoofed_domain() {
+  fn direct_custom_protocol_is_local() {
     use crate::test::{mock_builder, mock_context, noop_assets};
 
     let app = mock_builder()
@@ -2406,14 +2980,51 @@ mod tests {
 
     let url = |s| Url::parse(s).unwrap();
 
-    // Legitimate Windows custom protocol URL
-    assert!(webview.is_local_url(&url("https://myproto.localhost/")));
+    assert!(webview.is_local_url(&url("myproto://localhost/")));
+    assert!(!webview.is_local_url(&url("https://myproto.localhost/")));
+  }
 
-    // Attacker domain that starts with a registered protocol name — must NOT be local.
-    assert!(!webview.is_local_url(&url("https://myproto.evil.com/")));
+  #[test]
+  fn http_custom_protocol_rejects_spoofed_domain() {
+    let protocol_url = Url::parse("https://myproto.localhost/").unwrap();
+    let url = |s| Url::parse(s).unwrap();
 
-    // Subdomain of .localhost with unregistered name — must NOT be local
-    assert!(!webview.is_local_url(&url("https://notregistered.localhost/")));
+    assert!(super::is_url_for_custom_protocol(
+      &url("https://myproto.localhost/"),
+      "myproto",
+      &protocol_url
+    ));
+
+    // Attacker domain that starts with a registered protocol name must not be local.
+    assert!(!super::is_url_for_custom_protocol(
+      &url("https://myproto.evil.com/"),
+      "myproto",
+      &protocol_url
+    ));
+    assert!(!super::is_url_for_custom_protocol(
+      &url("https://notregistered.localhost/"),
+      "myproto",
+      &protocol_url
+    ));
+  }
+
+  /// Invokes the unregistered `any_custom_command` from `url`.
+  fn invoke_custom_command(
+    webview: &crate::WebviewWindow<crate::test::MockRuntime>,
+    url: &str,
+  ) -> Result<crate::ipc::InvokeResponseBody, serde_json::Value> {
+    crate::test::get_ipc_response(
+      webview,
+      crate::webview::InvokeRequest {
+        cmd: "any_custom_command".into(),
+        callback: crate::ipc::CallbackFn(0),
+        error: crate::ipc::CallbackFn(1),
+        url: url.parse().unwrap(),
+        body: crate::ipc::InvokeBody::default(),
+        headers: Default::default(),
+        invoke_key: crate::test::INVOKE_KEY.to_string(),
+      },
+    )
   }
 
   /// Custom (non-plugin) commands must be rejected when the IPC request
@@ -2422,8 +3033,7 @@ mod tests {
   /// custom commands.
   #[test]
   fn remote_origin_blocked_for_custom_commands_without_app_manifest() {
-    use crate::test::{mock_builder, mock_context, noop_assets, INVOKE_KEY};
-    use crate::webview::InvokeRequest;
+    use crate::test::{mock_builder, mock_context, noop_assets};
 
     let app = mock_builder().build(mock_context(noop_assets())).unwrap();
 
@@ -2433,18 +3043,7 @@ mod tests {
 
     // Request from a remote origin for a custom (non-plugin) command
     // - should be rejected even without an AppManifest.
-    let remote_result = crate::test::get_ipc_response(
-      &webview,
-      InvokeRequest {
-        cmd: "any_custom_command".into(),
-        callback: crate::ipc::CallbackFn(0),
-        error: crate::ipc::CallbackFn(1),
-        url: "https://evil.com".parse().unwrap(),
-        body: crate::ipc::InvokeBody::default(),
-        headers: Default::default(),
-        invoke_key: INVOKE_KEY.to_string(),
-      },
-    );
+    let remote_result = invoke_custom_command(&webview, "https://evil.com");
     assert!(
       remote_result.is_err(),
       "custom command should be rejected from a remote origin"
@@ -2453,18 +3052,7 @@ mod tests {
     // Same command from the local origin - should NOT be rejected by the
     // remote-origin guard (it may still fail because the command doesn't
     // exist, but the error message will be different).
-    let local_result = crate::test::get_ipc_response(
-      &webview,
-      InvokeRequest {
-        cmd: "any_custom_command".into(),
-        callback: crate::ipc::CallbackFn(0),
-        error: crate::ipc::CallbackFn(1),
-        url: "tauri://localhost".parse().unwrap(),
-        body: crate::ipc::InvokeBody::default(),
-        headers: Default::default(),
-        invoke_key: INVOKE_KEY.to_string(),
-      },
-    );
+    let local_result = invoke_custom_command(&webview, "tauri://localhost");
     // The local request should either succeed or fail for a reason OTHER
     // than "not allowed from remote context".
     if let Err(e) = &local_result {
@@ -2474,6 +3062,126 @@ mod tests {
         "local origin should not be blocked by the remote-origin guard, got: {msg}"
       );
     }
+  }
+
+  fn android_tauri_protocol_hostname_app(
+    builder: crate::Builder<crate::test::MockRuntime>,
+  ) -> crate::App<crate::test::MockRuntime> {
+    let mut context = crate::test::mock_context(crate::test::noop_assets());
+    context.config_mut().app.android_tauri_protocol_hostname =
+      Some("app.example.com".parse().unwrap());
+    builder.build(context).unwrap()
+  }
+
+  #[test]
+  fn android_tauri_protocol_hostname_serves_app_from_custom_origin() {
+    let app = android_tauri_protocol_hostname_app(crate::test::mock_builder());
+
+    for (label, url, https, expected) in [
+      (
+        "main",
+        crate::WebviewUrl::default(),
+        false,
+        "https://app.example.com/",
+      ),
+      (
+        "https",
+        crate::WebviewUrl::default(),
+        true,
+        "https://app.example.com/",
+      ),
+      (
+        "page",
+        crate::WebviewUrl::App("nested/page.html".into()),
+        false,
+        "https://app.example.com/nested/page.html",
+      ),
+      (
+        "custom-protocol",
+        crate::WebviewUrl::CustomProtocol(
+          Url::parse("tauri://localhost/page.html?q=1#top").unwrap(),
+        ),
+        false,
+        "https://app.example.com/page.html?q=1#top",
+      ),
+    ] {
+      let window = crate::WebviewWindowBuilder::new(&app, label, url)
+        .use_https_scheme(https)
+        .build()
+        .unwrap();
+      assert_eq!(window.url().unwrap().as_str(), expected, "{label}");
+      // the custom app origin doesn't force https on the other protocols
+      assert_eq!(window.webview.use_https_scheme(), https, "{label}");
+    }
+  }
+
+  #[test]
+  fn android_tauri_protocol_hostname_is_local_only_for_exact_origin() {
+    // a user `tauri` protocol must not make `tauri.localhost` local again
+    let app = android_tauri_protocol_hostname_app(
+      crate::test::mock_builder()
+        .register_uri_scheme_protocol("tauri", |_, _| http::Response::new(Vec::new()))
+        .register_uri_scheme_protocol("custom", |_, _| http::Response::new(Vec::new())),
+    );
+    let webview = crate::WebviewWindowBuilder::new(&app, "test", crate::WebviewUrl::default())
+      .build()
+      .unwrap()
+      .webview;
+
+    let url = |s| Url::parse(s).unwrap();
+
+    assert!(webview.is_local_url(&url("https://app.example.com/")));
+    assert!(webview.is_local_url(&url("https://APP.example.com:443/index.html?q=1#top")));
+    // userinfo is not part of the origin, wry answers such requests with 403 Forbidden
+    assert!(webview.is_local_url(&url("https://user@app.example.com/")));
+    // other protocols keep their custom scheme URLs, which the mock runtime serves
+    // as `{scheme}://localhost` on all platforms
+    assert!(webview.is_local_url(&url("custom://localhost/")));
+    assert!(!webview.is_local_url(&url("https://custom.localhost/")));
+
+    for remote in [
+      "http://app.example.com/",
+      "https://app.example.com:8443/",
+      "wss://app.example.com/",
+      "https://sub.app.example.com/",
+      "https://app.example.com.evil.net/",
+      "https://app.example.company/",
+      "https://evil-app.example.com/",
+      "https://tauri.localhost/",
+      "https://tauri.localhost:8443/",
+      "http://tauri.localhost/",
+    ] {
+      assert!(
+        !webview.is_local_url(&url(remote)),
+        "{remote} must be remote"
+      );
+    }
+  }
+
+  #[test]
+  fn android_tauri_protocol_hostname_remote_origin_blocked_for_custom_commands() {
+    let app = android_tauri_protocol_hostname_app(crate::test::mock_builder());
+    let webview = crate::WebviewWindowBuilder::new(&app, "main", Default::default())
+      .build()
+      .unwrap();
+    let invoke = |url| invoke_custom_command(&webview, url);
+
+    for remote in ["http://app.example.com", "https://app.example.com:8443"] {
+      let err = invoke(remote).expect_err("custom command must be rejected from a remote origin");
+      assert!(
+        err.to_string().contains("not allowed"),
+        "{remote} must be rejected by the ACL, got: {err}"
+      );
+    }
+
+    // the ACL lets the app origin through, so the unregistered command is looked up and not found
+    let err = invoke("https://app.example.com")
+      .expect_err("unregistered command must fail")
+      .to_string();
+    assert!(
+      err.contains("Command any_custom_command not found"),
+      "the app origin must reach command lookup, got: {err}"
+    );
   }
 
   #[cfg(target_os = "macos")]

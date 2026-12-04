@@ -27,8 +27,8 @@
 //! }
 //!
 //! fn main() {
-//!     // Use `tauri::Builder::default()` to use the default runtime rather than the `MockRuntime`;
-//!     // let app = create_app(tauri::Builder::default());
+//!     // Use `tauri::Builder::default().runtime(...)` to use a real runtime rather than the `MockRuntime`;
+//!     // let app = create_app(tauri::Builder::default().runtime(tauri_runtime_wry::Wry::default()));
 //!     let app = create_app(mock_builder());
 //!     let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
 //!
@@ -39,8 +39,8 @@
 //!             cmd: "ping".into(),
 //!             callback: tauri::ipc::CallbackFn(0),
 //!             error: tauri::ipc::CallbackFn(1),
-//!             // alternatively use "tauri://localhost"
-//!             url: "http://tauri.localhost".parse().unwrap(),
+//!             // the app's origin: the `MockRuntime` uses `tauri://localhost` on every platform
+//!             url: "tauri://localhost".parse().unwrap(),
 //!             body: tauri::ipc::InvokeBody::default(),
 //!             headers: Default::default(),
 //!             invoke_key: tauri::test::INVOKE_KEY.to_string(),
@@ -59,9 +59,9 @@ use serialize_to_javascript::DefaultTemplate;
 use std::{borrow::Cow, collections::HashMap, fmt::Debug};
 
 use crate::{
+  App, Assets, Builder, Context, Pattern, Runtime, Webview,
   ipc::{InvokeError, InvokeResponse, InvokeResponseBody},
   webview::InvokeRequest,
-  App, Assets, Builder, Context, Pattern, Runtime, Webview,
 };
 use tauri_utils::{
   acl::resolved::Resolved,
@@ -119,8 +119,9 @@ pub fn mock_context<R: Runtime, A: Assets<R>>(assets: A) -> crate::Context<R> {
         windows: Vec::new(),
         security: Default::default(),
         tray_icon: None,
-        macos_private_api: false,
         enable_gtk_app_id: false,
+        app_directories_override: None,
+        android_tauri_protocol_hostname: None,
       },
       bundle: Default::default(),
       build: Default::default(),
@@ -216,11 +217,8 @@ pub fn mock_app() -> App<MockRuntime> {
 ///             cmd: "ping".into(),
 ///             callback: tauri::ipc::CallbackFn(0),
 ///             error: tauri::ipc::CallbackFn(1),
-///             url: if cfg!(any(windows, target_os = "android")) {
-///                 "http://tauri.localhost"
-///             } else {
-///                 "tauri://localhost"
-///             }.parse().unwrap(),
+///             // the app's origin: the `MockRuntime` uses `tauri://localhost` on every platform
+///             url: "tauri://localhost".parse().unwrap(),
 ///             body: tauri::ipc::InvokeBody::default(),
 ///             headers: Default::default(),
 ///             invoke_key: tauri::test::INVOKE_KEY.to_string(),
@@ -279,11 +277,8 @@ pub fn assert_ipc_response<
 ///             cmd: "ping".into(),
 ///             callback: tauri::ipc::CallbackFn(0),
 ///             error: tauri::ipc::CallbackFn(1),
-///             url: if cfg!(any(windows, target_os = "android")) {
-///                 "http://tauri.localhost"
-///             } else {
-///                 "tauri://localhost"
-///             }.parse().unwrap(),
+///             // the app's origin: the `MockRuntime` uses `tauri://localhost` on every platform
+///             url: "tauri://localhost".parse().unwrap(),
 ///             body: tauri::ipc::InvokeBody::default(),
 ///             headers: Default::default(),
 ///             invoke_key: tauri::test::INVOKE_KEY.to_string(),

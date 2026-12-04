@@ -11,6 +11,7 @@ name = "api_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
+tauri-utils = { workspace = true, features = ["build"] }
 tauri-build = { workspace = true, default-features = true, features = [
   "codegen",
   "isolation",

@@ -6,6 +6,7 @@
 
   let video: HTMLVideoElement
   let mediaStream: MediaStream | undefined
+  let destroyed = false
 
   const constraints: MediaStreamConstraints = {
     audio: true,
@@ -13,6 +14,12 @@
   }
 
   function handleSuccess(stream: MediaStream) {
+    if (destroyed) {
+      for (const track of stream.getTracks()) track.stop()
+      return
+    }
+
+    mediaStream = stream
     const settings = stream.getTracks().map((track) => track.getSettings())
     onMessage(`Got streams: ${JSON.stringify(settings, null, 2)}`)
     const videoTracks = stream.getVideoTracks()
@@ -58,6 +65,7 @@
   })
 
   onDestroy(() => {
+    destroyed = true
     for (const track of mediaStream?.getTracks() ?? []) {
       track.stop()
     }

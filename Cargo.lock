@@ -243,6 +243,7 @@ dependencies = [
  "tauri-plugin-sample",
  "tauri-runtime-cef",
  "tauri-runtime-wry",
+ "tauri-utils",
 ]
 
 [[package]]

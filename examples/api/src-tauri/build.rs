@@ -22,6 +22,20 @@ fn main() {
   )
   .expect("failed to run tauri-build");
 
+  if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "android" {
+    tauri_utils::build::update_android_manifest(
+      "api-webrtc",
+      "manifest",
+      r#"<uses-permission android:name="android.permission.CAMERA" />
+<uses-permission android:name="android.permission.RECORD_AUDIO" />
+<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+<uses-feature android:name="android.hardware.camera" android:required="false" />
+<uses-feature android:name="android.hardware.microphone" android:required="false" />"#
+        .into(),
+    )
+    .expect("failed to add WebRTC permissions");
+  }
+
   #[cfg(windows)]
   {
     // workaround needed to prevent `STATUS_ENTRYPOINT_NOT_FOUND` error in tests

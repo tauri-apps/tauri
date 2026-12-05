@@ -166,14 +166,14 @@ gen_wrappers!(
   ///
   /// - **macOS**: if using [`Menu`] for the global menubar, it can only contain [`Submenu`]s
   Menu(MenuInner) {
-    /// **SAFTY:** Must only be modified in sync with the inner [`muda::Menu::items`]
+    /// **SAFETY:** Must only be modified in sync with the inner [`muda::Menu::items`]
     items: std::sync::Mutex<Vec<MenuItemKind<R>>>
   },
   /// A menu item inside a [`Menu`] or [`Submenu`] and contains only text.
   MenuItem(MenuItemInner, MenuItem),
   /// A type that is a submenu inside a [`Menu`] or [`Submenu`]
   Submenu(SubmenuInner, Submenu) {
-    /// **SAFTY:** Must only be modified in sync with the inner [`muda::Submenu::items`]
+    /// **SAFETY:** Must only be modified in sync with the inner [`muda::Submenu::items`]
     items: std::sync::Mutex<Vec<MenuItemKind<R>>>
   },
   /// A predefined (native) menu item which has a predefined behavior by the OS or by this crate.

@@ -675,18 +675,44 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
   let target_triple = env::var("TARGET").unwrap();
   let target = tauri_utils::platform::Target::from_triple(&target_triple);
 
-  let config_root = if let Some(config_path) = &attributes.config_path {
-    config_path.parent().with_context(|| {
-      format!(
-        "`config_path` '{}' doesn't have a parent directory",
-        config_path.display()
-      )
-    })?
+  let cwd = env::current_dir()?;
+  // Prefer `codegen.config_path` over `attributes.config_path` when both are set so
+  // build script metadata and generated context stay consistent with `codegen.try_build()`.
+  #[cfg(feature = "codegen")]
+  let effective_config_path = attributes
+    .codegen
+    .as_ref()
+    .and_then(|codegen| codegen.config_path.as_deref())
+    .or(attributes.config_path.as_deref());
+  #[cfg(not(feature = "codegen"))]
+  let effective_config_path = attributes.config_path.as_deref();
+
+  let (config_root, config_source) = if let Some(config_path) = effective_config_path {
+    let resolved = if config_path.is_relative() {
+      cwd.join(config_path)
+    } else {
+      config_path.to_path_buf()
+    };
+    let root = if resolved.is_dir() {
+      resolved.clone()
+    } else {
+      resolved
+        .parent()
+        .with_context(|| {
+          format!(
+            "`config_path` '{}' doesn't have a parent directory",
+            config_path.display()
+          )
+        })?
+        .to_path_buf()
+    };
+    (root, resolved)
   } else {
-    &env::current_dir().unwrap()
+    (cwd.clone(), cwd)
   };
 
-  let (mut config, config_paths) = tauri_utils::config::parse::read_from(target, config_root)?;
+  let (mut config, config_paths) =
+    tauri_utils::config::parse::read_from_path(target, &config_source)?;
 
   for config_file_path in config_paths {
     println!("cargo:rerun-if-changed={}", config_file_path.display());

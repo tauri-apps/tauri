@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.11.1]
+
+### Enhancements
+
+- [`0c3c984ee`](https://www.github.com/tauri-apps/tauri/commit/0c3c984eeb0e0b2f3cb99636dcd2297e9fa2de49) ([#16711](https://www.github.com/tauri-apps/tauri/pull/16711) by [@lucasfernog](https://www.github.com/tauri-apps/tauri/../../lucasfernog)) Embed the `asset://` GStreamer plugin in the bundler instead of downloading it when building Linux bundles or running `tauri dev`.
+
+### Bug Fixes
+
+- [`e49ce2a14`](https://www.github.com/tauri-apps/tauri/commit/e49ce2a1425056e5cdb2e9a7a94a0fc93fa19925) ([#16448](https://www.github.com/tauri-apps/tauri/pull/16448) by [@kihyun1998](https://www.github.com/tauri-apps/tauri/../../kihyun1998)) Fix the MSI installer writing its per-machine registry values under `HKEY_CURRENT_USER`, which left them behind when another user uninstalled the app.
+- [`ec79272ee`](https://www.github.com/tauri-apps/tauri/commit/ec79272eee5a6003cd63faa5b5a71c4a2d9362a0) ([#16706](https://www.github.com/tauri-apps/tauri/pull/16706) by [@guru-bharadwaj20](https://www.github.com/tauri-apps/tauri/../../guru-bharadwaj20)) Fix NSIS bundling failing with `macro "NSISCOMCALL" requires 4 parameter(s)` when `productName` contains an apostrophe, such as `Bob's App`.
+- [`34fecc8b2`](https://www.github.com/tauri-apps/tauri/commit/34fecc8b229553eafac2180190745599db6d8215) ([#16712](https://www.github.com/tauri-apps/tauri/pull/16712) by [@jipeng6036-del](https://www.github.com/tauri-apps/tauri/../../jipeng6036-del)) Fix NSIS file association descriptions containing special characters.
+- [`881424a98`](https://www.github.com/tauri-apps/tauri/commit/881424a98439e7f65674d56d4fc3355d99000615) ([#16720](https://www.github.com/tauri-apps/tauri/pull/16720) by [@amrbashir](https://www.github.com/tauri-apps/tauri/../../amrbashir)) Fix NSIS installers and uninstallers interpreting unquoted executable paths with forward slashes as command line flags, which could skip the license page or unexpectedly launch the app.
+- [`56e1d75d1`](https://www.github.com/tauri-apps/tauri/commit/56e1d75d194c64ddf63211ef44d8801640bedf01) ([#16718](https://www.github.com/tauri-apps/tauri/pull/16718) by [@amrbashir](https://www.github.com/tauri-apps/tauri/../../amrbashir)) Fix NSIS upgrades failing with "Error launching installer" after changing `bundle.publisher` and preserve the previous installation location by deriving it from the registered uninstaller path.
+
 ## [2.11.0]
 
 ### New Features

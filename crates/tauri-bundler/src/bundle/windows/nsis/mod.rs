@@ -23,6 +23,7 @@ use crate::{
 use tauri_utils::display_path;
 
 use crate::error::Context;
+use aho_corasick::{AhoCorasick, AhoCorasickKind};
 use handlebars::{Handlebars, to_json};
 use tauri_utils::config::{
   NSISInstallerMode, NsisCompression, NsisInstallerTarget, WebviewInstallMode,
@@ -149,9 +150,6 @@ const NSIS_URL: &str =
 const NSIS_SHA1: &str = "DB14F8AF2EA346B786C6AE19343F61AAF5E09B8E";
 #[cfg(target_os = "windows")]
 const NSIS_EXE_SHA1: &str = "6D45D4E8CCF18FE1FDAC9164058F356102A2ECF2";
-
-const NSIS_BUILTIN_PLUGIN_FILES: &[&str] =
-  &["NSISdl.dll", "StartMenu.dll", "System.dll", "nsDialogs.dll"];
 
 /// Files included by `installer.nsi`, copied next to it as-is,
 /// preserving the directory structure.
@@ -753,10 +751,6 @@ fn build_nsis_app_installer(
   write_template_includes(&NSIS_TEMPLATE_INCLUDES, &output_path)?;
 
   let installer_nsi_path = output_path.join("installer.nsi");
-  write_utf8_with_bom(
-    &installer_nsi_path,
-    handlebars.render("installer.nsi", &data)?,
-  )?;
 
   let package_base_name = format!(
     "{}_{}_{}-setup",
@@ -777,46 +771,53 @@ fn build_nsis_app_installer(
   ));
   fs::create_dir_all(nsis_installer_path.parent().unwrap())?;
 
-  if settings.windows().can_sign() {
-    if let Some(plugin_copy_path) = &plugins_to_sign_path {
-      let plugin_copy_path = plugin_copy_path.join(plugin_target);
-      log::info!("Signing NSIS plugins");
-      let downloaded_plugins = NSIS_PLUGINS.iter().map(|plugin| plugin.filename);
-      for dll in NSIS_BUILTIN_PLUGIN_FILES
-        .iter()
-        .copied()
-        .chain(downloaded_plugins)
-      {
-        let path = plugin_copy_path.join(dll);
-        if path.exists() {
-          try_sign(&path, settings)?;
-        } else {
-          log::warn!("Could not find {}, skipping signing", path.display());
-        }
-      }
+  if let Some(plugin_copy_path) = &plugins_to_sign_path {
+    // makensis only embeds the plugins a script uses, including ones pulled in
+    // by stock headers (MUI2, MultiUser) and installer hooks that the template
+    // never names. To sign exactly those, compile the installer once without
+    // compression or signing, find which plugins ended up in it, and sign them
+    // before the real build.
+    let mut probe_data = data.clone();
+    // The probe installer is thrown away, so don't sign its uninstaller
+    probe_data.remove("uninstaller_sign_cmd");
+    write_utf8_with_bom(
+      &installer_nsi_path,
+      handlebars.render("installer.nsi", &probe_data)?,
+    )?;
+
+    log::info!(action = "Running"; "makensis to find the NSIS plugins the installer embeds");
+    run_makensis(
+      toolchain,
+      settings,
+      &installer_nsi_path,
+      &output_path,
+      &[
+        // Overrides the script's own `SetCompressor`, which then warns
+        "-X!pragma warning disable 8020",
+        // Solid compression ignores `SetCompress`, so pick a non-solid
+        // compressor and lock it in before turning compression off
+        "-XSetCompressor /FINAL zlib",
+        "-XSetCompress off",
+      ],
+    )?;
+
+    let embedded_plugins =
+      find_embedded_plugins(&plugin_copy_path.join(plugin_target), &nsis_output_path)?;
+    fs::remove_file(&nsis_output_path)?;
+
+    log::info!("Signing NSIS plugins");
+    for path in embedded_plugins {
+      try_sign(&path, settings)?;
     }
   }
 
-  log::info!(action = "Running"; "makensis to produce {}", display_path(&nsis_installer_path));
+  write_utf8_with_bom(
+    &installer_nsi_path,
+    handlebars.render("installer.nsi", &data)?,
+  )?;
 
-  let status = Command::new(&toolchain.compiler_path)
-    .args(["-INPUTCHARSET", "UTF8", "-OUTPUTCHARSET", "UTF8"])
-    .arg(match settings.log_level() {
-      log::Level::Error => "-V1",
-      log::Level::Warn => "-V2",
-      log::Level::Info => "-V3",
-      _ => "-V4",
-    })
-    .arg(installer_nsi_path)
-    .current_dir(output_path)
-    .piped()
-    .map_err(|error| Error::CommandFailed {
-      command: toolchain.compiler_path.display().to_string(),
-      error,
-    })?;
-  if !status.success() {
-    bail!("Failed to bundle app with makensis");
-  }
+  log::info!(action = "Running"; "makensis to produce {}", display_path(&nsis_installer_path));
+  run_makensis(toolchain, settings, &installer_nsi_path, &output_path, &[])?;
 
   fs::rename(nsis_output_path, &nsis_installer_path)?;
 
@@ -830,6 +831,89 @@ fn build_nsis_app_installer(
   }
 
   Ok(vec![nsis_installer_path])
+}
+
+fn run_makensis(
+  toolchain: &NsisToolchain,
+  settings: &Settings,
+  installer_nsi_path: &Path,
+  output_path: &Path,
+  extra_args: &[&str],
+) -> crate::Result<()> {
+  let status = Command::new(&toolchain.compiler_path)
+    .args(["-INPUTCHARSET", "UTF8", "-OUTPUTCHARSET", "UTF8"])
+    .arg(match settings.log_level() {
+      log::Level::Error => "-V1",
+      log::Level::Warn => "-V2",
+      log::Level::Info => "-V3",
+      _ => "-V4",
+    })
+    // `-X` commands run in order before the script, so they must precede it
+    .args(extra_args)
+    .arg(installer_nsi_path)
+    .current_dir(output_path)
+    .piped()
+    .map_err(|error| Error::CommandFailed {
+      command: toolchain.compiler_path.display().to_string(),
+      error,
+    })?;
+  if !status.success() {
+    bail!("Failed to bundle app with makensis");
+  }
+  Ok(())
+}
+
+/// Returns the plugin DLLs in `plugins_dir` that are embedded in `installer`.
+///
+/// The installer must be compiled without compression, so that every embedded
+/// plugin is stored verbatim and can be found byte for byte. This includes the
+/// plugins of the uninstaller, which is itself stored inside the installer.
+fn find_embedded_plugins(plugins_dir: &Path, installer: &Path) -> crate::Result<Vec<PathBuf>> {
+  let mut plugins = Vec::new();
+  for entry in fs::read_dir(plugins_dir).fs_context(
+    "failed to read the NSIS plugins directory",
+    plugins_dir.to_path_buf(),
+  )? {
+    let path = entry?.path();
+    let is_dll = path
+      .extension()
+      .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"));
+    if is_dll && path.is_file() {
+      let contents = fs::read(&path)?;
+      // An empty pattern would match anywhere
+      if !contents.is_empty() {
+        plugins.push((path, contents));
+      }
+    }
+  }
+  plugins.sort();
+
+  // Search for all plugins in a single pass, streaming the installer since an
+  // uncompressed one is as large as the app with all of its resources.
+  //
+  // The DLLs themselves come to about 200 KB, but left to choose, the crate
+  // builds a DFA from that many pattern bytes, which takes over 200 MB. The
+  // contiguous NFA takes about 2.5 MB and still scans at hundreds of MB/s.
+  let searcher = AhoCorasick::builder()
+    .kind(Some(AhoCorasickKind::ContiguousNFA))
+    .build(plugins.iter().map(|(_, contents)| contents))
+    .map_err(|error| Error::GenericError(format!("failed to search for NSIS plugins: {error}")))?;
+  let installer_file = fs::File::open(installer).fs_context(
+    "failed to open the NSIS probe installer",
+    installer.to_path_buf(),
+  )?;
+  let mut embedded = vec![false; plugins.len()];
+  for found in searcher.stream_find_iter(std::io::BufReader::new(installer_file)) {
+    embedded[found?.pattern().as_usize()] = true;
+  }
+
+  Ok(
+    plugins
+      .into_iter()
+      .zip(embedded)
+      .filter_map(|((path, _), embedded)| embedded.then_some(path))
+      .collect(),
+  )
 }
 
 fn handlebars_or(
@@ -1147,7 +1231,8 @@ mod tests {
     all_languages: bool,
     display_language_selector: bool,
     /// A hook file defining all four `NSIS_HOOK_*` macros, for the
-    /// `!ifmacrodef` branches.
+    /// `!ifmacrodef` branches. The uninstall hook calls a stock plugin nothing
+    /// else uses, so that the uninstaller embeds a plugin only a hook names.
     installer_hooks: bool,
     optional_content: OptionalContent,
     images: Images,
@@ -1400,7 +1485,16 @@ mod tests {
     Ok(tools)
   }
 
-  fn compile(configuration: &Configuration) -> crate::Result<()> {
+  /// Compiles the installer of `configuration` and returns it along with the
+  /// temporary directory holding it and the rest of the build.
+  ///
+  /// With a certificate thumbprint, the bundler signs with the certificate in
+  /// place of the custom command a configuration that signs otherwise runs.
+  fn compile(
+    configuration: &Configuration,
+    certificate_thumbprint: Option<&str>,
+  ) -> crate::Result<(tempfile::TempDir, PathBuf)> {
+    let sign = configuration.sign || certificate_thumbprint.is_some();
     // The name goes in the directory makensis prints as it compiles, which is
     // the only thing tying its output to a configuration
     let dir = tempfile::Builder::new()
@@ -1476,7 +1570,7 @@ mod tests {
         &path,
         "!macro NSIS_HOOK_PREINSTALL\n!macroend\n\
          !macro NSIS_HOOK_POSTINSTALL\n!macroend\n\
-         !macro NSIS_HOOK_PREUNINSTALL\n!macroend\n\
+         !macro NSIS_HOOK_PREUNINSTALL\n  nsExec::Exec '\"$SYSDIR\\cmd.exe\" /c exit 0'\n!macroend\n\
          !macro NSIS_HOOK_POSTUNINSTALL\n!macroend\n",
       )
       .unwrap();
@@ -1501,9 +1595,12 @@ mod tests {
       // needs is for the bundler to have made the copy of the plugins that
       // signing them calls for and to have put the command itself in
       // `!uninstfinalize`, which makensis runs as it compiles
-      sign_command: configuration.sign.then(|| CustomSignCommandSettings {
-        cmd: "cmd".into(),
-        args: vec!["/c".into(), "exit".into(), "0".into()],
+      certificate_thumbprint: certificate_thumbprint.map(str::to_string),
+      sign_command: (configuration.sign && certificate_thumbprint.is_none()).then(|| {
+        CustomSignCommandSettings {
+          cmd: "cmd".into(),
+          args: vec!["/c".into(), "exit".into(), "0".into()],
+        }
       }),
       nsis: Some(NsisSettings {
         template: Some(template_with_fatal_warnings(dir.path())),
@@ -1544,7 +1641,7 @@ mod tests {
       // Signing is skipped where there is no command to run, and has to go
       // ahead where there is one: the bundler leaves the uninstaller signing
       // command out of the template data when it is told not to sign
-      .no_sign(!configuration.sign)
+      .no_sign(!sign)
       .binary_patching(false);
 
     if matches!(
@@ -1556,9 +1653,9 @@ mod tests {
 
     let settings = builder.build().unwrap();
 
-    bundle_project(&settings, false)?;
+    let installer = bundle_project(&settings, false)?.remove(0);
 
-    Ok(())
+    Ok((dir, installer))
   }
 
   // Serial because the mirror tests of `http_utils` set the environment
@@ -1574,7 +1671,7 @@ mod tests {
     let failures = configurations
       .iter()
       .filter_map(|configuration| {
-        compile(configuration)
+        compile(configuration, None)
           .err()
           .map(|error| format!("  `{}`: {error}", configuration.name))
       })
@@ -1589,5 +1686,197 @@ mod tests {
       configurations.len(),
       failures.join("\n")
     );
+  }
+
+  /// Extracts `archive` into `destination` with 7-Zip, which reads NSIS
+  /// installers and rebuilds the uninstaller the way `WriteUninstaller` does.
+  fn extract_with_7zip(archive: &Path, destination: &Path) {
+    let seven_zip = std::env::var_os("TAURI_BUNDLER_TEST_7ZIP")
+      .map(PathBuf::from)
+      .unwrap_or_else(|| PathBuf::from("7z"));
+    let status = Command::new(&seven_zip)
+      .arg("x")
+      .arg("-y")
+      .arg(format!("-o{}", destination.display()))
+      .arg(archive)
+      .stdout(std::process::Stdio::null())
+      .status()
+      .unwrap_or_else(|error| panic!("failed to run {}: {error}", seven_zip.display()));
+    assert!(
+      status.success(),
+      "7-Zip failed to extract {}",
+      archive.display()
+    );
+  }
+
+  /// The Authenticode signature of a file, as Windows reports it.
+  #[derive(Debug)]
+  struct Signature {
+    /// `Valid`, `NotSigned`, `UnknownError` (untrusted root), `HashMismatch`...
+    status: String,
+    /// The SHA-1 thumbprint of the signer certificate, empty when unsigned.
+    signer_thumbprint: String,
+  }
+
+  /// Reads the Authenticode signatures of `paths` in one PowerShell call.
+  ///
+  /// Unlike `signtool verify /pa`, this says which certificate signed a file,
+  /// so a file that arrived signed by someone else does not pass for one the
+  /// bundler signed.
+  fn signatures(paths: &[PathBuf]) -> Vec<Signature> {
+    let quoted = paths
+      .iter()
+      .map(|path| format!("'{}'", path.display().to_string().replace('\'', "''")))
+      .collect::<Vec<_>>()
+      .join(",");
+    // On stdin rather than in `-Command`, so that no quoting is lost on the
+    // way through the command line. Single quotes only, and `-LiteralPath`, so
+    // that `$PLUGINSDIR` in the paths stays as it is
+    let script = format!(
+      "@({quoted}) | ForEach-Object {{ \
+         $s = Get-AuthenticodeSignature -LiteralPath $_; \
+         [string]$s.Status + '|' + [string]$s.SignerCertificate.Thumbprint }}\n"
+    );
+    let mut child = Command::new("powershell")
+      .args(["-NoProfile", "-NonInteractive", "-Command", "-"])
+      .stdin(std::process::Stdio::piped())
+      .stdout(std::process::Stdio::piped())
+      .stderr(std::process::Stdio::piped())
+      .spawn()
+      .expect("failed to run PowerShell");
+    {
+      use std::io::Write;
+      let mut stdin = child.stdin.take().unwrap();
+      stdin.write_all(script.as_bytes()).unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(
+      output.status.success(),
+      "Get-AuthenticodeSignature failed: {}",
+      String::from_utf8_lossy(&output.stderr)
+    );
+    let signatures = String::from_utf8_lossy(&output.stdout)
+      .lines()
+      .map(|line| {
+        let (status, thumbprint) = line.trim().split_once('|').unwrap();
+        Signature {
+          status: status.to_string(),
+          signer_thumbprint: thumbprint.to_string(),
+        }
+      })
+      .collect::<Vec<_>>();
+    assert_eq!(signatures.len(), paths.len(), "missing signatures");
+    signatures
+  }
+
+  /// The names of the plugins embedded in an extracted installer, leaving out
+  /// the other files NSIS extracts next to them, such as the MUI images.
+  fn plugin_names(extracted: &Path) -> Vec<String> {
+    let mut names = fs::read_dir(extracted.join("$PLUGINSDIR"))
+      .unwrap()
+      .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+      .filter(|name| name.to_ascii_lowercase().ends_with(".dll"))
+      .collect::<Vec<_>>();
+    names.sort();
+    names
+  }
+
+  /// Signs the `full` configuration with a real certificate and checks that
+  /// everything signable the installer ships is signed: the installer itself,
+  /// its uninstaller, and the plugins embedded in either of them. Also checks
+  /// that the plugins nothing embeds are left alone.
+  ///
+  /// Needs the thumbprint of a code signing certificate in the current user's
+  /// store that chains to a trusted root, and 7-Zip, which CI sets up. Each
+  /// signature is checked against that thumbprint, not only for being valid.
+  #[test]
+  #[serial_test::serial]
+  fn signed_installer_contains_only_signed_binaries() {
+    let Some(thumbprint) = std::env::var("TAURI_BUNDLER_TEST_CERTIFICATE_THUMBPRINT").ok() else {
+      // CI must not skip this silently
+      assert!(
+        std::env::var_os("CI").is_none(),
+        "TAURI_BUNDLER_TEST_CERTIFICATE_THUMBPRINT is not set"
+      );
+      eprintln!("skipping: TAURI_BUNDLER_TEST_CERTIFICATE_THUMBPRINT is not set");
+      return;
+    };
+
+    let configuration = configurations()
+      .into_iter()
+      .find(|configuration| configuration.name == "full")
+      .unwrap();
+    let (dir, installer) = compile(&configuration, Some(&thumbprint)).unwrap();
+
+    let extracted_installer = dir.path().join("extracted-installer");
+    extract_with_7zip(&installer, &extracted_installer);
+    let uninstaller = extracted_installer.join("uninstall.exe");
+    let extracted_uninstaller = dir.path().join("extracted-uninstaller");
+    extract_with_7zip(&uninstaller, &extracted_uninstaller);
+
+    // `UserInfo` comes from `MultiUser.nsh` for `installMode: both`, `LangDLL`
+    // from the language selector, and `nsExec` only from the uninstall hook,
+    // so the uninstaller is the only one that embeds it
+    assert_eq!(
+      plugin_names(&extracted_installer),
+      [
+        "LangDLL.dll",
+        "NSISdl.dll",
+        "StartMenu.dll",
+        "System.dll",
+        "UserInfo.dll",
+        "nsDialogs.dll",
+        "nsis_tauri_utils.dll",
+      ]
+    );
+    assert!(
+      plugin_names(&extracted_uninstaller)
+        .iter()
+        .any(|name| name == "nsExec.dll"),
+      "the uninstaller does not embed the plugin its hook calls"
+    );
+
+    let mut shipped = vec![installer, uninstaller];
+    for extracted in [&extracted_installer, &extracted_uninstaller] {
+      for name in plugin_names(extracted) {
+        shipped.push(extracted.join("$PLUGINSDIR").join(name));
+      }
+    }
+    // Every one of them must carry a valid signature by the test certificate
+    // in particular, not just any trusted one
+    let not_ours = shipped
+      .iter()
+      .zip(signatures(&shipped))
+      .filter(|(_, signature)| {
+        signature.status != "Valid"
+          || !signature
+            .signer_thumbprint
+            .eq_ignore_ascii_case(&thumbprint)
+      })
+      .collect::<Vec<_>>();
+    assert!(
+      not_ours.is_empty(),
+      "the installer ships binaries not signed with the test certificate {thumbprint}: {not_ours:#?}"
+    );
+
+    // The bundler signs its own copy of the plugins, next to the installer
+    // script. Plugins the installer never embeds must stay unsigned there
+    let plugin_copy = dir
+      .path()
+      .join("out")
+      .join("nsis")
+      .join("x64")
+      .join("Plugins")
+      .join("x86-unicode");
+    let unused = ["Dialer.dll", "TypeLib.dll"].map(|name| plugin_copy.join(name));
+    for (path, signature) in unused.iter().zip(signatures(&unused)) {
+      assert!(path.exists(), "{} is missing", path.display());
+      assert_eq!(
+        signature.status,
+        "NotSigned",
+        "the bundler signed {}, which the installer does not embed",
+        path.display()
+      );
+    }
   }
 }

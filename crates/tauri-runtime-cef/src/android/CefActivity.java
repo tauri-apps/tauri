@@ -73,6 +73,7 @@ public class CefActivity extends GameActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
+    @JniMethod
     public PluginManager getPluginManager() { return PluginManager.INSTANCE; }
 
     @Override
@@ -133,6 +134,7 @@ public class CefActivity extends GameActivity {
         PluginManager.INSTANCE.onConfigurationChanged(configuration);
     }
 
+    @JniMethod
     public FrameLayout getCefContainer() { return cefContainer; }
 
     @JniMethod
@@ -157,10 +159,12 @@ public class CefActivity extends GameActivity {
     @JniMethod
     public PluginWebView getWebView() { return webView; }
 
+    @JniMethod
     public void postCefTask(long task) {
         runOnUiThread(() -> nativeRunTask(task));
     }
 
+    @JniMethod
     public synchronized boolean setOnDestroyTask(long task) {
         if (onDestroyTask != 0) return false;
         if (cefDestroyed) nativeRunTask(task);
@@ -168,6 +172,7 @@ public class CefActivity extends GameActivity {
         return true;
     }
 
+    @JniMethod
     public void requestMediaPermissions(boolean audio, boolean video, long callback) {
         ArrayList<String> permissions = new ArrayList<>();
         if (audio) {
@@ -179,6 +184,7 @@ public class CefActivity extends GameActivity {
         requestAndroidPermissions(permissions, callback, false);
     }
 
+    @JniMethod
     public void requestGeolocationPermissions(long callback) {
         ArrayList<String> permissions = new ArrayList<>();
         try {

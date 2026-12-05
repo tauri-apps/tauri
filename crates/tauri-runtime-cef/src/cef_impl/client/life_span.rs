@@ -105,7 +105,9 @@ wrap_with_args! {
         }
         return;
       }
-      if let Some(browser) = browser
+      // Android's deferred initial navigation must not race the blank-page retry.
+      if !cfg!(target_os = "android")
+        && let Some(browser) = browser
         && browser.is_popup() == 0
         && let Some(initial_url) = &self.initial_url
       {

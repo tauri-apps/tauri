@@ -102,8 +102,13 @@ pub fn generate_desktop_file(
 ) -> crate::Result<(PathBuf, PathBuf)> {
   let bin_name = settings.main_binary_name()?;
 
-  let product_name = settings.product_name();
-  let desktop_file_name = format!("{product_name}.desktop");
+  // The desktop file must be named after the app id the window reports to the
+  // session (`StartupWMClass` on X11, `app_id` on Wayland, which defaults to
+  // the binary name) so environments can match windows back to this file:
+  // KDE resolves the Wayland window icon by comparing the app_id to the
+  // desktop file name, and the lookup is exact, so a file named after the
+  // product name e.g. "My App.desktop" never matches the app id "my-app".
+  let desktop_file_name = format!("{bin_name}.desktop");
   let path = PathBuf::from("usr/share/applications").join(desktop_file_name);
   let dest_path = PathBuf::from("/").join(&path);
   let file_path = data_dir.join(&path);

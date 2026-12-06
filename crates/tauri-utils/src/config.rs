@@ -1567,6 +1567,7 @@ impl FileAssociation {
 ///
 /// Returns a plist dictionary containing `UTExportedTypeDeclarations` and `CFBundleDocumentTypes`
 /// if there are any file associations configured.
+#[cfg(target_os = "macos")]
 pub fn file_associations_plist(associations: &[FileAssociation]) -> Option<plist::Value> {
   use plist::{Dictionary, Value};
 

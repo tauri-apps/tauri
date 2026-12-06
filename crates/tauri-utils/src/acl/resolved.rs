@@ -281,13 +281,9 @@ fn resolve_command(
     contexts.push(ExecutionContext::Local);
   }
   if let Some(remote) = &capability.remote {
-    contexts.extend(remote.urls.iter().map(|url| {
-      ExecutionContext::Remote {
-        url: url
-          .parse()
-          .unwrap_or_else(|e| panic!("invalid URL pattern for remote URL {url}: {e}")),
-      }
-    }));
+    for url in &remote.urls {
+      contexts.push(ExecutionContext::Remote { url: url.parse()? });
+    }
   }
 
   for context in contexts {

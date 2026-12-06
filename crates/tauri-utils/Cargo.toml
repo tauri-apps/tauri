@@ -36,8 +36,8 @@ toml = { version = ">=0.9, <=1", features = ["parse"] }
 json-patch = "5.0"
 # Our code requires at least 0.3.1
 glob = "0.3.1"
-urlpattern = "0.6"
-regex = "1"
+urlpattern = { version = "0.6", optional = true }
+regex = { version = "1", optional = true }
 walkdir = { version = "2", optional = true }
 memchr = "2"
 semver = "1"
@@ -55,6 +55,7 @@ swift-rs = { version = "1.0.9", optional = true, features = ["build"] }
 
 [dev-dependencies]
 getrandom = { version = "0.3", features = ["std"] }
+regex = "1"
 serial_test = "3.5"
 # For doc tests
 tauri = { path = "../tauri" }
@@ -77,7 +78,7 @@ config-json5 = ["json5"]
 config-toml = []
 resources = ["walkdir"]
 html-manipulation = ["dep:dom_query"]
-url-pattern = []
+url-pattern = ["dep:urlpattern", "dep:regex"]
 
 [lints]
 workspace = true

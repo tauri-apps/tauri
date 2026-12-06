@@ -64,6 +64,7 @@ tauri-utils = { workspace = true, features = [
   "schema",
   "config-json5",
   "config-toml",
+  "config-v1",
   "html-manipulation",
 ] }
 toml = "1"

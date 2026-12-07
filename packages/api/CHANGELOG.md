@@ -1,5 +1,127 @@
 # Changelog
 
+## [2.13.0]
+
+### New Features
+
+- [`9eda95fa0`](https://www.github.com/tauri-apps/tauri/commit/9eda95fa0af7863c04644cae1fea0f233e94b1ca) ([#8656](https://www.github.com/tauri-apps/tauri/pull/8656) by [@naman-crabnebula](https://www.github.com/tauri-apps/tauri/../../naman-crabnebula)) Add the `pacman` bundle target for Arch Linux. It produces a `.tar.gz` archive with a `PKGBUILD` and `.SRCINFO` ready to be published to the AUR; see `bundle > linux > pacman` for the package name (`<name>-bin` by default), release, dependencies, install script, changelog and source options. `bundle > licenseFile` is installed to `/usr/share/licenses/<pkgname>/`.
+    
+    The `pacman` target is part of `"all"`, so Linux builds that bundle all targets now also produce the pacman package; list the targets explicitly in `bundle > targets` to opt out.
+- [`d267da039`](https://www.github.com/tauri-apps/tauri/commit/d267da03901909525edf26d9edc741943cd8c057) ([#16375](https://www.github.com/tauri-apps/tauri/pull/16375) by [@spokodev](https://www.github.com/tauri-apps/tauri/../../spokodev)) Added `PhysicalSize.round`, `PhysicalPosition.round`, `LogicalSize.round` and `LogicalPosition.round`, which round to whole pixels the same way Rust does, for example `new LogicalSize(301, 201).toPhysical(1.5).round()`. APIs that take a `Size` or `Position`, such as `Window.setSize` and `Window.setPosition`, only accept whole physical pixels.
+- [`ab4d547dc`](https://www.github.com/tauri-apps/tauri/commit/ab4d547dc1afac2b988df37377a45bfa066502f6) ([#16652](https://www.github.com/tauri-apps/tauri/pull/16652) by [@lucasfernog](https://www.github.com/tauri-apps/tauri/../../lucasfernog)) Added iOS support for `Window::set_badge_count`, `WebviewWindow::set_badge_count` and the JavaScript `Window#setBadgeCount`, which sets the app icon badge. They were only available on desktop: the methods were desktop-only and the window plugin only registered the `set_badge_count` command there. They are now available on mobile too (a no-op on Android).
+- [`740a270c6`](https://www.github.com/tauri-apps/tauri/commit/740a270c6cc1c302a547e5207edd97fffeb35353) ([#14289](https://www.github.com/tauri-apps/tauri/pull/14289) by [@lucasfernog](https://www.github.com/tauri-apps/tauri/../../lucasfernog)) Added `onNewWindow` option to configure whether to allow the webview to open URLs when `window.open` is used.
+- [`05afd6e12`](https://www.github.com/tauri-apps/tauri/commit/05afd6e12d7d7e8e4c154d647469d3fb4c6dcedc) ([#16175](https://www.github.com/tauri-apps/tauri/pull/16175) by [@amrbashir](https://www.github.com/tauri-apps/tauri/../../amrbashir)) Add more predefined menu items `PredefinedMenuItem::section_header`, `paste_and_match_style`, `delete`, `zoom` (an alias for `maximize`, named after the macOS window action), `actual_size`, `zoom_in`, `zoom_out`, `start_speaking`, `stop_speaking`, `start_dictation` and `emoji_and_symbols`. They are also available in JavaScript as the `SectionHeader`, `PasteAndMatchStyle`, `Delete`, `Zoom`, `ActualSize`, `ZoomIn`, `ZoomOut`, `StartSpeaking`, `StopSpeaking`, `StartDictation` and `EmojiAndSymbols` values of `PredefinedMenuItemOptions.item`.
+- [`d03f76daf`](https://www.github.com/tauri-apps/tauri/commit/d03f76daf4fd557dbbffa3205e78dd30faa87b12) ([#16054](https://www.github.com/tauri-apps/tauri/pull/16054) by [@jhasheng](https://www.github.com/tauri-apps/tauri/../../jhasheng)) Add `AppHandle::fetch_profile_identifiers` and `AppHandle::remove_profile`, and the `fetchProfileIdentifiers` and `removeProfile` JS functions, to list and delete the browsing data profiles created with `profile_identifier` on macOS, iOS and Windows.
+- [`d03f76daf`](https://www.github.com/tauri-apps/tauri/commit/d03f76daf4fd557dbbffa3205e78dd30faa87b12) ([#16054](https://www.github.com/tauri-apps/tauri/pull/16054) by [@jhasheng](https://www.github.com/tauri-apps/tauri/../../jhasheng)) Add `WebviewBuilder::profile_identifier`, `WebviewWindowBuilder::profile_identifier`, the `profileIdentifier` window config option and the `profileIdentifier` JS webview option to isolate a webview's browsing data. On macOS and iOS it maps to a `WKWebsiteDataStore` identifier, and on Windows to a WebView2 named profile, so webviews sharing a data directory get isolated cookies and storage while still sharing a single browser process.
+- [`ecab48cc1`](https://www.github.com/tauri-apps/tauri/commit/ecab48cc1da495e49bdbfe6f07909c1a4a701728) ([#16265](https://www.github.com/tauri-apps/tauri/pull/16265) by [@lucasfernog](https://www.github.com/tauri-apps/tauri/../../lucasfernog)) Added `PathResolver::resolve_external_bin` and the `resolveExternalBin` path API to resolve the path to a sidecar binary configured in `bundle > externalBin`.
+- [`89bb3c82f`](https://www.github.com/tauri-apps/tauri/commit/89bb3c82f5ae93322c6ef05252a6ebf5b348be04) ([#16179](https://www.github.com/tauri-apps/tauri/pull/16179) by [@amrbashir](https://www.github.com/tauri-apps/tauri/../../amrbashir)) Add `TrayIconBuilder::autosave_name` (the `autosaveName` option of the JavaScript `TrayIcon.new`), which sets `NSStatusItem.autosaveName` on macOS. macOS already restores where the user <kbd>Cmd</kbd>+dragged a tray icon on the next launch, keyed by the order in which the app created its tray icons (`Item-0`, `Item-1`, and so on); an autosave name replaces that generated key with a stable one, so an app that creates several tray icons, or that creates one conditionally, doesn't have icons come back holding each other's positions.
+- [`2d6b0e572`](https://www.github.com/tauri-apps/tauri/commit/2d6b0e572f101a5427035c7103eb316a2c7866f9) ([#16176](https://www.github.com/tauri-apps/tauri/pull/16176) by [@amrbashir](https://www.github.com/tauri-apps/tauri/../../amrbashir)) Add the `app > trayIcon > iconIsTemplate` configuration option and the matching `iconIsTemplate` option of the JavaScript `TrayIcon.new`, which draw the configured tray icon as a [template](https://developer.apple.com/documentation/appkit/nsimage/1520017-template?language=objc) image on macOS.
+    
+    Deprecate the previous `iconAsTemplate` names (`TrayIconConfig::icon_as_template` in Rust) in favour of them. Both names keep working, and either one set to `true` draws the icon as a template.
+- [`2d6b0e572`](https://www.github.com/tauri-apps/tauri/commit/2d6b0e572f101a5427035c7103eb316a2c7866f9) ([#16176](https://www.github.com/tauri-apps/tauri/pull/16176) by [@amrbashir](https://www.github.com/tauri-apps/tauri/../../amrbashir)) Add `TrayIconBuilder::icon_templated` and `TrayIcon::set_icon_templated` (`TrayIcon.setIconTemplated` in JavaScript), which set the tray icon and draw it as a [template](https://developer.apple.com/documentation/appkit/nsimage/1520017-template?language=objc) image in one call, so the template flag can never be left describing an icon that has since been replaced. Also add `TrayIcon::icon_is_template` to read that state back.
+    
+    Deprecate `TrayIconBuilder::icon_as_template`, `TrayIcon::set_icon_as_template` (`TrayIcon.setIconAsTemplate` in JavaScript) and `TrayIcon::set_icon_with_as_template` (`TrayIcon.setIconWithAsTemplate` in JavaScript) in favour of them.
+- [`d2b5ef751`](https://www.github.com/tauri-apps/tauri/commit/d2b5ef7510fc41ddf028dbbe1c0e62c39fedf364) ([#16177](https://www.github.com/tauri-apps/tauri/pull/16177) by [@amrbashir](https://www.github.com/tauri-apps/tauri/../../amrbashir)) Add `TrayIconBuilder::native_icon` and `TrayIcon::set_native_icon` (the `nativeIcon` option of the JavaScript `TrayIcon.new` and `TrayIcon.setNativeIcon`), to use a platform-native icon such as `NativeIcon::StatusAvailable` for the tray icon. Known variants map to freedesktop icon names on Linux, AppKit image names on macOS and stock shell icons on Windows, so the icon follows the system theme instead of being shipped with the app.
+- [`9d4d3caac`](https://www.github.com/tauri-apps/tauri/commit/9d4d3caac3ff8f98347cefb227404792ac6ad7da) ([#16178](https://www.github.com/tauri-apps/tauri/pull/16178) by [@amrbashir](https://www.github.com/tauri-apps/tauri/../../amrbashir)) Add `TrayIconBuilder::show_menu_on_right_click` and `TrayIcon::set_show_menu_on_right_click` (the `showMenuOnRightClick` option of the JavaScript `TrayIcon.new` and `TrayIcon.setShowMenuOnRightClick`), to stop the menu from showing on right click, the same way it can already be disabled for left click.
+- [`9d4d3caac`](https://www.github.com/tauri-apps/tauri/commit/9d4d3caac3ff8f98347cefb227404792ac6ad7da) ([#16178](https://www.github.com/tauri-apps/tauri/pull/16178) by [@amrbashir](https://www.github.com/tauri-apps/tauri/../../amrbashir)) Add `TrayIcon::show_menu` (`TrayIcon.showMenu` in JavaScript), which shows the tray menu at the current cursor position, so an app that disabled `showMenuOnLeftClick` and `showMenuOnRightClick` can decide when the menu shows up, for instance after updating its items.
+
+### Enhancements
+
+- [`1c8ab0375`](https://www.github.com/tauri-apps/tauri/commit/1c8ab0375edcffaac0a9492d554a17e9807624a9) ([#16181](https://www.github.com/tauri-apps/tauri/pull/16181) by [@amrbashir](https://www.github.com/tauri-apps/tauri/../../amrbashir)) `IconMenuItem::set_native_icon` and `Submenu::set_native_icon` are no longer macOS-only. Known `NativeIcon` variants now map to freedesktop icon names on Linux and stock shell icons on Windows, the same as `TrayIcon::set_native_icon`.
+
+### What's Changed
+
+- [`d03f76daf`](https://www.github.com/tauri-apps/tauri/commit/d03f76daf4fd557dbbffa3205e78dd30faa87b12) ([#16054](https://www.github.com/tauri-apps/tauri/pull/16054) by [@jhasheng](https://www.github.com/tauri-apps/tauri/../../jhasheng)) Deprecate the macOS / iOS only `WebviewBuilder::data_store_identifier`, `WebviewWindowBuilder::data_store_identifier`, the `dataStoreIdentifier` window config option and the `dataStoreIdentifier` JS webview option in favor of `profile_identifier` / `profileIdentifier`. They are not applied on Windows, so apps that already set them keep using the default WebView2 profile.
+- [`d03f76daf`](https://www.github.com/tauri-apps/tauri/commit/d03f76daf4fd557dbbffa3205e78dd30faa87b12) ([#16054](https://www.github.com/tauri-apps/tauri/pull/16054) by [@jhasheng](https://www.github.com/tauri-apps/tauri/../../jhasheng)) Deprecate the macOS / iOS only `AppHandle::fetch_data_store_identifiers`, `AppHandle::remove_data_store`, `fetchDataStoreIdentifiers` and `removeDataStore` in favor of `AppHandle::fetch_profile_identifiers`, `AppHandle::remove_profile`, `fetchProfileIdentifiers` and `removeProfile`.
+
+## [2.12.5]
+
+### Bug Fixes
+
+- [`a99dc0e85`](https://www.github.com/tauri-apps/tauri/commit/a99dc0e8512a63c432188ab8cf1e831e90f8adea) ([#16522](https://www.github.com/tauri-apps/tauri/pull/16522) by [@lazerg](https://www.github.com/tauri-apps/tauri/../../lazerg)) Fix `mockIPC` with `shouldMockEvents` so `once` listeners only run once and `unlisten` removes the mocked listener. The mocked event now carries the listener `id`, and `plugin:event|unlisten` reads `eventId`.
+- [`d40c19cfb`](https://www.github.com/tauri-apps/tauri/commit/d40c19cfba459428fcf30e3dc4044d34ac3c2647) ([#16381](https://www.github.com/tauri-apps/tauri/pull/16381) by [@spokodev](https://www.github.com/tauri-apps/tauri/../../spokodev)) Fix `Window.onScaleChanged` passing `size` as a plain object instead of a `PhysicalSize`, so methods such as `toLogical` were missing on it. It is now wrapped the same way as the `onResized` payload.
+
+## [2.12.4]
+
+### What's Changed
+
+- [`dc637db65`](https://www.github.com/tauri-apps/tauri/commit/dc637db6573443cc668b06deed1f014c4ac01033) ([#16260](https://www.github.com/tauri-apps/tauri/pull/16260)) Improve menu documentation.
+
+## [2.12.3]
+
+### Bug Fixes
+
+- [`0204f6f3a`](https://www.github.com/tauri-apps/tauri/commit/0204f6f3ae1e8dda195b216b32c3ab1d95d928e0) ([#16244](https://www.github.com/tauri-apps/tauri/pull/16244)) Keep delivering `Channel` messages after the `onmessage` handler throws. The error is rethrown asynchronously so it is still reported as uncaught, instead of leaving every later message queued.
+
+## [2.12.2]
+
+### Bug Fixes
+
+- [`a916205db`](https://www.github.com/tauri-apps/tauri/commit/a916205db2c21a2475502452efa9b70132ae52f3) ([#16195](https://www.github.com/tauri-apps/tauri/pull/16195) by [@alessandrorodi](https://www.github.com/tauri-apps/tauri/../../alessandrorodi)) Return an awaitable cleanup function from `Window.onDragDropEvent`, `Window.onFocusChanged` and `Webview.onDragDropEvent` so rejections from the inner unlisten calls can be handled instead of surfacing as unhandled promise rejections.
+- [`a98038ec7`](https://www.github.com/tauri-apps/tauri/commit/a98038ec78422b821b2e25b26fb71a2805741673) ([#16235](https://www.github.com/tauri-apps/tauri/pull/16235) by [@Legend-Master](https://www.github.com/tauri-apps/tauri/../../Legend-Master)) Fix `Menu`/`Submenu` `append`, `prepend`, `insert` not taking `MenuItemOptions` as the typescript type suggests
+
+## [2.12.1]
+
+### Bug Fixes
+
+- [`c9a3cb892`](https://www.github.com/tauri-apps/tauri/commit/c9a3cb892e901e39ca46aad2ff6b14aac21fea0d) ([#16166](https://www.github.com/tauri-apps/tauri/pull/16166) by [@FabianLars](https://www.github.com/tauri-apps/tauri/../../FabianLars)) The `macos-private-api` feature flag / `macOSPrivateAPI` tauri.conf.json value is no longer required to use transparency or fullscreen on macOS.
+
+## [2.12.0]
+
+### New Features
+
+- [`d8d02ba60`](https://www.github.com/tauri-apps/tauri/commit/d8d02ba60c041fb0ab4f5631e8ea21ce7231a95a) ([#14767](https://www.github.com/tauri-apps/tauri/pull/14767)) Added the `exit` function to `@tauri-apps/api/app`, backed by the new `plugin:app|exit` command (`core:app:allow-exit` permission), to exit the app without requiring the `@tauri-apps/plugin-process` plugin.
+- [`990f77eb2`](https://www.github.com/tauri-apps/tauri/commit/990f77eb2f16b431dd5fd8b1059e6112647cca7a) ([#15961](https://www.github.com/tauri-apps/tauri/pull/15961)) Added `JsImage` type alias and documented its relationship to the Rust `JsImage`
+- [`29265557c`](https://www.github.com/tauri-apps/tauri/commit/29265557c7a42ef6a1f982e0ef738208df1f6dd3) ([#15410](https://www.github.com/tauri-apps/tauri/pull/15410)) Added `noRedirectionBitmap` option to the `Window` and `WebviewWindow` constructors on Windows.
+- [`6edc2f4d4`](https://www.github.com/tauri-apps/tauri/commit/6edc2f4d49d2477649bf170aa2867276c25573da) ([#14926](https://www.github.com/tauri-apps/tauri/pull/14926)) Added `Window::set_fullscreen_on_monitor`, `WebviewWindow::set_fullscreen_on_monitor` and the `setFullscreenOnMonitor` JavaScript API to make a window fullscreen on the monitor containing a given physical position, along with the `core:window:allow-set-fullscreen-on-monitor` permission.
+
+### Enhancements
+
+- [`be019795a`](https://www.github.com/tauri-apps/tauri/commit/be019795abc0316aa53f2519bfbf3e7624b9af2e) ([#14103](https://www.github.com/tauri-apps/tauri/pull/14103)) Add ECMAScript Explicit Resource Management to Resource. You can now use the `using` syntax in supported browsers or with polyfills:
+    
+    ```javascript
+    import { create, BaseDirectory } from "@tauri-apps/plugin-fs"
+    ...
+    {
+      await using file = await create("foo/bar.txt", { baseDir: BaseDirectory.AppConfig });
+      await file.write(new TextEncoder().encode("Hello world"));
+      // Before `file` goes out of scope, it is disposed by calling `file[Symbol.asyncDispose]()` and awaited.
+    }
+    ```
+- [`4a5065653`](https://www.github.com/tauri-apps/tauri/commit/4a506565374a6a0b4b595e4cdb6d7db68136d765) ([#14454](https://www.github.com/tauri-apps/tauri/pull/14454)) Added `Regular` and `Clear` Liquid Glass window effects, and the `interactive` window effects option (macOS 27.0+) that enables the glass' visual response to user interactions.
+
+### Bug Fixes
+
+- [`4fabe2ff1`](https://www.github.com/tauri-apps/tauri/commit/4fabe2ff1bfe28bbcd3335546caf7db7ff970706) ([#16067](https://www.github.com/tauri-apps/tauri/pull/16067)) Fix `Window.setBackgroundColor`, `Webview.setBackgroundColor` and `WebviewWindow.setBackgroundColor` sending a `color` argument while the `plugin:window|set_background_color` and `plugin:webview|set_webview_background_color` commands expect `label` and `value`. The color was always deserialized as `None`, so instead of applying the given color the call cleared the background of the calling window/webview.
+- [`32efd0232`](https://www.github.com/tauri-apps/tauri/commit/32efd0232d868984ac8de9efebae19e464c7c536) ([#15957](https://www.github.com/tauri-apps/tauri/pull/15957)) `Image.rgba` now returns a more specific type `Promise<Uint8Array<ArrayBuffer>>` instead of the default `Promise<Uint8Array<ArrayBufferLike>`
+
+## \[2.11.1]
+
+### Enhancements
+
+- [`916782601`](https://www.github.com/tauri-apps/tauri/commit/9167826011cc3d114bf12dfb301968fae479891f) ([#15520](https://www.github.com/tauri-apps/tauri/pull/15520) by [@polw1](https://www.github.com/tauri-apps/tauri/../../polw1)) Document that `Monitor.size`, `Monitor.position` and `Monitor.workArea` are in physical pixels, with examples showing how to convert them to the logical pixels expected by window creation options via `toLogical(monitor.scaleFactor)`.
+
+## \[2.11.0]
+
+### New Features
+
+- [`074299c08`](https://www.github.com/tauri-apps/tauri/commit/074299c08dd99d2e1c57796f55ab24bc1d3976cc) ([#14307](https://www.github.com/tauri-apps/tauri/pull/14307)) Add Bring All to Front predefined menu item type
+- [`a12142a48`](https://www.github.com/tauri-apps/tauri/commit/a12142a481f7a19b69e88ee36a438b1db71b36f5) ([#14357](https://www.github.com/tauri-apps/tauri/pull/14357)) Add macos support for setting the icon and icon template state in the same step of the main thread, to prevent flickering.
+- [`001c8fe3d`](https://www.github.com/tauri-apps/tauri/commit/001c8fe3d288802de9a8c29cfd2f46f9220d97c5) ([#14722](https://www.github.com/tauri-apps/tauri/pull/14722)) Add a WebView option to control browser-level general autofill behavior. This option does not disable password or credit card autofill. On Windows (WebView2), setting it to true disables the general autofill "Suggestions" UI, which may appear even when `autocomplete="off"` is specified on input elements. On Linux, macOS, iOS, and Android, this option is currently unsupported and performs no operation.
+- [`eb0312ea9`](https://www.github.com/tauri-apps/tauri/commit/eb0312ea9e493954298ac0b3fdaae7eafb52750e) ([#15199](https://www.github.com/tauri-apps/tauri/pull/15199)) Propagates the `Event::Suspended` and `Event::Resumed` events from `tao` when they are emitted on mobile targets.
+
+## \[2.10.1]
+
+### Bug Fixes
+
+- Re-release of `2.10.0` with working assets.
+
+## \[2.10.0]
+
+### Dependencies
+
+- [`517b81e97`](https://www.github.com/tauri-apps/tauri/commit/517b81e97005d087ca5fc4538d954982fce0f4ac) ([#14876](https://www.github.com/tauri-apps/tauri/pull/14876)) Upgraded to `tauri@2.10`
+
 ## \[2.9.1]
 
 ### Bug Fixes

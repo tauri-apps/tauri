@@ -2,19 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
-use std::{env::var, sync::OnceLock};
+use std::env::var;
 
 use heck::{ToLowerCamelCase, ToSnakeCase};
 use proc_macro::TokenStream;
 use proc_macro2::{Ident, Span, TokenStream as TokenStream2};
 use quote::{format_ident, quote, quote_spanned};
 use syn::{
+  Attribute, Expr, ExprLit, FnArg, ItemFn, Lit, Meta, Pat, Token, Visibility,
   ext::IdentExt,
   parse::{Parse, ParseStream},
   parse_macro_input,
   punctuated::Punctuated,
   spanned::Spanned,
-  Expr, ExprLit, FnArg, ItemFn, Lit, Meta, Pat, Token, Visibility,
 };
 use tauri_utils::acl::REMOVE_UNUSED_COMMANDS_ENV_VAR;
 
@@ -40,6 +40,7 @@ struct WrapperAttributes {
   root: TokenStream2,
   execution_context: ExecutionContext,
   argument_case: ArgumentCase,
+  rename: RenamePolicy,
 }
 
 impl Parse for WrapperAttributes {
@@ -48,6 +49,7 @@ impl Parse for WrapperAttributes {
       root: quote!(::tauri),
       execution_context: ExecutionContext::Blocking,
       argument_case: ArgumentCase::Camel,
+      rename: RenamePolicy::Keep,
     };
 
     let attrs = Punctuated::<WrapperAttributeKind, Token![,]>::parse_terminated(input)?;
@@ -70,9 +72,22 @@ impl Parse for WrapperAttributes {
                   return Err(syn::Error::new(
                     s.span(),
                     "expected \"camelCase\" or \"snake_case\"",
-                  ))
+                  ));
                 }
               };
+            }
+          } else if v.path.is_ident("rename") {
+            if let Expr::Lit(ExprLit {
+              lit: Lit::Str(s), ..
+            }) = v.value
+            {
+              let lit = s.value();
+              wrapper_attributes.rename = RenamePolicy::Rename(quote!(#lit));
+            } else {
+              return Err(syn::Error::new(
+                v.span(),
+                "expected string literal for rename",
+              ));
             }
           } else if v.path.is_ident("root") {
             if let Expr::Lit(ExprLit {
@@ -94,7 +109,7 @@ impl Parse for WrapperAttributes {
         WrapperAttributeKind::Meta(Meta::Path(_)) => {
           return Err(syn::Error::new(
             input.span(),
-            "unexpected input, expected one of `rename_all`, `root`, `async`",
+            "unexpected input, expected one of `rename_all`, `rename`, `root`, `async`",
           ));
         }
         WrapperAttributeKind::Async => {
@@ -120,6 +135,12 @@ enum ArgumentCase {
   Camel,
 }
 
+/// The rename policy for the command.
+enum RenamePolicy {
+  Keep,
+  Rename(TokenStream2),
+}
+
 /// The bindings we attach to `tauri::Invoke`.
 struct Invoke {
   message: Ident,
@@ -138,9 +159,11 @@ pub fn wrapper(attributes: TokenStream, item: TokenStream) -> TokenStream {
     attrs.execution_context = ExecutionContext::Async;
   }
 
-  // macros used with `pub use my_macro;` need to be exported with `#[macro_export]`
+  // macros used with `pub use my_macro;` need to be exported with `#[macro_export]`.
   let maybe_macro_export = match &function.vis {
-    Visibility::Public(_) | Visibility::Restricted(_) => quote!(#[macro_export]),
+    Visibility::Public(_) | Visibility::Restricted(_) => {
+      quote!(#[macro_export])
+    }
     _ => TokenStream2::default(),
   };
 
@@ -188,13 +211,7 @@ pub fn wrapper(attributes: TokenStream, item: TokenStream) -> TokenStream {
             // only implemented by `Result`. That way we don't exclude renamed result types
             // which we wouldn't otherwise be able to detect purely from the token stream.
             // The "error message" displayed to the user is simply the trait name.
-            //
-            // TODO: remove this check once our MSRV is high enough
-            let diagnostic = if is_rustc_at_least(1, 78) {
-              quote!(#[diagnostic::on_unimplemented(message = "async commands that contain references as inputs must return a `Result`")])
-            } else {
-              quote!()
-            };
+            let diagnostic = quote!(#[diagnostic::on_unimplemented(message = "async commands that contain references as inputs must return a `Result`")]);
 
             async_command_check = quote_spanned! {return_type.span() =>
               #[allow(unreachable_code, clippy::diverging_sub_expression, clippy::used_underscore_binding)]
@@ -235,8 +252,6 @@ pub fn wrapper(attributes: TokenStream, item: TokenStream) -> TokenStream {
     acl,
   } = invoke;
 
-  let root = attrs.root;
-
   let kind = match attrs.execution_context {
     ExecutionContext::Async if function.sig.asyncness.is_none() => "sync_threadpool",
     ExecutionContext::Async => "async",
@@ -270,6 +285,29 @@ pub fn wrapper(attributes: TokenStream, item: TokenStream) -> TokenStream {
     TokenStream2::default()
   };
 
+  // Always define a hidden macro that returns the externally invoked command name.
+  // This lets the handler match on the renamed string while the original function
+  // identifier remains usable in `generate_handler![original_fn_name]`.
+  let command_name_macro_ident = format_ident!("__tauri_command_name_{}", function.sig.ident);
+  let command_name_value = if let RenamePolicy::Rename(ref rename) = attrs.rename {
+    quote!(#rename)
+  } else {
+    let ident = &function.sig.ident;
+    quote!(stringify!(#ident))
+  };
+
+  // argument errors are already reported by the command body
+  let command_metadata_arguments = function
+    .sig
+    .inputs
+    .iter()
+    .filter_map(|arg| arg_key(arg, &attrs).ok())
+    .collect::<Vec<_>>();
+  let command_metadata_docs = parse_docs(&function.attrs);
+  let root = attrs.root;
+  let command_metadata_deprecated =
+    parse_deprecated(&function.attrs, &root).unwrap_or_else(syn::Error::into_compile_error);
+
   // Rely on rust 2018 edition to allow importing a macro from a path.
   quote!(
     #async_command_check
@@ -277,15 +315,36 @@ pub fn wrapper(attributes: TokenStream, item: TokenStream) -> TokenStream {
     #maybe_allow_unused
     #function
 
+    // Command name macro used by the handler for pattern matching.
+    // This macro returns the command name string literal (renamed or original).
+    #maybe_allow_unused
+    #maybe_macro_export
+    #[doc(hidden)]
+    macro_rules! #command_name_macro_ident {
+      () => {
+        #command_name_value
+      };
+    }
+
     #maybe_allow_unused
     #maybe_macro_export
     #[doc(hidden)]
     macro_rules! #wrapper {
+      (@metadata) => {
+        #root::ipc::CommandMetadata::__new(
+          #command_name_value,
+          #command_metadata_docs,
+          #command_metadata_deprecated,
+          &[#(#command_metadata_arguments),*],
+        )
+      };
+
       // double braces because the item is expected to be a block expression
       ($path:path, $invoke:ident) => {
         // The IIFE here is for preventing stack overflow on Windows,
         // see https://github.com/tauri-apps/tauri/issues/12488
         {
+          #[inline(never)]
           move || {
             #[allow(unused_imports)]
             use #root::ipc::private::*;
@@ -303,7 +362,7 @@ pub fn wrapper(attributes: TokenStream, item: TokenStream) -> TokenStream {
 
     // allow the macro to be resolved with the same path as the command function
     #[allow(unused_imports)]
-    #visibility use #wrapper;
+    #visibility use {#wrapper, #command_name_macro_ident};
   )
   .into()
 }
@@ -424,6 +483,28 @@ fn parse_arg(
   acl: &Ident,
   attributes: &WrapperAttributes,
 ) -> syn::Result<TokenStream2> {
+  let key = arg_key(arg, attributes)?;
+
+  let root = &attributes.root;
+  let command_name = if let RenamePolicy::Rename(r) = &attributes.rename {
+    quote!(stringify!(#r))
+  } else {
+    quote!(stringify!(#command))
+  };
+
+  Ok(quote!(#root::ipc::CommandArg::from_command(
+    #root::ipc::CommandItem {
+      plugin: #plugin_name,
+      name: #command_name,
+      key: #key,
+      message: &#message,
+      acl: &#acl,
+    }
+  )))
+}
+
+/// The key used to deserialize a [`FnArg`] from the invoke payload.
+fn arg_key(arg: &FnArg, attributes: &WrapperAttributes) -> syn::Result<String> {
   // we have no use for self arguments
   let mut arg = match arg {
     FnArg::Typed(arg) => arg.pat.as_ref().clone(),
@@ -431,12 +512,12 @@ fn parse_arg(
       return Err(syn::Error::new(
         arg.span(),
         "unable to use self as a command function parameter",
-      ))
+      ));
     }
   };
 
   // we only support patterns that allow us to extract some sort of keyed identifier
-  let mut key = match &mut arg {
+  let key = match &mut arg {
     Pat::Ident(arg) => arg.ident.unraw().to_string(),
     Pat::Wild(_) => "".into(), // we always convert to camelCase, so "_" will end up empty anyways
     Pat::Struct(s) => super::path_to_command(&mut s.path).ident.to_string(),
@@ -445,7 +526,7 @@ fn parse_arg(
       return Err(syn::Error::new(
         err.span(),
         "only named, wildcard, struct, and tuple struct arguments allowed",
-      ))
+      ));
     }
   };
 
@@ -457,66 +538,85 @@ fn parse_arg(
     ));
   }
 
-  match attributes.argument_case {
-    ArgumentCase::Camel => {
-      key = key.to_lower_camel_case();
-    }
-    ArgumentCase::Snake => {
-      key = key.to_snake_case();
-    }
-  }
-
-  let root = &attributes.root;
-
-  Ok(quote!(#root::ipc::CommandArg::from_command(
-    #root::ipc::CommandItem {
-      plugin: #plugin_name,
-      name: stringify!(#command),
-      key: #key,
-      message: &#message,
-      acl: &#acl,
-    }
-  )))
-}
-
-fn is_rustc_at_least(major: u32, minor: u32) -> bool {
-  let version = rustc_version();
-  version.0 >= major && version.1 >= minor
-}
-
-fn rustc_version() -> &'static (u32, u32) {
-  static RUSTC_VERSION: OnceLock<(u32, u32)> = OnceLock::new();
-  RUSTC_VERSION.get_or_init(|| {
-    cross_command("rustc")
-      .arg("-V")
-      .output()
-      .ok()
-      .and_then(|o| {
-        let version = String::from_utf8_lossy(&o.stdout)
-          .trim()
-          .split(' ')
-          .nth(1)
-          .unwrap_or_default()
-          .split('.')
-          .take(2)
-          .flat_map(|p| p.parse::<u32>().ok())
-          .collect::<Vec<_>>();
-        version
-          .first()
-          .and_then(|major| version.get(1).map(|minor| (*major, *minor)))
-      })
-      .unwrap_or((1, 0))
+  Ok(match attributes.argument_case {
+    ArgumentCase::Camel => key.to_lower_camel_case(),
+    ArgumentCase::Snake => key.to_snake_case(),
   })
 }
 
-fn cross_command(bin: &str) -> std::process::Command {
-  #[cfg(target_os = "windows")]
-  let cmd = {
-    let mut cmd = std::process::Command::new("cmd");
-    cmd.arg("/c").arg(bin);
-    cmd
+/// Joins the `#[doc]` attributes, keeping macro values like `include_str!` with `concat!`.
+fn parse_docs(attrs: &[Attribute]) -> TokenStream2 {
+  let docs = attrs
+    .iter()
+    .filter(|attr| attr.path().is_ident("doc"))
+    .filter_map(|attr| match &attr.meta {
+      Meta::NameValue(value) => match &value.value {
+        Expr::Lit(ExprLit {
+          lit: Lit::Str(doc), ..
+        }) => {
+          let doc = doc.value();
+          let doc = doc.strip_prefix(' ').unwrap_or(&doc);
+          Some(quote!(#doc))
+        }
+        expr => Some(quote!(#expr)),
+      },
+      _ => None,
+    })
+    .enumerate()
+    .map(|(i, doc)| if i == 0 { doc } else { quote!("\n", #doc) });
+
+  quote!(::core::concat!(#(#docs),*))
+}
+
+fn parse_deprecated(attrs: &[Attribute], root: &TokenStream2) -> syn::Result<TokenStream2> {
+  let Some(attr) = attrs.iter().find(|attr| attr.path().is_ident("deprecated")) else {
+    return Ok(quote!(::core::option::Option::None));
   };
-  #[cfg(not(target_os = "windows"))]
-  let cmd = std::process::Command::new(bin);
-  cmd
+
+  let mut note = None;
+  let mut since = None;
+
+  match &attr.meta {
+    Meta::Path(_) => {}
+    Meta::NameValue(value) => match &value.value {
+      Expr::Lit(ExprLit {
+        lit: Lit::Str(value),
+        ..
+      }) => note = Some(value.value()),
+      _ => {
+        return Err(syn::Error::new(
+          value.value.span(),
+          "expected string literal for deprecated note",
+        ));
+      }
+    },
+    Meta::List(_) => {
+      attr.parse_nested_meta(|meta| {
+        if meta.path.is_ident("note") {
+          let value = meta.value()?;
+          let value = value.parse::<syn::LitStr>()?;
+          note = Some(value.value());
+          Ok(())
+        } else if meta.path.is_ident("since") {
+          let value = meta.value()?;
+          let value = value.parse::<syn::LitStr>()?;
+          since = Some(value.value());
+          Ok(())
+        } else {
+          Err(meta.error("expected `note` or `since`"))
+        }
+      })?;
+    }
+  }
+
+  let note = note
+    .map(|note| quote!(::core::option::Option::Some(#note)))
+    .unwrap_or_else(|| quote!(::core::option::Option::None));
+  let since = since
+    .map(|since| quote!(::core::option::Option::Some(#since)))
+    .unwrap_or_else(|| quote!(::core::option::Option::None));
+
+  Ok(quote! {
+    ::core::option::Option::Some(#root::ipc::CommandMetadataDeprecated::__new(#note, #since))
+  })
 }

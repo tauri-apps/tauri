@@ -13,32 +13,15 @@ mod normal;
 pub(crate) mod plugin;
 mod predefined;
 mod submenu;
-use std::sync::Arc;
+use std::mem::ManuallyDrop;
 
 pub use builders::*;
 pub use menu::{HELP_SUBMENU_ID, WINDOW_SUBMENU_ID};
 use serde::{Deserialize, Serialize};
 
-use crate::{image::Image, AppHandle, Runtime};
+use crate::menu::plugin::remove_menu_channel;
+use crate::{Runtime, image::Image};
 pub use muda::MenuId;
-
-macro_rules! run_item_main_thread {
-  ($self:ident, $ex:expr) => {{
-    use std::sync::mpsc::channel;
-    let (tx, rx) = channel();
-    let self_ = $self.clone();
-    let task = move || {
-      let f = $ex;
-      let _ = tx.send(f(self_));
-    };
-    $self
-      .app_handle()
-      .run_on_main_thread(task)
-      .and_then(|_| rx.recv().map_err(|_| crate::Error::FailedToReceiveMessage))
-  }};
-}
-
-pub(crate) use run_item_main_thread;
 
 /// Describes a menu event emitted when a menu item is activated
 #[derive(Debug, Clone, Serialize)]
@@ -65,14 +48,26 @@ macro_rules! gen_wrappers {
     $(
       $(#[$attr:meta])*
       $type:ident($inner:ident$(, $kind:ident)?)
+      $({ $($(#[$field_attr:meta])* $field:ident: $field_type:ty),* })?
     ),*
   ) => {
     $(
       #[tauri_macros::default_runtime(crate::Wry, wry)]
       pub(crate) struct $inner<R: $crate::Runtime> {
-        id: $crate::menu::MenuId,
-        inner: ::std::option::Option<::muda::$type>,
+        // This [`ManuallyDrop`] is used to [`ManuallyDrop::take`] in [`Self::drop`] to drop it on main thread
+        inner: ManuallyDrop<::muda::$type>,
         app_handle: $crate::AppHandle<R>,
+        $($( $(#[$field_attr])* $field: $field_type,)*)?
+      }
+
+      impl<R: $crate::Runtime> $inner<R> {
+        fn new(app_handle: $crate::AppHandle<R>, menu: ::muda::$type) -> Self {
+          Self {
+            inner: ManuallyDrop::new(menu),
+            app_handle,
+            $($($field: Default::default(),)*)?
+          }
+        }
       }
 
       /// # Safety
@@ -83,19 +78,12 @@ macro_rules! gen_wrappers {
 
       impl<R: Runtime> $crate::Resource for $type<R> {}
 
-      impl<R: $crate::Runtime> Clone for $inner<R> {
-        fn clone(&self) -> Self {
-          Self {
-            id: self.id.clone(),
-            inner: self.inner.clone(),
-            app_handle: self.app_handle.clone(),
-          }
-        }
-      }
-
       impl<R: Runtime> Drop for $inner<R> {
         fn drop(&mut self) {
-          let inner = self.inner.take();
+          self.app_handle.manager.menu.remove_menu_item_event(self.inner.id());
+          remove_menu_channel(&self.app_handle, self.inner.id());
+          // SAFETY: we will not access `self.inner` after this
+          let inner = unsafe { ManuallyDrop::take(&mut self.inner) };
           // SAFETY: inner was created on main thread and is being dropped on main thread
           let inner = $crate::UnsafeSend(inner);
           let _ = self.app_handle.run_on_main_thread(move || {
@@ -106,10 +94,9 @@ macro_rules! gen_wrappers {
 
       impl<R: Runtime> AsRef<::muda::$type> for $inner<R> {
         fn as_ref(&self) -> &::muda::$type {
-          self.inner.as_ref().unwrap()
+          &self.inner
         }
       }
-
 
       $(#[$attr])*
       pub struct $type<R: $crate::Runtime>(::std::sync::Arc<$inner<R>>);
@@ -120,6 +107,34 @@ macro_rules! gen_wrappers {
         }
       }
 
+      impl<R: Runtime> $type<R> {
+        /// Do something with the inner [`muda::$type`] on main thread.
+        ///
+        /// Note that `muda` crate may be updated in minor releases of Tauri.
+        /// Therefore, it’s recommended to pin Tauri to at least a minor version when you’re using `with_inner_blocking`.
+        ///
+        /// # Example
+        ///
+        /// ```rust,ignore
+        /// # use tauri::menu::Menu;
+        /// # use tauri::test::MockRuntime;
+        /// # fn main() {
+        /// # let menu: Menu<MockRuntime> = todo!();
+        /// menu.with_inner_blocking(|inner| {
+        ///   // interact with the inner menu here
+        /// });
+        /// # }
+        /// ```
+        fn with_inner_blocking<F, T>(&self, f: F) -> crate::Result<T>
+        where
+          F: FnOnce(&::muda::$type) -> T + Send + 'static,
+          T: Send + 'static,
+        {
+          let inner = self.0.clone();
+          self.app_handle().run_on_main_thread_blocking(move || f((*inner).as_ref()))
+        }
+      }
+
       $(
         impl<R: $crate::Runtime> $crate::menu::sealed::IsMenuItemBase for $type<R> {
           fn inner_muda(&self) -> &dyn muda::IsMenuItem {
@@ -127,13 +142,15 @@ macro_rules! gen_wrappers {
           }
         }
 
+        impl<R: $crate::Runtime> $crate::menu::sealed::IsMenuItemSealed<R> for $type<R> {}
+
         impl<R: $crate::Runtime> $crate::menu::IsMenuItem<R> for $type<R> {
           fn kind(&self) -> MenuItemKind<R> {
             MenuItemKind::$kind(self.clone())
           }
 
           fn id(&self) -> &MenuId {
-            &self.0.id
+            self.0.inner.id()
           }
         }
       )*
@@ -148,11 +165,17 @@ gen_wrappers!(
   /// ## Platform-specific:
   ///
   /// - **macOS**: if using [`Menu`] for the global menubar, it can only contain [`Submenu`]s
-  Menu(MenuInner),
+  Menu(MenuInner) {
+    /// **SAFETY:** Must only be modified in sync with the inner [`muda::Menu::items`]
+    items: std::sync::Mutex<Vec<MenuItemKind<R>>>
+  },
   /// A menu item inside a [`Menu`] or [`Submenu`] and contains only text.
   MenuItem(MenuItemInner, MenuItem),
   /// A type that is a submenu inside a [`Menu`] or [`Submenu`]
-  Submenu(SubmenuInner, Submenu),
+  Submenu(SubmenuInner, Submenu) {
+    /// **SAFETY:** Must only be modified in sync with the inner [`muda::Submenu::items`]
+    items: std::sync::Mutex<Vec<MenuItemKind<R>>>
+  },
   /// A predefined (native) menu item which has a predefined behavior by the OS or by this crate.
   PredefinedMenuItem(PredefinedMenuItemInner, Predefined),
   /// A menu item inside a [`Menu`] or [`Submenu`]
@@ -352,11 +375,17 @@ impl TryFrom<AboutMetadata<'_>> for muda::AboutMetadata {
   }
 }
 
-/// A native Icon to be used for the menu item
+/// A native icon to be used for a menu item or a tray icon.
 ///
-/// ## Platform-specific:
+/// Known variants map to a platform-native icon where an equivalent exists:
 ///
-/// - **Windows / Linux**: Unsupported.
+/// - **Linux**: a freedesktop icon name, resolved by the desktop icon theme, so the icon follows
+///   the theme's light and dark variants.
+/// - **macOS**: an AppKit image name.
+/// - **Windows**: a stock shell icon, for the variants that have one.
+///
+/// Not every variant has an equivalent on every platform, see
+/// [`IconMenuItem::set_native_icon`] and [`Submenu::set_native_icon`] for what happens then.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum NativeIcon {
   /// An add item template image.
@@ -573,38 +602,6 @@ impl<R: Runtime> MenuItemKind<R> {
     }
   }
 
-  pub(crate) fn from_muda(app_handle: AppHandle<R>, i: muda::MenuItemKind) -> Self {
-    match i {
-      muda::MenuItemKind::MenuItem(i) => Self::MenuItem(MenuItem(Arc::new(MenuItemInner {
-        id: i.id().clone(),
-        inner: i.into(),
-        app_handle,
-      }))),
-      muda::MenuItemKind::Submenu(i) => Self::Submenu(Submenu(Arc::new(SubmenuInner {
-        id: i.id().clone(),
-        inner: i.into(),
-        app_handle,
-      }))),
-      muda::MenuItemKind::Predefined(i) => {
-        Self::Predefined(PredefinedMenuItem(Arc::new(PredefinedMenuItemInner {
-          id: i.id().clone(),
-          inner: i.into(),
-          app_handle,
-        })))
-      }
-      muda::MenuItemKind::Check(i) => Self::Check(CheckMenuItem(Arc::new(CheckMenuItemInner {
-        id: i.id().clone(),
-        inner: i.into(),
-        app_handle,
-      }))),
-      muda::MenuItemKind::Icon(i) => Self::Icon(IconMenuItem(Arc::new(IconMenuItemInner {
-        id: i.id().clone(),
-        inner: i.into(),
-        app_handle,
-      }))),
-    }
-  }
-
   /// Casts this item to a [`MenuItem`], and returns `None` if it wasn't.
   pub fn as_menuitem(&self) -> Option<&MenuItem<R>> {
     match self {
@@ -704,6 +701,8 @@ impl<R: Runtime> sealed::IsMenuItemBase for MenuItemKind<R> {
   }
 }
 
+impl<R: Runtime> sealed::IsMenuItemSealed<R> for MenuItemKind<R> {}
+
 impl<R: Runtime> IsMenuItem<R> for MenuItemKind<R> {
   fn kind(&self) -> MenuItemKind<R> {
     self.clone()
@@ -719,7 +718,7 @@ impl<R: Runtime> IsMenuItem<R> for MenuItemKind<R> {
 /// # Safety
 ///
 /// This trait is ONLY meant to be implemented internally by the crate.
-pub trait IsMenuItem<R: Runtime>: sealed::IsMenuItemBase {
+pub trait IsMenuItem<R: Runtime>: sealed::IsMenuItemBase + sealed::IsMenuItemSealed<R> {
   /// Returns the kind of this menu item.
   fn kind(&self) -> MenuItemKind<R>;
 
@@ -760,6 +759,32 @@ pub(crate) mod sealed {
   pub trait IsMenuItemBase {
     fn inner_muda(&self) -> &dyn muda::IsMenuItem;
   }
+
+  /// Seals [`IsMenuItem`](super::IsMenuItem) for each runtime.
+  ///
+  /// [`IsMenuItemBase`] isn't generic, so it can't do this alone. `MenuItem<Wry>` already
+  /// implements it, and the orphan rule lets a crate with its own runtime write
+  /// `impl IsMenuItem<TheirRuntime> for MenuItem<Wry>`. That impl also needs this trait, and
+  /// only `tauri` can name it.
+  ///
+  /// Implement it for exactly the types and runtimes that implement `IsMenuItem<R>`. A missing
+  /// impl fails to compile, but an extra one silently unseals `IsMenuItem` for that type.
+  ///
+  /// Don't replace this by making [`IsMenuItemBase`] generic, even though one trait would be
+  /// simpler. That breaks downstream crates that never implement `IsMenuItem`, like one with
+  /// these impls, where `Label` is its own type:
+  ///
+  /// ```ignore
+  /// impl<R: Runtime, T: IsMenuItem<R>> MenuEntry<R> for T { ... }
+  /// impl<R: Runtime> MenuEntry<R> for Label { ... }
+  /// ```
+  ///
+  /// They only compile because the orphan rule stops other crates from implementing
+  /// [`IsMenuItemBase`] for `Label`. A generic `IsMenuItemBase<R>` would let any crate with its
+  /// own runtime do that, and the two impls would conflict. Nobody outside tauri can name the
+  /// trait, but the compiler doesn't check that. See
+  /// <https://github.com/rust-lang/rust/issues/165474>.
+  pub trait IsMenuItemSealed<R: crate::Runtime> {}
 
   pub trait ContextMenuBase {
     fn inner_context(&self) -> &dyn muda::ContextMenu;

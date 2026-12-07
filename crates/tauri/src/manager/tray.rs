@@ -3,26 +3,25 @@
 // SPDX-License-Identifier: MIT
 
 use std::{
-  collections::HashMap,
   fmt,
   sync::{Arc, Mutex},
 };
 
 use crate::{
+  AppHandle, Manager, Resource, ResourceId, Runtime,
   app::GlobalTrayIconEventListener,
   image::Image,
   tray::{TrayIcon, TrayIconEvent, TrayIconId},
-  AppHandle, Manager, Resource, ResourceId, Runtime,
 };
 
 pub struct TrayManager<R: Runtime> {
+  /// icon passed in from [`tauri_utils::config::TrayIconConfig::icon_path`],
+  /// used when creating tray icons from the configs.
   pub(crate) icon: Option<Image<'static>>,
   /// Tray icons
   pub(crate) icons: Mutex<Vec<(TrayIconId, ResourceId)>>,
   /// Global Tray icon event listeners.
   pub(crate) global_event_listeners: Mutex<Vec<GlobalTrayIconEventListener<AppHandle<R>>>>,
-  /// Tray icon event listeners.
-  pub(crate) event_listeners: Mutex<HashMap<TrayIconId, GlobalTrayIconEventListener<TrayIcon<R>>>>,
 }
 
 impl<R: Runtime> fmt::Debug for TrayManager<R> {

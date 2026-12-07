@@ -4,16 +4,16 @@
 // SPDX-License-Identifier: MIT
 
 use crate::{
+  Settings,
   bundle::{
+    Bundle,
     windows::{
       NSIS_OUTPUT_FOLDER_NAME, NSIS_UPDATER_OUTPUT_FOLDER_NAME, WIX_OUTPUT_FOLDER_NAME,
       WIX_UPDATER_OUTPUT_FOLDER_NAME,
     },
-    Bundle,
   },
   error::{Context, ErrorExt},
   utils::fs_utils,
-  Settings,
 };
 use tauri_utils::{display_path, platform::Target as TargetPlatform};
 
@@ -62,16 +62,14 @@ fn bundle_update_macos(bundles: &[Bundle]) -> crate::Result<Vec<PathBuf>> {
         .find(|path| path.extension() == Some(OsStr::new("app")))
     })
   {
-    // add .tar.gz to our path
-    let osx_archived = format!("{}.tar.gz", source_path.display());
-    let osx_archived_path = PathBuf::from(&osx_archived);
+    let osx_archived_path = source_path.with_added_extension("tar.gz");
 
     // Create our gzip file (need to send parent)
-    // as we walk the source directory (source isnt added)
+    // as we walk the source directory (source isn't added)
     create_tar(source_path, &osx_archived_path)
       .with_context(|| "Failed to tar.gz update directory")?;
 
-    log::info!(action = "Bundling"; "{} ({})", osx_archived, display_path(&osx_archived_path));
+    log::info!(action = "Bundling"; "{} ({})", osx_archived_path.display(), display_path(&osx_archived_path));
 
     Ok(vec![osx_archived_path])
   } else {
@@ -98,15 +96,13 @@ fn bundle_update_linux(bundles: &[Bundle]) -> crate::Result<Vec<PathBuf>> {
         .find(|path| path.extension() == Some(OsStr::new("AppImage")))
     })
   {
-    // add .tar.gz to our path
-    let appimage_archived = format!("{}.tar.gz", source_path.display());
-    let appimage_archived_path = PathBuf::from(&appimage_archived);
+    let appimage_archived_path = source_path.with_added_extension("tar.gz");
 
     // Create our gzip file
     create_tar(source_path, &appimage_archived_path)
       .with_context(|| "Failed to tar.gz update directory")?;
 
-    log::info!(action = "Bundling"; "{} ({})", appimage_archived, display_path(&appimage_archived_path));
+    log::info!(action = "Bundling"; "{} ({})", appimage_archived_path.display(), display_path(&appimage_archived_path));
 
     Ok(vec![appimage_archived_path])
   } else {
@@ -119,11 +115,11 @@ fn bundle_update_linux(bundles: &[Bundle]) -> crate::Result<Vec<PathBuf>> {
 // Right now in windows we hot replace the bin and request a restart
 // No assets are replaced
 fn bundle_update_windows(settings: &Settings, bundles: &[Bundle]) -> crate::Result<Vec<PathBuf>> {
+  use crate::PackageType;
   use crate::bundle::settings::WebviewInstallMode;
   #[cfg(target_os = "windows")]
   use crate::bundle::windows::msi;
   use crate::bundle::windows::nsis;
-  use crate::PackageType;
 
   // find our installers or rebuild
   let mut bundle_paths = Vec::new();
@@ -229,7 +225,7 @@ pub fn create_zip(src_file: &Path, dst_file: &Path) -> crate::Result<PathBuf> {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn create_tar(src_dir: &Path, dest_path: &Path) -> crate::Result<PathBuf> {
-  use flate2::{write::GzEncoder, Compression};
+  use flate2::{Compression, write::GzEncoder};
 
   let dest_file = fs_utils::create_file(dest_path)?;
   let gzip_encoder = GzEncoder::new(dest_file, Compression::default());

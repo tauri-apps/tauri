@@ -10,36 +10,34 @@ use tauri_runtime::{
   dpi::{PhysicalPosition, PhysicalRect, PhysicalSize},
   webview::PendingWebview,
 };
-pub use tauri_utils::{config::Color, WindowEffect as Effect, WindowEffectState as EffectState};
+pub use tauri_utils::{WindowEffect as Effect, WindowEffectState as EffectState, config::Color};
 
 #[cfg(desktop)]
 pub use crate::runtime::ProgressBarStatus;
 
+#[cfg(desktop)]
 use crate::{
+  CursorIcon,
+  image::Image,
+  menu::{ContextMenu, Menu, MenuId},
+  runtime::UserAttentionType,
+};
+use crate::{
+  Emitter, EventLoopMessage, EventName, Listener, Manager, ResourceTable, Runtime, Theme, Webview,
+  WindowEvent,
   app::AppHandle,
   event::{Event, EventId, EventTarget},
   ipc::{CommandArg, CommandItem, InvokeError},
   manager::{AppManager, EmitPayload},
   runtime::{
+    RuntimeHandle, WindowDispatch,
+    dpi::{Position, Size},
     monitor::Monitor as RuntimeMonitor,
     window::{DetachedWindow, PendingWindow, WindowBuilder as _},
-    RuntimeHandle, WindowDispatch,
   },
   sealed::{ManagerBase, RuntimeOrDispatch},
   utils::config::{WindowConfig, WindowEffectsConfig},
   webview::WebviewBuilder,
-  Emitter, EventLoopMessage, EventName, Listener, Manager, ResourceTable, Runtime, Theme, Webview,
-  WindowEvent,
-};
-#[cfg(desktop)]
-use crate::{
-  image::Image,
-  menu::{ContextMenu, Menu, MenuId},
-  runtime::{
-    dpi::{Position, Size},
-    UserAttentionType,
-  },
-  CursorIcon,
 };
 
 use serde::Serialize;
@@ -129,6 +127,10 @@ unstable_struct!(
     #[cfg(desktop)]
     on_menu_event: Option<crate::app::GlobalMenuEventListener<Window<R>>>,
     window_effects: Option<WindowEffectsConfig>,
+    #[cfg(target_os = "android")]
+    created_by_activity_name_set: bool,
+    #[cfg(target_os = "ios")]
+    requested_by_scene_identifier_set: bool,
   }
 );
 
@@ -215,6 +217,10 @@ async fn create_window(app: tauri::AppHandle) {
       #[cfg(desktop)]
       on_menu_event: None,
       window_effects: None,
+      #[cfg(target_os = "android")]
+      created_by_activity_name_set: false,
+      #[cfg(target_os = "ios")]
+      requested_by_scene_identifier_set: false,
     }
   }
 
@@ -250,6 +256,10 @@ async fn reopen_window(app: tauri::AppHandle) {
   pub fn from_config(manager: &'a M, config: &WindowConfig) -> crate::Result<Self> {
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut builder = Self {
+      #[cfg(target_os = "android")]
+      created_by_activity_name_set: config.created_by_activity_name.is_some(),
+      #[cfg(target_os = "ios")]
+      requested_by_scene_identifier_set: config.requested_by_scene_identifier.is_some(),
       manager,
       label: config.label.clone(),
       window_effects: config.window_effects.clone(),
@@ -345,11 +355,30 @@ tauri::Builder::default()
 
   /// Creates a new window with an optional webview.
   fn build_internal(
-    self,
+    // mutable on mobile
+    #[allow(unused_mut)] mut self,
     webview: Option<PendingWebview<EventLoopMessage, R>>,
   ) -> crate::Result<Window<R>> {
     #[cfg(desktop)]
     let theme = self.window_builder.get_theme();
+
+    #[cfg(target_os = "android")]
+    if !self.created_by_activity_name_set {
+      if let Some(manager_window_activity_name) = self.manager.activity_name() {
+        self.window_builder = self
+          .window_builder
+          .created_by_activity_name(manager_window_activity_name?);
+      }
+    }
+
+    #[cfg(target_os = "ios")]
+    if !self.requested_by_scene_identifier_set {
+      if let Some(manager_window_scene_identifier) = self.manager.scene_identifier() {
+        self.window_builder = self
+          .window_builder
+          .requested_by_scene_identifier(manager_window_scene_identifier?);
+      }
+    }
 
     let mut pending = PendingWindow::new(self.window_builder, self.label)?;
     if let Some(webview) = webview {
@@ -425,7 +454,7 @@ tauri::Builder::default()
   }
 }
 
-/// Desktop APIs.
+/// Desktop APIs
 #[cfg(desktop)]
 #[cfg_attr(not(feature = "unstable"), allow(dead_code))]
 impl<'a, R: Runtime, M: Manager<R>> WindowBuilder<'a, R, M> {
@@ -440,44 +469,6 @@ impl<'a, R: Runtime, M: Manager<R>> WindowBuilder<'a, R, M> {
   #[must_use]
   pub fn center(mut self) -> Self {
     self.window_builder = self.window_builder.center();
-    self
-  }
-
-  /// The initial position of the window in logical pixels.
-  #[must_use]
-  pub fn position(mut self, x: f64, y: f64) -> Self {
-    self.window_builder = self.window_builder.position(x, y);
-    self
-  }
-
-  /// Window size in logical pixels.
-  #[must_use]
-  pub fn inner_size(mut self, width: f64, height: f64) -> Self {
-    self.window_builder = self.window_builder.inner_size(width, height);
-    self
-  }
-
-  /// Window min inner size in logical pixels.
-  #[must_use]
-  pub fn min_inner_size(mut self, min_width: f64, min_height: f64) -> Self {
-    self.window_builder = self.window_builder.min_inner_size(min_width, min_height);
-    self
-  }
-
-  /// Window max inner size in logical pixels.
-  #[must_use]
-  pub fn max_inner_size(mut self, max_width: f64, max_height: f64) -> Self {
-    self.window_builder = self.window_builder.max_inner_size(max_width, max_height);
-    self
-  }
-
-  /// Window inner size constraints.
-  #[must_use]
-  pub fn inner_size_constraints(
-    mut self,
-    constraints: tauri_runtime::window::WindowSizeConstraints,
-  ) -> Self {
-    self.window_builder = self.window_builder.inner_size_constraints(constraints);
     self
   }
 
@@ -508,14 +499,6 @@ impl<'a, R: Runtime, M: Manager<R>> WindowBuilder<'a, R, M> {
     self.window_builder = self
       .window_builder
       .prevent_overflow_with_margin(margin.into());
-    self
-  }
-
-  /// Whether the window is resizable or not.
-  /// When resizable is set to false, native window's maximize button is automatically disabled.
-  #[must_use]
-  pub fn resizable(mut self, resizable: bool) -> Self {
-    self.window_builder = self.window_builder.resizable(resizable);
     self
   }
 
@@ -556,13 +539,6 @@ impl<'a, R: Runtime, M: Manager<R>> WindowBuilder<'a, R, M> {
     self
   }
 
-  /// The title of the window in the title bar.
-  #[must_use]
-  pub fn title<S: Into<String>>(mut self, title: S) -> Self {
-    self.window_builder = self.window_builder.title(title);
-    self
-  }
-
   /// Whether to start the window in fullscreen or not.
   #[must_use]
   pub fn fullscreen(mut self, fullscreen: bool) -> Self {
@@ -570,66 +546,10 @@ impl<'a, R: Runtime, M: Manager<R>> WindowBuilder<'a, R, M> {
     self
   }
 
-  /// Sets the window to be initially focused.
-  #[must_use]
-  #[deprecated(
-    since = "1.2.0",
-    note = "The window is automatically focused by default. This function Will be removed in 3.0.0. Use `focused` instead."
-  )]
-  pub fn focus(mut self) -> Self {
-    self.window_builder = self.window_builder.focused(true);
-    self
-  }
-
-  /// Whether the window will be initially focused or not.
-  #[must_use]
-  pub fn focused(mut self, focused: bool) -> Self {
-    self.window_builder = self.window_builder.focused(focused);
-    self
-  }
-
-  /// Whether the window will be focusable or not.
-  #[must_use]
-  pub fn focusable(mut self, focusable: bool) -> Self {
-    self.window_builder = self.window_builder.focusable(focusable);
-    self
-  }
-
   /// Whether the window should be maximized upon creation.
   #[must_use]
   pub fn maximized(mut self, maximized: bool) -> Self {
     self.window_builder = self.window_builder.maximized(maximized);
-    self
-  }
-
-  /// Whether the window should be immediately visible upon creation.
-  #[must_use]
-  pub fn visible(mut self, visible: bool) -> Self {
-    self.window_builder = self.window_builder.visible(visible);
-    self
-  }
-
-  /// Forces a theme or uses the system settings if None was provided.
-  ///
-  /// ## Platform-specific
-  ///
-  /// - **macOS**: Only supported on macOS 10.14+.
-  #[must_use]
-  pub fn theme(mut self, theme: Option<Theme>) -> Self {
-    self.window_builder = self.window_builder.theme(theme);
-    self
-  }
-
-  /// Whether the window should be transparent. If this is true, writing colors
-  /// with alpha values different than `1.0` will produce a transparent window.
-  #[cfg(any(not(target_os = "macos"), feature = "macos-private-api"))]
-  #[cfg_attr(
-    docsrs,
-    doc(cfg(any(not(target_os = "macos"), feature = "macos-private-api")))
-  )]
-  #[must_use]
-  pub fn transparent(mut self, transparent: bool) -> Self {
-    self.window_builder = self.window_builder.transparent(transparent);
     self
   }
 
@@ -667,13 +587,6 @@ impl<'a, R: Runtime, M: Manager<R>> WindowBuilder<'a, R, M> {
     self
   }
 
-  /// Prevents the window contents from being captured by other apps.
-  #[must_use]
-  pub fn content_protected(mut self, protected: bool) -> Self {
-    self.window_builder = self.window_builder.content_protected(protected);
-    self
-  }
-
   /// Sets the window icon.
   pub fn icon(mut self, icon: Image<'a>) -> crate::Result<Self> {
     self.window_builder = self.window_builder.icon(icon.into())?;
@@ -695,6 +608,16 @@ impl<'a, R: Runtime, M: Manager<R>> WindowBuilder<'a, R, M> {
   #[must_use]
   pub fn window_classname<S: Into<String>>(mut self, classname: S) -> Self {
     self.window_builder = self.window_builder.window_classname(classname);
+    self
+  }
+
+  /// This sets `WS_EX_NOREDIRECTIONBITMAP`.
+  ///
+  /// This can avoid the white flash that may appear before the webview content is rendered
+  /// when using a transparent window. **Windows only**.
+  #[must_use]
+  pub fn no_redirection_bitmap(mut self, enable: bool) -> Self {
+    self.window_builder = self.window_builder.no_redirection_bitmap(enable);
     self
   }
 
@@ -836,7 +759,7 @@ impl<'a, R: Runtime, M: Manager<R>> WindowBuilder<'a, R, M> {
     target_os = "openbsd"
   ))]
   #[must_use]
-  pub fn transient_for_raw(mut self, parent: &impl gtk::glib::IsA<gtk::Window>) -> Self {
+  pub fn transient_for_raw(mut self, parent: &impl gtk::prelude::IsA<gtk::Window>) -> Self {
     self.window_builder = self.window_builder.transient_for(parent);
     self
   }
@@ -892,7 +815,123 @@ impl<'a, R: Runtime, M: Manager<R>> WindowBuilder<'a, R, M> {
   }
 }
 
-impl<R: Runtime, M: Manager<R>> WindowBuilder<'_, R, M> {
+/// Window APIs.
+#[cfg_attr(not(feature = "unstable"), allow(dead_code))]
+impl<'a, R: Runtime, M: Manager<R>> WindowBuilder<'a, R, M> {
+  /// The initial position of the window in logical pixels.
+  #[must_use]
+  pub fn position(mut self, x: f64, y: f64) -> Self {
+    self.window_builder = self.window_builder.position(x, y);
+    self
+  }
+
+  /// Window size in logical pixels.
+  #[must_use]
+  pub fn inner_size(mut self, width: f64, height: f64) -> Self {
+    self.window_builder = self.window_builder.inner_size(width, height);
+    self
+  }
+
+  /// Window min inner size in logical pixels.
+  #[must_use]
+  pub fn min_inner_size(mut self, min_width: f64, min_height: f64) -> Self {
+    self.window_builder = self.window_builder.min_inner_size(min_width, min_height);
+    self
+  }
+
+  /// Window max inner size in logical pixels.
+  #[must_use]
+  pub fn max_inner_size(mut self, max_width: f64, max_height: f64) -> Self {
+    self.window_builder = self.window_builder.max_inner_size(max_width, max_height);
+    self
+  }
+
+  /// Window inner size constraints.
+  #[must_use]
+  pub fn inner_size_constraints(
+    mut self,
+    constraints: tauri_runtime::window::WindowSizeConstraints,
+  ) -> Self {
+    self.window_builder = self.window_builder.inner_size_constraints(constraints);
+    self
+  }
+
+  /// Whether the window is resizable or not.
+  /// When resizable is set to false, native window's maximize button is automatically disabled.
+  #[must_use]
+  pub fn resizable(mut self, resizable: bool) -> Self {
+    self.window_builder = self.window_builder.resizable(resizable);
+    self
+  }
+
+  /// The title of the window in the title bar.
+  #[must_use]
+  pub fn title<S: Into<String>>(mut self, title: S) -> Self {
+    self.window_builder = self.window_builder.title(title);
+    self
+  }
+
+  /// Sets the window to be initially focused.
+  #[must_use]
+  #[deprecated(
+    since = "1.2.0",
+    note = "The window is automatically focused by default. This function Will be removed in 3.0.0. Use `focused` instead."
+  )]
+  pub fn focus(mut self) -> Self {
+    self.window_builder = self.window_builder.focused(true);
+    self
+  }
+
+  /// Whether the window will be initially focused or not.
+  #[must_use]
+  pub fn focused(mut self, focused: bool) -> Self {
+    self.window_builder = self.window_builder.focused(focused);
+    self
+  }
+
+  /// Whether the window will be focusable or not.
+  #[must_use]
+  pub fn focusable(mut self, focusable: bool) -> Self {
+    self.window_builder = self.window_builder.focusable(focusable);
+    self
+  }
+
+  /// Whether the window should be immediately visible upon creation.
+  #[must_use]
+  pub fn visible(mut self, visible: bool) -> Self {
+    self.window_builder = self.window_builder.visible(visible);
+    self
+  }
+
+  /// Forces a theme or uses the system settings if None was provided.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **macOS**: Only supported on macOS 10.14+.
+  #[must_use]
+  pub fn theme(mut self, theme: Option<Theme>) -> Self {
+    self.window_builder = self.window_builder.theme(theme);
+    self
+  }
+
+  /// Whether the window should be transparent. If this is true, writing colors
+  /// with alpha values different than `1.0` will produce a transparent window.
+  ///
+  /// On Windows, using `no_redirection_bitmap` can help avoid a white flash when
+  /// creating a transparent window.
+  #[must_use]
+  pub fn transparent(mut self, transparent: bool) -> Self {
+    self.window_builder = self.window_builder.transparent(transparent);
+    self
+  }
+
+  /// Prevents the window contents from being captured by other apps.
+  #[must_use]
+  pub fn content_protected(mut self, protected: bool) -> Self {
+    self.window_builder = self.window_builder.content_protected(protected);
+    self
+  }
+
   /// Set the window and webview background color.
   ///
   /// ## Platform-specific:
@@ -904,6 +943,53 @@ impl<R: Runtime, M: Manager<R>> WindowBuilder<'_, R, M> {
     self
   }
 }
+
+#[cfg(target_os = "android")]
+impl<R: Runtime, M: Manager<R>> WindowBuilder<'_, R, M> {
+  /// The name of the activity to create for this webview window.
+  pub fn activity_name<S: Into<String>>(mut self, class_name: S) -> Self {
+    self.window_builder = self.window_builder.activity_name(class_name);
+    self
+  }
+
+  /// Sets the name of the activity that is creating this webview window.
+  ///
+  /// This is important to determine which stack the activity will belong to.
+  pub fn created_by_activity_name<S: Into<String>>(mut self, class_name: S) -> Self {
+    self.created_by_activity_name_set = true;
+    self.window_builder = self.window_builder.created_by_activity_name(class_name);
+    self
+  }
+
+  /// Attaches the window to an existing activity that is not attached to a window yet,
+  /// such as the one from [`RunEvent::ActivityRequested`](crate::RunEvent::ActivityRequested).
+  ///
+  /// By default the window is attached to the first activity that is not attached to a window,
+  /// or a new activity is created if [`Self::activity_name`] is set.
+  /// This takes precedence over [`Self::activity_name`].
+  pub fn activity_id(mut self, activity_id: i32) -> Self {
+    self.window_builder = self.window_builder.activity_id(activity_id);
+    self
+  }
+}
+
+/// iOS specific APIs
+#[cfg(target_os = "ios")]
+impl<R: Runtime, M: Manager<R>> WindowBuilder<'_, R, M> {
+  /// Sets the identifier of the scene that is requesting the new scene,
+  /// establishing a relationship between the two scenes.
+  ///
+  /// By default the system uses the foreground scene.
+  #[cfg(target_os = "ios")]
+  pub fn requested_by_scene_identifier(mut self, identifier: String) -> Self {
+    self.requested_by_scene_identifier_set = true;
+    self.window_builder = self
+      .window_builder
+      .requested_by_scene_identifier(identifier);
+    self
+  }
+}
+
 /// A wrapper struct to hold the window menu state
 /// and whether it is global per-app or specific to this window.
 #[cfg(desktop)]
@@ -1009,6 +1095,16 @@ impl<R: Runtime> ManagerBase<R> for Window<R> {
   fn managed_app_handle(&self) -> &AppHandle<R> {
     &self.app_handle
   }
+
+  #[cfg(target_os = "android")]
+  fn activity_name(&self) -> Option<crate::Result<String>> {
+    Some(self.activity_name())
+  }
+
+  #[cfg(target_os = "ios")]
+  fn scene_identifier(&self) -> Option<crate::Result<String>> {
+    Some(self.scene_identifier())
+  }
 }
 
 impl<'de, R: Runtime> CommandArg<'de, R> for Window<R> {
@@ -1039,7 +1135,34 @@ impl<R: Runtime> Window<R> {
 
   /// Initializes a window builder with the given window label.
   ///
+  /// This creates a window without any webview attached to it;
+  /// use [`Window::add_child`] to add webviews to it.
+  /// To create a window with a single webview filling it, use
+  /// [`WebviewWindowBuilder`](crate::webview::WebviewWindowBuilder) instead.
+  ///
   /// Data URLs are only supported with the `webview-data-url` feature flag.
+  ///
+  /// This function requires the `unstable` Cargo feature.
+  ///
+  /// # Known issues
+  ///
+  /// On Windows, this function deadlocks when used in a synchronous command or event handlers,
+  /// see [the Webview2 issue]. You should use `async` commands and separate threads when creating windows.
+  ///
+  /// # Examples
+  ///
+  /// ```
+  /// tauri::Builder::default()
+  ///   .setup(|app| {
+  ///     let window = tauri::Window::builder(app, "label")
+  ///       .title("Tauri")
+  ///       .inner_size(800., 600.)
+  ///       .build()?;
+  ///     Ok(())
+  ///   });
+  /// ```
+  ///
+  /// [the Webview2 issue]: https://github.com/tauri-apps/wry/issues/583
   #[cfg(feature = "unstable")]
   #[cfg_attr(docsrs, doc(cfg(feature = "unstable")))]
   pub fn builder<M: Manager<R>, L: Into<String>>(manager: &M, label: L) -> WindowBuilder<'_, R, M> {
@@ -1047,6 +1170,68 @@ impl<R: Runtime> Window<R> {
   }
 
   /// Adds a new webview as a child of this window.
+  ///
+  /// This is the multiwebview API: a single window can host any number of webviews,
+  /// each of them positioned and sized by you. It requires the `unstable` Cargo feature
+  /// and is only available on desktop.
+  ///
+  /// The webview is not resized or moved when the parent window is resized unless
+  /// auto resize is enabled, either at build time with
+  /// [`WebviewBuilder::auto_resize`](crate::webview::WebviewBuilder::auto_resize)
+  /// or later with [`Webview::set_auto_resize`].
+  ///
+  /// # Arguments
+  ///
+  /// * `webview_builder` - the [`WebviewBuilder`] defining the webview to create.
+  /// * `position` - position of the webview's top-left corner, relative to the top-left corner of the window's
+  ///   client area. Any type that converts into [`Position`] is accepted, so you can use either logical
+  ///   ([`LogicalPosition`](crate::LogicalPosition)) or physical ([`PhysicalPosition`]) units.
+  /// * `size` - the webview size, also either logical ([`LogicalSize`](crate::LogicalSize)) or physical
+  ///   ([`PhysicalSize`]) - any type that converts into [`Size`].
+  ///
+  /// # Known issues
+  ///
+  /// On Windows, this function deadlocks when used in a synchronous command or event handlers,
+  /// see [the Webview2 issue]. You should use `async` commands and separate threads when creating webviews.
+  ///
+  /// # Examples
+  ///
+  /// Splitting a window between two webviews that resize with it:
+  ///
+  /// ```
+  /// use tauri::{LogicalPosition, LogicalSize, WebviewUrl};
+  ///
+  /// tauri::Builder::default()
+  ///   .setup(|app| {
+  ///     let width = 800.;
+  ///     let height = 600.;
+  ///
+  ///     let window = tauri::Window::builder(app, "main")
+  ///       .inner_size(width, height)
+  ///       .build()?;
+  ///
+  ///     let _left = window.add_child(
+  ///       tauri::webview::WebviewBuilder::new("left", WebviewUrl::App(Default::default()))
+  ///         .auto_resize(),
+  ///       LogicalPosition::new(0., 0.),
+  ///       LogicalSize::new(width / 2., height),
+  ///     )?;
+  ///
+  ///     let _right = window.add_child(
+  ///       tauri::webview::WebviewBuilder::new(
+  ///         "right",
+  ///         WebviewUrl::External("https://tauri.app".parse().unwrap()),
+  ///       )
+  ///       .auto_resize(),
+  ///       LogicalPosition::new(width / 2., 0.),
+  ///       LogicalSize::new(width / 2., height),
+  ///     )?;
+  ///
+  ///     Ok(())
+  ///   });
+  /// ```
+  ///
+  /// [the Webview2 issue]: https://github.com/tauri-apps/wry/issues/583
   #[cfg(any(test, all(desktop, feature = "unstable")))]
   #[cfg_attr(docsrs, doc(cfg(all(desktop, feature = "unstable"))))]
   pub fn add_child<P: Into<Position>, S: Into<Size>>(
@@ -1075,13 +1260,19 @@ impl<R: Runtime> Window<R> {
       .webview
       .webviews_lock()
       .values()
-      .filter(|w| w.window_label() == self.label())
+      .filter(|w| w.window_ref().label() == self.label())
       .cloned()
       .collect()
   }
 
   pub(crate) fn is_webview_window(&self) -> bool {
-    self.webviews().iter().all(|w| w.label() == self.label())
+    self
+      .manager
+      .webview
+      .webviews_lock()
+      .values()
+      .filter(|w| w.window_ref().label() == self.label())
+      .all(|w| w.label() == self.label())
   }
 
   /// Runs the given closure on the main thread.
@@ -1245,7 +1436,7 @@ tauri::Builder::default()
     let prev_menu = self.menu_lock().take().map(|m| m.menu);
 
     // remove from the window
-    #[cfg_attr(target_os = "macos", allow(unused_variables))]
+    #[cfg(not(target_os = "macos"))]
     if let Some(menu) = &prev_menu {
       let window = self.clone();
       let menu = menu.clone();
@@ -1275,9 +1466,13 @@ tauri::Builder::default()
   }
 
   /// Hides the window menu.
+  ///
+  /// ## Platform-specific:
+  ///
+  /// - **macOS:** Unsupported.
   pub fn hide_menu(&self) -> crate::Result<()> {
     // remove from the window
-    #[cfg_attr(target_os = "macos", allow(unused_variables))]
+    #[cfg(not(target_os = "macos"))]
     if let Some(window_menu) = &*self.menu_lock() {
       let window = self.clone();
       let menu_ = window_menu.menu.clone();
@@ -1303,9 +1498,13 @@ tauri::Builder::default()
   }
 
   /// Shows the window menu.
+  ///
+  /// ## Platform-specific:
+  ///
+  /// - **macOS:** Unsupported.
   pub fn show_menu(&self) -> crate::Result<()> {
     // remove from the window
-    #[cfg_attr(target_os = "macos", allow(unused_variables))]
+    #[cfg(not(target_os = "macos"))]
     if let Some(window_menu) = &*self.menu_lock() {
       let window = self.clone();
       let menu_ = window_menu.menu.clone();
@@ -1331,9 +1530,13 @@ tauri::Builder::default()
   }
 
   /// Shows the window menu.
+  ///
+  /// ## Platform-specific:
+  ///
+  /// - **macOS:** Unsupported.
   pub fn is_menu_visible(&self) -> crate::Result<bool> {
     // remove from the window
-    #[cfg_attr(target_os = "macos", allow(unused_variables))]
+    #[cfg(not(target_os = "macos"))]
     if let Some(window_menu) = &*self.menu_lock() {
       let (tx, rx) = std::sync::mpsc::channel();
       let window = self.clone();
@@ -1619,6 +1822,22 @@ impl<R: Runtime> Window<R> {
     self.window.dispatcher.default_vbox().map_err(Into::into)
   }
 
+  /// Returns the name of the Android activity associated with this window.
+  #[cfg(target_os = "android")]
+  pub fn activity_name(&self) -> crate::Result<String> {
+    self.window.dispatcher.activity_name().map_err(Into::into)
+  }
+
+  /// Returns the identifier of the UIScene tied to this window.
+  #[cfg(target_os = "ios")]
+  pub fn scene_identifier(&self) -> crate::Result<String> {
+    self
+      .window
+      .dispatcher
+      .scene_identifier()
+      .map_err(Into::into)
+  }
+
   /// Returns the current window theme.
   ///
   /// ## Platform-specific
@@ -1642,6 +1861,190 @@ impl<R: Runtime> Window<R> {
   /// The coordinates can be negative if the top-left hand corner of the window is outside of the visible screen region.
   pub fn cursor_position(&self) -> crate::Result<PhysicalPosition<f64>> {
     self.app_handle.cursor_position()
+  }
+}
+
+/// Window setters and actions.
+impl<R: Runtime> Window<R> {
+  /// Determines if this window should be resizable.
+  /// When resizable is set to false, native window's maximize button is automatically disabled.
+  pub fn set_resizable(&self, resizable: bool) -> crate::Result<()> {
+    self
+      .window
+      .dispatcher
+      .set_resizable(resizable)
+      .map_err(Into::into)
+  }
+
+  /// Set this window's title.
+  pub fn set_title(&self, title: &str) -> crate::Result<()> {
+    self
+      .window
+      .dispatcher
+      .set_title(title.to_string())
+      .map_err(Into::into)
+  }
+
+  /// Enable or disable the window.
+  pub fn set_enabled(&self, enabled: bool) -> crate::Result<()> {
+    self
+      .window
+      .dispatcher
+      .set_enabled(enabled)
+      .map_err(Into::into)
+  }
+
+  /// Show this window.
+  pub fn show(&self) -> crate::Result<()> {
+    self.window.dispatcher.show().map_err(Into::into)
+  }
+
+  /// Hide this window.
+  pub fn hide(&self) -> crate::Result<()> {
+    self.window.dispatcher.hide().map_err(Into::into)
+  }
+
+  /// Closes this window. It emits [`crate::WindowEvent::CloseRequested`] first like a user-initiated close request so you can intercept it.
+  pub fn close(&self) -> crate::Result<()> {
+    self.window.dispatcher.close().map_err(Into::into)
+  }
+
+  /// Destroys this window. Similar to [`Self::close`] but does not emit any events and force close the window instead.
+  pub fn destroy(&self) -> crate::Result<()> {
+    self.window.dispatcher.destroy().map_err(Into::into)
+  }
+
+  /// Sets the window background color.
+  ///
+  /// ## Platform-specific:
+  ///
+  /// - **Windows:** alpha channel is ignored.
+  /// - **iOS / Android:** Unsupported.
+  pub fn set_background_color(&self, color: Option<Color>) -> crate::Result<()> {
+    self
+      .window
+      .dispatcher
+      .set_background_color(color)
+      .map_err(Into::into)
+  }
+
+  /// Prevents the window contents from being captured by other apps.
+  pub fn set_content_protected(&self, protected: bool) -> crate::Result<()> {
+    self
+      .window
+      .dispatcher
+      .set_content_protected(protected)
+      .map_err(Into::into)
+  }
+
+  /// Resizes this window.
+  pub fn set_size<S: Into<Size>>(&self, size: S) -> crate::Result<()> {
+    self
+      .window
+      .dispatcher
+      .set_size(size.into())
+      .map_err(Into::into)
+  }
+
+  /// Sets this window's minimum inner size.
+  pub fn set_min_size<S: Into<Size>>(&self, size: Option<S>) -> crate::Result<()> {
+    self
+      .window
+      .dispatcher
+      .set_min_size(size.map(|s| s.into()))
+      .map_err(Into::into)
+  }
+
+  /// Sets this window's maximum inner size.
+  pub fn set_max_size<S: Into<Size>>(&self, size: Option<S>) -> crate::Result<()> {
+    self
+      .window
+      .dispatcher
+      .set_max_size(size.map(|s| s.into()))
+      .map_err(Into::into)
+  }
+
+  /// Sets this window's minimum inner width.
+  pub fn set_size_constraints(
+    &self,
+    constraints: tauri_runtime::window::WindowSizeConstraints,
+  ) -> crate::Result<()> {
+    self
+      .window
+      .dispatcher
+      .set_size_constraints(constraints)
+      .map_err(Into::into)
+  }
+
+  /// Sets this window's position.
+  pub fn set_position<Pos: Into<Position>>(&self, position: Pos) -> crate::Result<()> {
+    self
+      .window
+      .dispatcher
+      .set_position(position.into())
+      .map_err(Into::into)
+  }
+
+  /// Bring the window to front and focus.
+  pub fn set_focus(&self) -> crate::Result<()> {
+    self.window.dispatcher.set_focus().map_err(Into::into)
+  }
+
+  /// Sets whether the window can be focused.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **macOS**: If the window is already focused, it is not possible to unfocus it after calling `set_focusable(false)`.
+  ///   In this case, you might consider calling [`Window::set_focus`] but it will move the window to the back i.e. at the bottom in terms of z-order.
+  pub fn set_focusable(&self, focusable: bool) -> crate::Result<()> {
+    self
+      .window
+      .dispatcher
+      .set_focusable(focusable)
+      .map_err(Into::into)
+  }
+
+  /// Sets the theme for this window.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **Linux / macOS**: Theme is app-wide and not specific to this window.
+  /// - **iOS / Android:** Unsupported.
+  pub fn set_theme(&self, theme: Option<Theme>) -> crate::Result<()> {
+    self
+      .window
+      .dispatcher
+      .set_theme(theme)
+      .map_err(Into::<crate::Error>::into)?;
+    #[cfg(windows)]
+    if let (Some(menu), Ok(hwnd)) = (self.menu(), self.hwnd()) {
+      let raw_hwnd = hwnd.0 as isize;
+      self.run_on_main_thread(move || {
+        let _ = unsafe {
+          menu.inner().set_theme_for_hwnd(
+            raw_hwnd,
+            theme
+              .map(crate::menu::map_to_menu_theme)
+              .unwrap_or(muda::MenuTheme::Auto),
+          )
+        };
+      })?;
+    };
+    Ok(())
+  }
+
+  /// Sets the taskbar badge count. Using `0` or `None` will remove the badge
+  ///
+  /// ## Platform-specific
+  /// - **Windows:** Unsupported, use [`Window::set_overlay_icon`] instead.
+  /// - **iOS:** Sets the app icon badge. The value is clamped to the `i32` range.
+  /// - **Android:** Unsupported.
+  pub fn set_badge_count(&self, count: Option<i64>) -> crate::Result<()> {
+    self
+      .window
+      .dispatcher
+      .set_badge_count(count, Some(format!("{}.desktop", self.package_info().name)))
+      .map_err(Into::into)
   }
 }
 
@@ -1672,16 +2075,6 @@ impl<R: Runtime> Window<R> {
       .window
       .dispatcher
       .request_user_attention(request_type)
-      .map_err(Into::into)
-  }
-
-  /// Determines if this window should be resizable.
-  /// When resizable is set to false, native window's maximize button is automatically disabled.
-  pub fn set_resizable(&self, resizable: bool) -> crate::Result<()> {
-    self
-      .window
-      .dispatcher
-      .set_resizable(resizable)
       .map_err(Into::into)
   }
 
@@ -1728,24 +2121,6 @@ impl<R: Runtime> Window<R> {
       .map_err(Into::into)
   }
 
-  /// Set this window's title.
-  pub fn set_title(&self, title: &str) -> crate::Result<()> {
-    self
-      .window
-      .dispatcher
-      .set_title(title.to_string())
-      .map_err(Into::into)
-  }
-
-  /// Enable or disable the window.
-  pub fn set_enabled(&self, enabled: bool) -> crate::Result<()> {
-    self
-      .window
-      .dispatcher
-      .set_enabled(enabled)
-      .map_err(Into::into)
-  }
-
   /// Maximizes this window.
   pub fn maximize(&self) -> crate::Result<()> {
     self.window.dispatcher.maximize().map_err(Into::into)
@@ -1764,26 +2139,6 @@ impl<R: Runtime> Window<R> {
   /// Un-minimizes this window.
   pub fn unminimize(&self) -> crate::Result<()> {
     self.window.dispatcher.unminimize().map_err(Into::into)
-  }
-
-  /// Show this window.
-  pub fn show(&self) -> crate::Result<()> {
-    self.window.dispatcher.show().map_err(Into::into)
-  }
-
-  /// Hide this window.
-  pub fn hide(&self) -> crate::Result<()> {
-    self.window.dispatcher.hide().map_err(Into::into)
-  }
-
-  /// Closes this window. It emits [`crate::RunEvent::CloseRequested`] first like a user-initiated close request so you can intercept it.
-  pub fn close(&self) -> crate::Result<()> {
-    self.window.dispatcher.close().map_err(Into::into)
-  }
-
-  /// Destroys this window. Similar to [`Self::close`] but does not emit any events and force close the window instead.
-  pub fn destroy(&self) -> crate::Result<()> {
-    self.window.dispatcher.destroy().map_err(Into::into)
   }
 
   /// Determines if this window should be [decorated].
@@ -1888,77 +2243,6 @@ tauri::Builder::default()
       .map_err(Into::into)
   }
 
-  /// Sets the window background color.
-  ///
-  /// ## Platform-specific:
-  ///
-  /// - **Windows:** alpha channel is ignored.
-  /// - **iOS / Android:** Unsupported.
-  pub fn set_background_color(&self, color: Option<Color>) -> crate::Result<()> {
-    self
-      .window
-      .dispatcher
-      .set_background_color(color)
-      .map_err(Into::into)
-  }
-
-  /// Prevents the window contents from being captured by other apps.
-  pub fn set_content_protected(&self, protected: bool) -> crate::Result<()> {
-    self
-      .window
-      .dispatcher
-      .set_content_protected(protected)
-      .map_err(Into::into)
-  }
-
-  /// Resizes this window.
-  pub fn set_size<S: Into<Size>>(&self, size: S) -> crate::Result<()> {
-    self
-      .window
-      .dispatcher
-      .set_size(size.into())
-      .map_err(Into::into)
-  }
-
-  /// Sets this window's minimum inner size.
-  pub fn set_min_size<S: Into<Size>>(&self, size: Option<S>) -> crate::Result<()> {
-    self
-      .window
-      .dispatcher
-      .set_min_size(size.map(|s| s.into()))
-      .map_err(Into::into)
-  }
-
-  /// Sets this window's maximum inner size.
-  pub fn set_max_size<S: Into<Size>>(&self, size: Option<S>) -> crate::Result<()> {
-    self
-      .window
-      .dispatcher
-      .set_max_size(size.map(|s| s.into()))
-      .map_err(Into::into)
-  }
-
-  /// Sets this window's minimum inner width.
-  pub fn set_size_constraints(
-    &self,
-    constraints: tauri_runtime::window::WindowSizeConstraints,
-  ) -> crate::Result<()> {
-    self
-      .window
-      .dispatcher
-      .set_size_constraints(constraints)
-      .map_err(Into::into)
-  }
-
-  /// Sets this window's position.
-  pub fn set_position<Pos: Into<Position>>(&self, position: Pos) -> crate::Result<()> {
-    self
-      .window
-      .dispatcher
-      .set_position(position.into())
-      .map_err(Into::into)
-  }
-
   /// Determines if this window should be fullscreen.
   pub fn set_fullscreen(&self, fullscreen: bool) -> crate::Result<()> {
     self
@@ -1968,44 +2252,62 @@ tauri::Builder::default()
       .map_err(Into::into)
   }
 
-  /// Toggles a fullscreen mode that doesn’t require a new macOS space. Returns a boolean indicating whether the transition was successful (this won’t work if the window was already in the native fullscreen).
+  /// Sets the window as fullscreen on the monitor that contains the given physical position,
+  /// such as a [`Monitor::position`](crate::Monitor::position).
   ///
-  /// This is how fullscreen used to work on macOS in versions before Lion. And allows the user to have a fullscreen window without using another space or taking control over the entire monitor.
-  #[cfg(target_os = "macos")]
-  pub fn set_simple_fullscreen(&self, enable: bool) -> crate::Result<()> {
+  /// Does nothing if no monitor contains the position.
+  ///
+  /// # Examples
+  ///
+  #[cfg_attr(
+    feature = "unstable",
+    doc = r####"
+```rust,no_run
+use tauri::Manager;
+tauri::Builder::default()
+  .setup(|app| {
+    let window = app.get_window("main").unwrap();
+    if let Some(monitor) = window.available_monitors()?.into_iter().nth(1) {
+      let position = monitor.position();
+      window.set_fullscreen_on_monitor(tauri::PhysicalPosition::new(
+        position.x as f64,
+        position.y as f64,
+      ))?;
+    }
+    Ok(())
+  });
+```
+  "####
+  )]
+  pub fn set_fullscreen_on_monitor(&self, position: PhysicalPosition<f64>) -> crate::Result<()> {
     self
       .window
       .dispatcher
-      .set_simple_fullscreen(enable)
+      .set_fullscreen_on_monitor(position)
       .map_err(Into::into)
   }
 
-  /// On macOS, Toggles a fullscreen mode that doesn’t require a new macOS space. Returns a boolean indicating whether the transition was successful (this won’t work if the window was already in the native fullscreen).
-  /// This is how fullscreen used to work on macOS in versions before Lion. And allows the user to have a fullscreen window without using another space or taking control over the entire monitor.
+  /// Toggles a fullscreen mode that doesn't require a new macOS space.
+  /// Returns a boolean indicating whether the transition was successful (this won't work if the window was already in the native fullscreen).
   ///
-  /// On other platforms, this is the same as [`Window#method.set_fullscreen`].
-  #[cfg(not(target_os = "macos"))]
-  pub fn set_simple_fullscreen(&self, fullscreen: bool) -> crate::Result<()> {
-    self.set_fullscreen(fullscreen)
-  }
-
-  /// Bring the window to front and focus.
-  pub fn set_focus(&self) -> crate::Result<()> {
-    self.window.dispatcher.set_focus().map_err(Into::into)
-  }
-
-  /// Sets whether the window can be focused.
+  /// This is how fullscreen used to work on macOS in versions before Lion.
+  /// And allows the user to have a fullscreen window without using another space or taking control over the entire monitor.
   ///
   /// ## Platform-specific
   ///
-  /// - **macOS**: If the window is already focused, it is not possible to unfocus it after calling `set_focusable(false)`.
-  ///   In this case, you might consider calling [`Window::set_focus`] but it will move the window to the back i.e. at the bottom in terms of z-order.
-  pub fn set_focusable(&self, focusable: bool) -> crate::Result<()> {
-    self
-      .window
-      .dispatcher
-      .set_focusable(focusable)
-      .map_err(Into::into)
+  /// - **macOS:** Uses native simple fullscreen mode.
+  /// - **Other platforms:** Falls back to [`Self::set_fullscreen`].
+  pub fn set_simple_fullscreen(&self, enable: bool) -> crate::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+      self
+        .window
+        .dispatcher
+        .set_simple_fullscreen(enable)
+        .map_err(Into::into)
+    }
+    #[cfg(not(target_os = "macos"))]
+    self.set_fullscreen(enable)
   }
 
   /// Sets this window' icon.
@@ -2121,20 +2423,6 @@ tauri::Builder::default()
       .map_err(Into::into)
   }
 
-  /// Sets the taskbar badge count. Using `0` or `None` will remove the badge
-  ///
-  /// ## Platform-specific
-  /// - **Windows:** Unsupported, use [`Window::set_overlay_icon`] instead.
-  /// - **iOS:** iOS expects i32, the value will be clamped to i32::MIN, i32::MAX.
-  /// - **Android:** Unsupported.
-  pub fn set_badge_count(&self, count: Option<i64>) -> crate::Result<()> {
-    self
-      .window
-      .dispatcher
-      .set_badge_count(count, Some(format!("{}.desktop", self.package_info().name)))
-      .map_err(Into::into)
-  }
-
   /// Sets the taskbar badge label **macOS only**. Using `None` will remove the badge
   #[cfg(target_os = "macos")]
   #[cfg_attr(docsrs, doc(cfg(target_os = "macos")))]
@@ -2172,35 +2460,6 @@ tauri::Builder::default()
       .dispatcher
       .set_title_bar_style(style)
       .map_err(Into::into)
-  }
-
-  /// Sets the theme for this window.
-  ///
-  /// ## Platform-specific
-  ///
-  /// - **Linux / macOS**: Theme is app-wide and not specific to this window.
-  /// - **iOS / Android:** Unsupported.
-  pub fn set_theme(&self, theme: Option<Theme>) -> crate::Result<()> {
-    self
-      .window
-      .dispatcher
-      .set_theme(theme)
-      .map_err(Into::<crate::Error>::into)?;
-    #[cfg(windows)]
-    if let (Some(menu), Ok(hwnd)) = (self.menu(), self.hwnd()) {
-      let raw_hwnd = hwnd.0 as isize;
-      self.run_on_main_thread(move || {
-        let _ = unsafe {
-          menu.inner().set_theme_for_hwnd(
-            raw_hwnd,
-            theme
-              .map(crate::menu::map_to_menu_theme)
-              .unwrap_or(muda::MenuTheme::Auto),
-          )
-        };
-      })?;
-    };
-    Ok(())
   }
 }
 
@@ -2347,6 +2606,12 @@ impl EffectsBuilder {
   /// Sets `color` field fo the [`WindowEffectsConfig`] **Windows Only**
   pub fn color(mut self, color: Color) -> Self {
     self.0.color = Some(color);
+    self
+  }
+
+  /// Sets `interactive` field for the [`WindowEffectsConfig`] **macOS 27.0+ Only**
+  pub fn interactive(mut self, interactive: bool) -> Self {
+    self.0.interactive = interactive;
     self
   }
 

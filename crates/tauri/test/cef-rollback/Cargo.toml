@@ -19,3 +19,6 @@ tauri-runtime-cef = { workspace = true, default-features = true }
 
 [dev-dependencies]
 tempfile = "3"
+
+[lints]
+workspace = true

@@ -171,7 +171,7 @@ fn color_to_argb(color: Color) -> u32 {
 /// - `allow_link_preview`: Chromium has no link previews, so there is nothing
 ///   to allow or forbid.
 ///
-/// `data_store_identifier` *is* served, as its own request context cache path,
+/// `profile_identifier` (and the deprecated `data_store_identifier`) *is* served, as its own request context cache path,
 /// the same way `data_directory` is (see `request_context`).
 ///
 /// `proxy_url` is handled separately via the request context preference,
@@ -884,9 +884,7 @@ impl<T: UserEvent> WinitCefApp<T> {
     let (init_done, on_initialized) = request_context::deferred_init_continuation({
       let scheme_registry = scheme_registry.clone();
       let uri_scheme_protocols = uri_scheme_protocols.clone();
-      let initialization_scripts = initialization_scripts.clone();
       let custom_protocol_scheme = custom_protocol_scheme.clone();
-      let custom_scheme_domain_names = custom_scheme_domain_names.clone();
       let label = pending.label.clone();
       move |mut request_context| {
         request_context::apply_theme_scheme(request_context.as_ref(), theme);

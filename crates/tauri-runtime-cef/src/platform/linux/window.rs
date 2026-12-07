@@ -80,14 +80,12 @@ impl CefX11Host {
     });
 
     if let Some(surface) = gtk_window.surface() {
-      let gtk_window = gtk_window.clone();
-      let layout_webview_area = webview_area.clone();
       let layout_geometry = geometry.clone();
       surface.connect_layout(move |surface, _, _| {
         let size = set_cef_container_bounds(
           xid,
           &gtk_window,
-          &layout_webview_area,
+          &webview_area,
           surface.scale_factor().max(1) as f64,
         );
         if layout_geometry.size.replace(size) != size {

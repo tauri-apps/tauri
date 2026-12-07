@@ -30,14 +30,12 @@ harness = false
 tauri = { workspace = true, features = ["gtk4"] }
 tauri-macros = { workspace = true }
 base64 = "0.22"
-cef = { version = "=154.5.0", features = ["build-util", "linux-x11"] }
+cef = { version = "=156.6.0", features = ["build-util", "linux-x11"] }
 # Not actually used directly, just locking it.
-cef-dll-sys = { version = "=154.5.0", default-features = false }
+cef-dll-sys = { version = "=156.6.0", default-features = false }
 dirs = "6"
 dioxus-debug-cell = "0.1"
 http = "1"
-kuchiki = { package = "kuchikiki", version = "0.8.8-speedreader" }
-html5ever = "0.29"
 log = "0.4.21"
 raw-window-handle = "0.6"
 serde = { version = "1", features = ["derive"] }
@@ -131,3 +129,6 @@ default = []
 devtools = ["tauri-runtime/devtools", "tauri/devtools"]
 # exposes the extension traits for `tauri::webview::WebviewBuilder`
 unstable = ["tauri/unstable"]
+
+[lints]
+workspace = true

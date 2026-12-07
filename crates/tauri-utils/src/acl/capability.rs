@@ -238,11 +238,15 @@ pub struct CapabilityRemote {
   /// With the `url-pattern` Cargo feature enabled, they follow the
   /// [URLPattern standard](https://urlpattern.spec.whatwg.org/).
   ///
+  /// See [`crate::url::UrlScope`] for more about the syntax.
+  ///
   /// ## Examples
   ///
+  /// In glob mode:
+  ///
   /// - "https://*.mydomain.dev": allows subdomains of mydomain.dev
-  /// - "https://mydomain.dev/api/*": allows paths such as https://mydomain.dev/api/status
-  /// - "https://mydomain.dev/api/**": allows nested subpaths in glob mode
+  /// - "https://mydomain.dev/api/*": allows paths such as https://mydomain.dev/api/status but not https://mydomain.dev/api/status/some
+  /// - "https://mydomain.dev/api/**": allows any subpath of mydomain.dev/api
   pub urls: Vec<String>,
 }
 

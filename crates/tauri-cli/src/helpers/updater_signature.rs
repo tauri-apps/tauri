@@ -4,7 +4,7 @@
 
 use base64::Engine;
 use minisign::{
-  KeyPair as KP, PublicKey, PublicKeyBox, SecretKey, SecretKeyBox, SignatureBox, sign,
+  KeyPair as KP, PublicKey, PublicKeyBox, SecretKey, SecretKeyBox, SignatureBox, sign, verify,
 };
 use std::{
   fs::{self, File, OpenOptions},
@@ -179,6 +179,43 @@ where
       .fs_context("failed to canonicalize signature file", &signature_path)?,
     signature_box,
   ))
+}
+
+/// Verify `bin_path` against a Tauri updater signature.
+///
+/// `signature_path` is the base64-encoded minisign signature written by [`sign_file`], which is
+/// the same text stored in an updater manifest's `signature` field. `public_key` is the decoded
+/// key produced by [`pub_key`] from the base64 string `signer generate` prints.
+pub fn verify_file<P, Q>(
+  public_key: &PublicKey,
+  bin_path: P,
+  signature_path: Q,
+) -> crate::Result<()>
+where
+  P: AsRef<Path>,
+  Q: AsRef<Path>,
+{
+  let bin_path = bin_path.as_ref();
+  let signature_path = signature_path.as_ref();
+
+  let encoded_signature = fs::read_to_string(signature_path).fs_context(
+    "failed to read signature file",
+    signature_path.to_path_buf(),
+  )?;
+  let signature =
+    decode_key(encoded_signature.trim()).context("failed to decode base64 signature")?;
+  let signature_box = SignatureBox::from_string(&signature).context("failed to parse signature")?;
+
+  let data_reader = open_data_file(bin_path)?;
+  // quiet, do not copy the payload to stdout, and accept legacy signatures like the updater
+  verify(public_key, &signature_box, data_reader, true, false, true).with_context(|| {
+    format!(
+      "signature for {} is not valid for the given public key",
+      bin_path.display()
+    )
+  })?;
+
+  Ok(())
 }
 
 /// Gets the updater secret key from the given private key and password.

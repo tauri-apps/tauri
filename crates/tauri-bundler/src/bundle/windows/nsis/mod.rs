@@ -568,6 +568,15 @@ fn build_nsis_app_installer(
     ),
   );
 
+  data.insert(
+    "show_version_in_caption",
+    to_json(
+      nsis
+        .map(|nsis| nsis.show_version_in_caption)
+        .unwrap_or(false),
+    ),
+  );
+
   let custom_language_files = nsis.and_then(|nsis| nsis.custom_language_files.clone());
 
   let mut language_files_paths = Vec::new();
@@ -1166,8 +1175,9 @@ mod tests {
     OnlyUninstallerHeader,
   }
 
-  /// Whether a configuration sets a homepage, a license, a start menu folder, a
-  /// file association, a deep link protocol, a second binary and a resource.
+  /// Whether a configuration sets a homepage, a license, a start menu folder, the
+  /// version in the caption, a file association, a deep link protocol, a second
+  /// binary and a resource.
   ///
   /// Where the resource lands matters on its own: the uninstaller removes the
   /// directories of a resource that is in one, and the template drops the last
@@ -1512,6 +1522,7 @@ mod tests {
         display_language_selector: configuration.display_language_selector,
         languages: configuration.all_languages.then(all_languages),
         start_menu_folder: optional_content.then(|| "Tauri Tests".to_string()),
+        show_version_in_caption: optional_content,
         installer_hooks,
         installer_icon: all_but_uninstaller_header.then(|| image("icon.ico", ICON)),
         header_image: all_but_uninstaller_header.then(|| image("header.bmp", BITMAP)),

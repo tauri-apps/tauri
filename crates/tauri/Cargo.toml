@@ -82,7 +82,7 @@ muda = { version = "0.22", default-features = false, features = [
   "serde",
   "gtk3",
 ] }
-tray-icon = { version = "0.27", default-features = false, features = [
+tray-icon = { version = "0.28", default-features = false, features = [
   "serde",
   "libappindicator",
 ], optional = true }
@@ -90,6 +90,7 @@ tray-icon = { version = "0.27", default-features = false, features = [
 # linux
 [target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))'.dependencies]
 gtk = { version = "0.19", features = ["v3_24"] }
+gdkwayland-sys = "0.19"
 webkit2gtk = { version = "3", features = ["v2_40"], optional = true }
 
 # darwin

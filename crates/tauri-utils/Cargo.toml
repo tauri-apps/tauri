@@ -48,10 +48,10 @@ cargo_metadata = { version = "0.23", optional = true }
 serde-untagged = "0.1"
 uuid = { version = "1", features = ["serde"] }
 http = "1"
-plist = "1"
 
 [target."cfg(target_os = \"macos\")".dependencies]
 swift-rs = { version = "1.0.9", optional = true, features = ["build"] }
+plist = "1"
 
 [dev-dependencies]
 getrandom = { version = "0.3", features = ["std"] }

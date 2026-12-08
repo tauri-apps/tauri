@@ -129,6 +129,8 @@ windows = { version = "0.62", features = [
 # mobile
 [target.'cfg(any(target_os = "android", all(target_vendor = "apple", not(target_os = "macos"))))'.dependencies]
 heck = "0.5"
+
+# dev server proxy
 bytes = { version = "1", features = ["serde"] }
 reqwest = { version = "0.13", default-features = false, features = [
   "json",

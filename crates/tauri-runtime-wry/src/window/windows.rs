@@ -42,27 +42,4 @@ impl super::WindowExt for tao::window::Window {
       self.set_outer_position(new_pos);
     }
   }
-
-  fn draw_surface(
-    &self,
-    surface: &mut softbuffer::Surface<
-      std::sync::Arc<tao::window::Window>,
-      std::sync::Arc<tao::window::Window>,
-    >,
-    background_color: Option<tao::window::RGBA>,
-  ) {
-    let size = self.inner_size();
-    if let (Some(width), Some(height)) = (
-      std::num::NonZeroU32::new(size.width),
-      std::num::NonZeroU32::new(size.height),
-    ) {
-      surface.resize(width, height).unwrap();
-      let mut buffer = surface.buffer_mut().unwrap();
-      let color = background_color
-        .map(|(r, g, b, _)| (b as u32) | ((g as u32) << 8) | ((r as u32) << 16))
-        .unwrap_or(0);
-      buffer.fill(color);
-      let _ = buffer.present();
-    }
-  }
 }

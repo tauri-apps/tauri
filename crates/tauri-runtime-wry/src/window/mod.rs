@@ -47,17 +47,6 @@ pub trait WindowExt {
   ///
   /// - **Android / iOS**: Unsupported.
   fn center(&self) {}
-
-  /// Clears the window surface. i.e make it transparent.
-  #[cfg(windows)]
-  fn draw_surface(
-    &self,
-    surface: &mut softbuffer::Surface<
-      std::sync::Arc<tao::window::Window>,
-      std::sync::Arc<tao::window::Window>,
-    >,
-    background_color: Option<tao::window::RGBA>,
-  );
 }
 
 #[cfg(mobile)]

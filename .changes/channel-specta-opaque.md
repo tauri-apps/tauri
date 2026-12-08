@@ -2,8 +2,8 @@
 "tauri": "major:breaking"
 ---
 
-Represent the synthetic `TAURI_CHANNEL` Specta type with a sealed, opaque body instead of a struct. The named type still carries `TSend` as a generic so binding generators can render `Channel<TSend>`, but the body is a private opaque marker that cannot be named or constructed outside Tauri.
+Represent the synthetic `TAURI_CHANNEL`, `TAURI_REQUEST` and `TAURI_RESPONSE` Specta types with sealed, opaque bodies instead of structs. Each body is a distinct private opaque marker that cannot be named or constructed outside Tauri. The named types are unchanged: `TAURI_CHANNEL` still carries `TSend` as a generic so binding generators can render `Channel<TSend>`.
 
-This aligns `Channel` with how `ipc::Request` and `ipc::Response` are implemented. At the time we added `impl Type for Channel`, opaque types didn't exist hence we didn't use them.
+At the time we added these impls, opaque types didn't exist hence we didn't use them.
 
 The minimum `specta` version is now `2.0.0-rc.28`, so opaque references are always available.

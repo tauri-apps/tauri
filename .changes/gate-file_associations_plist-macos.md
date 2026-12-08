@@ -2,4 +2,4 @@
 "tauri-utils": "minor:breaking"
 ---
 
-Gated `file_associations_plist` behind macos
+**Breaking Change:** Gated `file_associations_plist` behind macos

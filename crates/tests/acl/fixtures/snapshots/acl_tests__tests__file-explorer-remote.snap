@@ -9,7 +9,71 @@ Resolved {
             ResolvedCommand {
                 context: Remote {
                     url: UrlScope(
-                        "https://tauri.app",
+                        GlobUrlPattern {
+                            pattern: Pattern {
+                                original: "https://tauri.app/**",
+                                tokens: [
+                                    Char(
+                                        'h',
+                                    ),
+                                    Char(
+                                        't',
+                                    ),
+                                    Char(
+                                        't',
+                                    ),
+                                    Char(
+                                        'p',
+                                    ),
+                                    Char(
+                                        's',
+                                    ),
+                                    Char(
+                                        ':',
+                                    ),
+                                    Char(
+                                        '/',
+                                    ),
+                                    Char(
+                                        '/',
+                                    ),
+                                    Char(
+                                        't',
+                                    ),
+                                    Char(
+                                        'a',
+                                    ),
+                                    Char(
+                                        'u',
+                                    ),
+                                    Char(
+                                        'r',
+                                    ),
+                                    Char(
+                                        'i',
+                                    ),
+                                    Char(
+                                        '.',
+                                    ),
+                                    Char(
+                                        'a',
+                                    ),
+                                    Char(
+                                        'p',
+                                    ),
+                                    Char(
+                                        'p',
+                                    ),
+                                    Char(
+                                        '/',
+                                    ),
+                                    AnyRecursiveSequence,
+                                ],
+                                is_recursive: true,
+                                has_metachars: true,
+                            },
+                            raw: "https://tauri.app",
+                        },
                     ),
                 },
                 windows: [
@@ -41,7 +105,71 @@ Resolved {
             ResolvedCommand {
                 context: Remote {
                     url: UrlScope(
-                        "https://tauri.app",
+                        GlobUrlPattern {
+                            pattern: Pattern {
+                                original: "https://tauri.app/**",
+                                tokens: [
+                                    Char(
+                                        'h',
+                                    ),
+                                    Char(
+                                        't',
+                                    ),
+                                    Char(
+                                        't',
+                                    ),
+                                    Char(
+                                        'p',
+                                    ),
+                                    Char(
+                                        's',
+                                    ),
+                                    Char(
+                                        ':',
+                                    ),
+                                    Char(
+                                        '/',
+                                    ),
+                                    Char(
+                                        '/',
+                                    ),
+                                    Char(
+                                        't',
+                                    ),
+                                    Char(
+                                        'a',
+                                    ),
+                                    Char(
+                                        'u',
+                                    ),
+                                    Char(
+                                        'r',
+                                    ),
+                                    Char(
+                                        'i',
+                                    ),
+                                    Char(
+                                        '.',
+                                    ),
+                                    Char(
+                                        'a',
+                                    ),
+                                    Char(
+                                        'p',
+                                    ),
+                                    Char(
+                                        'p',
+                                    ),
+                                    Char(
+                                        '/',
+                                    ),
+                                    AnyRecursiveSequence,
+                                ],
+                                is_recursive: true,
+                                has_metachars: true,
+                            },
+                            raw: "https://tauri.app",
+                        },
                     ),
                 },
                 windows: [

@@ -4,7 +4,9 @@
 
 //! URL helpers.
 
-use std::{str::FromStr, sync::Arc};
+use std::str::FromStr;
+#[cfg(feature = "url-pattern")]
+use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use url::Url;
@@ -143,11 +145,12 @@ impl GlobUrlPattern {
   }
 }
 
-/// UrlPattern to match URLs.
+/// URL pattern to match URLs using the URLPattern standard.
+#[cfg(feature = "url-pattern")]
 #[derive(Debug, Clone)]
 pub struct UrlPattern(Arc<urlpattern::UrlPattern>, String);
 
-#[cfg(feature = "schema")]
+#[cfg(all(feature = "url-pattern", feature = "schema"))]
 impl schemars::JsonSchema for UrlPattern {
   fn schema_name() -> std::borrow::Cow<'static, str> {
     "UrlPattern".into()
@@ -158,6 +161,7 @@ impl schemars::JsonSchema for UrlPattern {
   }
 }
 
+#[cfg(feature = "url-pattern")]
 impl Serialize for UrlPattern {
   fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
   where
@@ -167,6 +171,7 @@ impl Serialize for UrlPattern {
   }
 }
 
+#[cfg(feature = "url-pattern")]
 impl<'de> Deserialize<'de> for UrlPattern {
   fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
   where
@@ -178,6 +183,7 @@ impl<'de> Deserialize<'de> for UrlPattern {
   }
 }
 
+#[cfg(feature = "url-pattern")]
 impl FromStr for UrlPattern {
   type Err = urlpattern::quirks::Error;
 
@@ -202,6 +208,7 @@ impl FromStr for UrlPattern {
   }
 }
 
+#[cfg(feature = "url-pattern")]
 impl UrlPattern {
   #[doc(hidden)]
   pub fn as_str(&self) -> &str {
@@ -217,6 +224,7 @@ impl UrlPattern {
   }
 }
 
+#[cfg(feature = "url-pattern")]
 impl PartialEq for UrlPattern {
   fn eq(&self, other: &Self) -> bool {
     self.0.protocol() == other.0.protocol()
@@ -230,12 +238,15 @@ impl PartialEq for UrlPattern {
   }
 }
 
+#[cfg(feature = "url-pattern")]
 impl Eq for UrlPattern {}
 
 #[cfg(test)]
 mod tests {
+  #[cfg(feature = "url-pattern")]
   use super::UrlPattern;
 
+  #[cfg(feature = "url-pattern")]
   #[test]
   fn url_pattern_serde() {
     let patterns: Vec<UrlPattern> =
@@ -249,6 +260,7 @@ mod tests {
     assert_eq!(patterns, roundtrip);
   }
 
+  #[cfg(feature = "url-pattern")]
   #[test]
   fn url_pattern_error() {
     let err = serde_json::from_str::<UrlPattern>(r#""https://tauri.app/(a""#)
@@ -260,6 +272,7 @@ mod tests {
     );
   }
 
+  #[cfg(feature = "url-pattern")]
   #[test]
   fn url_pattern_host_wildcard_does_not_cross_path() {
     let pattern: UrlPattern = "https://*.tauri.app/*".parse().unwrap();
@@ -268,6 +281,7 @@ mod tests {
     assert!(!pattern.test(&"https://api.tauri.app.evil.com/".parse().unwrap()));
   }
 
+  #[cfg(feature = "url-pattern")]
   #[test]
   fn url_pattern_origin_only() {
     let pattern: UrlPattern = "https://tauri.app".parse().unwrap();
@@ -276,6 +290,7 @@ mod tests {
     assert!(!pattern.test(&"https://tauri.app.evil.com/".parse().unwrap()));
   }
 
+  #[cfg(feature = "url-pattern")]
   #[test]
   fn url_pattern_domain_wildcard() {
     let pattern: UrlPattern = "http://*".parse().unwrap();
@@ -296,6 +311,7 @@ mod tests {
     assert!(!pattern.test(&"http://localhost/path?q=1".parse().unwrap()));
   }
 
+  #[cfg(feature = "url-pattern")]
   #[test]
   fn url_pattern_path_wildcard() {
     let pattern: UrlPattern = "http://localhost/*".parse().unwrap();
@@ -303,6 +319,7 @@ mod tests {
     assert!(pattern.test(&"http://localhost/path?q=1".parse().unwrap()));
   }
 
+  #[cfg(feature = "url-pattern")]
   #[test]
   fn url_pattern_scheme_wildcard() {
     let pattern: UrlPattern = "*://localhost".parse().unwrap();

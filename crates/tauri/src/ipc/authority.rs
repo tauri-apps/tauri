@@ -105,9 +105,7 @@ impl Origin {
   fn matches(&self, context: &ExecutionContext) -> bool {
     match (self, context) {
       (Self::Local, ExecutionContext::Local) => true,
-      (Self::Remote { url }, ExecutionContext::Remote { url: url_pattern }) => {
-        url_pattern.test(url)
-      }
+      (Self::Remote { url }, ExecutionContext::Remote { url: scope }) => scope.test(url),
       _ => false,
     }
   }

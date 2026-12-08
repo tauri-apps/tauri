@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
+use std::{borrow::Cow, sync::Arc};
+
+#[cfg(all(dev, mobile))]
 use std::{
-  borrow::Cow,
   collections::HashMap,
-  sync::{Arc, Mutex, OnceLock},
+  sync::{Mutex, OnceLock},
 };
 
 use http::{Request, Response as HttpResponse, StatusCode, header::CONTENT_TYPE};
@@ -13,10 +15,11 @@ use tauri_utils::config::HeaderAddition;
 
 use crate::{
   Runtime,
-  manager::{AppManager, webview::PROXY_DEV_SERVER},
+  manager::AppManager,
   webview::{UriSchemeProtocolHandler, WebResourceRequestHandler},
 };
 
+#[cfg(all(dev, mobile))]
 #[derive(Clone)]
 struct CachedResponse {
   status: http::StatusCode,
@@ -29,62 +32,69 @@ pub fn get<R: Runtime>(
   window_origin: String,
   web_resource_request_handler: Option<Box<WebResourceRequestHandler>>,
 ) -> UriSchemeProtocolHandler {
-  let use_https = window_origin.starts_with("https");
-  let url = {
+  #[cfg(all(dev, mobile))]
+  let (url, client, response_cache) = {
+    let use_https = window_origin.starts_with("https");
     let mut url = manager.get_app_url(use_https).as_str().to_string();
     if url.ends_with('/') {
       url.pop();
     }
-    url
-  };
 
-  #[allow(unused_mut)]
-  let mut client_builder = reqwest::ClientBuilder::new();
-  if use_https {
-    #[cfg(feature = "rustls-tls")]
-    if rustls::crypto::CryptoProvider::get_default().is_none() {
-      let _ = rustls::crypto::ring::default_provider().install_default();
-    }
-
-    // we can't load env vars at runtime, gotta embed them in the lib
-    #[allow(unused_variables)]
-    if let Some(cert_pem) = option_env!("TAURI_DEV_ROOT_CERTIFICATE") {
-      #[cfg(any(
-        feature = "native-tls",
-        feature = "native-tls-vendored",
-        feature = "rustls-tls"
-      ))]
-      {
-        log::info!("adding dev server root certificate");
-        let certificate = reqwest::Certificate::from_pem(cert_pem.as_bytes())
-          .expect("failed to parse TAURI_DEV_ROOT_CERTIFICATE");
-        client_builder = client_builder.tls_certs_merge([certificate]);
+    #[allow(unused_mut)]
+    let mut client_builder = reqwest::ClientBuilder::new();
+    if use_https {
+      #[cfg(feature = "rustls-tls")]
+      if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
       }
 
-      #[cfg(not(any(
-        feature = "native-tls",
-        feature = "native-tls-vendored",
-        feature = "rustls-tls"
-      )))]
-      {
+      // we can't load env vars at runtime, gotta embed them in the lib
+      #[allow(unused_variables)]
+      if let Some(cert_pem) = option_env!("TAURI_DEV_ROOT_CERTIFICATE") {
+        #[cfg(any(
+          feature = "native-tls",
+          feature = "native-tls-vendored",
+          feature = "rustls-tls"
+        ))]
+        {
+          log::info!("adding dev server root certificate");
+          let certificate = reqwest::Certificate::from_pem(cert_pem.as_bytes())
+            .expect("failed to parse TAURI_DEV_ROOT_CERTIFICATE");
+          client_builder = client_builder.tls_certs_merge([certificate]);
+        }
+
+        #[cfg(not(any(
+          feature = "native-tls",
+          feature = "native-tls-vendored",
+          feature = "rustls-tls"
+        )))]
+        {
+          log::warn!(
+            "the dev root-certificate-path option was provided, but you must enable one of the following Tauri features in Cargo.toml: native-tls, native-tls-vendored, rustls-tls"
+          );
+        }
+      } else {
         log::warn!(
-          "the dev root-certificate-path option was provided, but you must enable one of the following Tauri features in Cargo.toml: native-tls, native-tls-vendored, rustls-tls"
+          "loading HTTPS URL; you might need to provide a certificate via the `dev --root-certificate-path` option. You must enable one of the following Tauri features in Cargo.toml: native-tls, native-tls-vendored, rustls-tls"
         );
       }
-    } else {
-      log::warn!(
-        "loading HTTPS URL; you might need to provide a certificate via the `dev --root-certificate-path` option. You must enable one of the following Tauri features in Cargo.toml: native-tls, native-tls-vendored, rustls-tls"
-      );
     }
-  }
-  let response_cache = Mutex::new(HashMap::new());
+    let lazy_client = LazyClient::new(client_builder);
+
+    let response_cache = Mutex::new(HashMap::new());
+
+    (url, lazy_client, response_cache)
+  };
 
   let context = Arc::new(Context {
     manager,
     web_resource_request_handler,
     window_origin,
-    client: LazyClient::new(client_builder),
+    #[cfg(all(dev, mobile))]
+    client,
+    #[cfg(all(dev, mobile))]
     url,
+    #[cfg(all(dev, mobile))]
     response_cache,
   });
 
@@ -110,18 +120,24 @@ struct Context<R: Runtime> {
   manager: Arc<AppManager<R>>,
   window_origin: String,
   web_resource_request_handler: Option<Box<WebResourceRequestHandler>>,
+
+  #[cfg(all(dev, mobile))]
   url: String,
+  #[cfg(all(dev, mobile))]
   client: LazyClient,
+  #[cfg(all(dev, mobile))]
   response_cache: Mutex<HashMap<String, CachedResponse>>,
 }
 
 /// Holds the configured [`reqwest::ClientBuilder`] until the [`reqwest::Client`] is actually
 /// needed (only when proxying to the dev server), then builds and caches it for reuse.
+#[cfg(all(dev, mobile))]
 struct LazyClient {
   builder: Mutex<Option<reqwest::ClientBuilder>>,
   client: OnceLock<reqwest::Client>,
 }
 
+#[cfg(all(dev, mobile))]
 impl LazyClient {
   fn new(builder: reqwest::ClientBuilder) -> Self {
     Self {
@@ -153,43 +169,37 @@ async fn get_response<R: Runtime>(
     manager,
     web_resource_request_handler,
     window_origin,
+    #[cfg(all(dev, mobile))]
     client,
+    #[cfg(all(dev, mobile))]
     url,
+    #[cfg(all(dev, mobile))]
     response_cache,
   } = context;
 
-  let proxy_dev_server = PROXY_DEV_SERVER && manager.assets.iter().next().is_none();
-  // the custom scheme URL format is defined by the runtime (see [`tauri_runtime::RuntimeHandle::custom_scheme_url`]),
-  // so we must not assume any particular scheme/host layout here: the asset path is always the URI path,
-  // no matter whether the request arrived as `tauri://localhost/index.html`, `http://tauri.localhost/index.html`
-  // or any other format the runtime defines.
-  let path = if proxy_dev_server {
-    // keep the query string as we are going to proxy the request
-    request
-      .uri()
-      .path_and_query()
-      .map(|p| p.as_str().to_string())
-      .unwrap_or_default()
-  } else {
-    // ignore query string and fragment
-    request.uri().path().to_string()
-  };
-
-  #[allow(unused_mut)]
-  let mut builder = HttpResponse::builder()
+  let builder = HttpResponse::builder()
     .add_configured_headers(manager.config.app.security.headers.as_ref())
     .header("Access-Control-Allow-Origin", window_origin);
 
-  let mut response = if proxy_dev_server {
-    proxy_dev_request(client.get(), url, response_cache, path, builder, &request).await?
-  } else {
-    let use_https_scheme = request.uri().scheme() == Some(&http::uri::Scheme::HTTPS);
-    let asset = manager.get_asset(path, use_https_scheme)?;
-    builder = builder.header(CONTENT_TYPE, &asset.mime_type);
-    if let Some(csp) = &asset.csp_header {
-      builder = builder.header("Content-Security-Policy", csp);
+  let mut response = match request.uri() {
+    #[cfg(all(dev, mobile))]
+    uri if manager.assets.iter().next().is_none() => {
+      let path = uri
+        .path_and_query()
+        .map(|path| path.as_str().to_string())
+        .unwrap_or_default();
+      proxy_dev_request(client.get(), url, response_cache, path, builder, &request).await?
     }
-    builder.body(asset.bytes.into())?
+    uri => {
+      // Use the URI path for assets regardless of the runtime's custom scheme URL format.
+      let use_https_scheme = uri.scheme() == Some(&http::uri::Scheme::HTTPS);
+      let asset = manager.get_asset(uri.path().to_string(), use_https_scheme)?;
+      let mut builder = builder.header(CONTENT_TYPE, &asset.mime_type);
+      if let Some(csp) = &asset.csp_header {
+        builder = builder.header("Content-Security-Policy", csp);
+      }
+      builder.body(asset.bytes.into())?
+    }
   };
 
   if let Some(handler) = &web_resource_request_handler {
@@ -199,6 +209,7 @@ async fn get_response<R: Runtime>(
   Ok(response)
 }
 
+#[cfg(all(dev, mobile))]
 async fn proxy_dev_request(
   client: &reqwest::Client,
   url: &str,

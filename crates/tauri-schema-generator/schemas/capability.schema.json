@@ -72,7 +72,7 @@
       "type": "object",
       "properties": {
         "urls": {
-          "description": "Remote domains this capability refers to using the [URLPattern standard](https://urlpattern.spec.whatwg.org/).\n\n## Examples\n\n- \"https://*.mydomain.dev\": allows subdomains of mydomain.dev\n- \"https://mydomain.dev/api/*\": allows any subpath of mydomain.dev/api",
+          "description": "Remote URL scopes for this capability. Patterns are globs by default.\nWith the `url-pattern` Cargo feature enabled, they follow the\n[URLPattern standard](https://urlpattern.spec.whatwg.org/).\n\nSee [`crate::url::UrlScope`] for more about the syntax.\n\n## Examples\n\nIn glob mode:\n\n- \"https://*.mydomain.dev\": allows subdomains of mydomain.dev\n- \"https://mydomain.dev/api/*\": allows paths such as https://mydomain.dev/api/status but not https://mydomain.dev/api/status/some\n- \"https://mydomain.dev/api/**\": allows any subpath of mydomain.dev/api",
           "type": "array",
           "items": {
             "type": "string"

@@ -881,14 +881,33 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
       )));
     }
 
-    // link the resource into all targets (not only binaries) so test binaries that link Tauri
-    // also get the app manifest, otherwise they fail with `STATUS_ENTRYPOINT_NOT_FOUND`
-    res.compile_for_everything().with_context(|| {
+    // Link the resource into every target except cdylibs: test binaries that link Tauri
+    // need the app manifest, otherwise they fail with `STATUS_ENTRYPOINT_NOT_FOUND` (#13419),
+    // but linking it into cdylibs can clash with resources of dependencies that ship their
+    // own resource file, failing the build with `CVT1100: duplicate resource` (#16758).
+    //
+    // `embed_resource` cannot express "everything except cdylibs", so the resource is
+    // compiled once via `compile_for_tests` (which also links it into test binaries) and
+    // the link lines for the remaining target kinds are printed below.
+    let out_dir = env::var("OUT_DIR").context("failed to read OUT_DIR environment variable")?;
+    let resource_path = Path::new(&out_dir).join("resource.rc");
+    res.write_resource_file(&resource_path).with_context(|| {
       format!(
-        "failed to compile `{}` into a Windows Resource file during tauri-build",
-        window_icon_path.display()
+        "failed to write Windows Resource file `{}` during tauri-build",
+        resource_path.display()
       )
     })?;
+    embed_resource::compile_for_tests(&resource_path, embed_resource::NONE)
+      .manifest_required()
+      .map_err(|e| {
+        anyhow!(format!(
+          "failed to compile `{}` into a Windows Resource file during tauri-build: {e}",
+          resource_path.display()
+        ))
+      })?;
+    for line in windows_resource_link_args(&resource_lib_path(&out_dir)) {
+      println!("{line}");
+    }
 
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap();
     match target_env.as_str() {
@@ -941,6 +960,35 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
   }
 
   Ok(())
+}
+
+/// The path `embed_resource` writes the compiled resource file to.
+///
+/// Mirrors `embed_resource`'s naming, which depends on the resource compiler selected for
+/// the host (this code runs in a build script, so `cfg!` refers to the host):
+/// `libresource.a` on GNU Windows hosts (`windres`/`ar`) and `resource.lib` everywhere
+/// else (MSVC `rc.exe`, or `llvm-rc` when cross-compiling from a non-Windows host).
+fn resource_lib_path(out_dir: &str) -> String {
+  let file_name = if cfg!(all(target_os = "windows", not(target_env = "msvc"))) {
+    "libresource.a"
+  } else {
+    "resource.lib"
+  };
+  Path::new(out_dir).join(file_name).display().to_string()
+}
+
+/// The cargo instructions linking the compiled Windows resource into every target kind
+/// except test binaries (linked via `embed_resource::compile_for_tests`) and cdylibs.
+///
+/// The resource must stay out of cdylibs: Cargo also applies the `rustc-link-arg-cdylib`
+/// of dependencies to the cdylibs of dependent crates, so a cdylib can end up with two
+/// version resources and fail to link with `CVT1100: duplicate resource` (#16758).
+fn windows_resource_link_args(out_file: &str) -> [String; 3] {
+  [
+    format!("cargo:rustc-link-arg-bins={out_file}"),
+    format!("cargo:rustc-link-arg-examples={out_file}"),
+    format!("cargo:rustc-link-arg-benches={out_file}"),
+  ]
 }
 
 fn to_winres_version(v: &semver::Version) -> u64 {
@@ -1037,6 +1085,36 @@ mod tests {
       crate::to_winres_version(&version),
       (1 << 48) | (2 << 32) | (3 << 16)
     );
+  }
+
+  #[test]
+  fn windows_resource_link_args_skip_cdylibs() {
+    // test binaries are handled by `embed_resource::compile_for_tests` in `try_build`
+    let lines = crate::windows_resource_link_args("C:/app/target/out/resource.lib");
+
+    assert_eq!(
+      lines,
+      [
+        "cargo:rustc-link-arg-bins=C:/app/target/out/resource.lib".to_string(),
+        "cargo:rustc-link-arg-examples=C:/app/target/out/resource.lib".to_string(),
+        "cargo:rustc-link-arg-benches=C:/app/target/out/resource.lib".to_string(),
+      ]
+    );
+    // the resource must neither be linked into cdylibs (#16758) nor into every target
+    assert!(lines.iter().all(|l| !l.contains("cdylib")));
+    assert!(lines.iter().all(|l| !l.starts_with("cargo:rustc-link-arg=")));
+  }
+
+  #[test]
+  fn resource_lib_path_matches_embed_resource_naming() {
+    let path = crate::resource_lib_path("/app/target/out");
+
+    // decided by the host's resource compiler (see `resource_lib_path`)
+    if cfg!(all(target_os = "windows", not(target_env = "msvc"))) {
+      assert!(path.ends_with("libresource.a"));
+    } else {
+      assert!(path.ends_with("resource.lib"));
+    }
   }
 
   #[test]

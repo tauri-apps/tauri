@@ -211,13 +211,6 @@ macro_rules! window_getter {
   }};
 }
 
-macro_rules! event_loop_window_getter {
-  ($self: ident, $message: expr) => {{
-    let (tx, rx) = channel();
-    getter!($self, rx, Message::EventLoopWindowTarget($message(tx)))
-  }};
-}
-
 macro_rules! webview_getter {
   ($self: ident, $message: expr) => {{
     let (tx, rx) = channel();
@@ -1506,18 +1499,8 @@ pub enum WebviewMessage {
   IsDevToolsOpen(Sender<bool>),
 }
 
-pub enum EventLoopWindowTargetMessage {
-  CursorPosition(Sender<Result<PhysicalPosition<f64>>>),
-  // See `WindowMessage::CurrentMonitor`.
-  PrimaryMonitor(Sender<Option<Monitor>>),
-  MonitorFromPoint(Sender<Option<Monitor>>, (f64, f64)),
-  AvailableMonitors(Sender<Vec<Monitor>>),
-  SetTheme(Option<Theme>),
-  SetDeviceEventFilter(DeviceEventFilter),
-  RawDisplayHandle(
-    Sender<std::result::Result<SendRawDisplayHandle, raw_window_handle::HandleError>>,
-  ),
-}
+pub type TaskWithEventLoop<T> =
+  Box<dyn FnOnce(&EventLoopWindowTarget<Message<T>>, &WindowsStore) + Send>;
 
 pub type CreateWindowClosure<T> =
   Box<dyn FnOnce(&EventLoopWindowTarget<Message<T>>) -> Result<WindowWrapper> + Send>;
@@ -1548,7 +1531,7 @@ pub enum Message<T: 'static> {
   Application(ApplicationMessage),
   Window(WindowId, WindowMessage),
   Webview(WindowId, WebviewId, WebviewMessage),
-  EventLoopWindowTarget(EventLoopWindowTargetMessage),
+  TaskWithEventLoop(TaskWithEventLoop<T>),
   CreateWebview(WindowId, CreateWebviewClosure, Sender<Result<()>>),
   CreateWindow(WindowId, CreateWindowClosure<T>, Sender<Result<()>>),
   CreateRawWindow(
@@ -1889,12 +1872,6 @@ fn get_raw_window_handle<T: UserEvent>(
   dispatcher: &WryWindowDispatcher<T>,
 ) -> Result<std::result::Result<SendRawWindowHandle, raw_window_handle::HandleError>> {
   window_getter!(dispatcher, WindowMessage::RawWindowHandle)
-}
-
-fn get_raw_display_handle<T: UserEvent>(
-  dispatcher: &WryHandle<T>,
-) -> Result<std::result::Result<SendRawDisplayHandle, raw_window_handle::HandleError>> {
-  event_loop_window_getter!(dispatcher, EventLoopWindowTargetMessage::RawDisplayHandle)
 }
 
 impl<T: UserEvent> WindowDispatch<T> for WryWindowDispatcher<T> {
@@ -2597,6 +2574,27 @@ pub struct WryHandle<T: UserEvent> {
 unsafe impl<T: UserEvent> Sync for WryHandle<T> {}
 
 impl<T: UserEvent> WryHandle<T> {
+  fn run_on_main_thread_with_event_loop<F>(&self, f: F) -> Result<()>
+  where
+    F: FnOnce(&EventLoopWindowTarget<Message<T>>, &WindowsStore) + Send + 'static,
+  {
+    self
+      .context
+      .send_user_message(Message::TaskWithEventLoop(Box::new(f)))
+  }
+
+  fn run_on_main_thread_with_event_loop_blocking<R, F>(&self, f: F) -> Result<R>
+  where
+    R: Send + 'static,
+    F: FnOnce(&EventLoopWindowTarget<Message<T>>, &WindowsStore) -> R + Send + 'static,
+  {
+    let (tx, rx) = channel();
+    self.run_on_main_thread_with_event_loop(move |event_loop, window_store| {
+      let _ = tx.send(f(event_loop, window_store));
+    })?;
+    rx.recv().map_err(|_| Error::FailedToReceiveMessage)
+  }
+
   /// Creates a new tao window using a callback, and returns its window id.
   pub fn create_tao_window<F: FnOnce() -> (String, TaoWindowBuilder) + Send + 'static>(
     &self,
@@ -2697,7 +2695,12 @@ impl<T: UserEvent> RuntimeHandle<T> for WryHandle<T> {
   fn display_handle(
     &self,
   ) -> std::result::Result<DisplayHandle<'_>, raw_window_handle::HandleError> {
-    get_raw_display_handle(self)
+    self
+      .run_on_main_thread_with_event_loop_blocking(|event_loop, _| {
+        event_loop
+          .display_handle()
+          .map(|h| SendRawDisplayHandle(h.as_raw()))
+      })
       .map_err(|_| raw_window_handle::HandleError::Unavailable)?
       .map(|handle| {
         // SAFETY: the lifetime is wrong here, but the alternatives are worse, see https://github.com/tauri-apps/tauri/pull/15411
@@ -2706,34 +2709,53 @@ impl<T: UserEvent> RuntimeHandle<T> for WryHandle<T> {
   }
 
   fn primary_monitor(&self) -> Result<Option<Monitor>> {
-    event_loop_window_getter!(self, EventLoopWindowTargetMessage::PrimaryMonitor)
+    self.run_on_main_thread_with_event_loop_blocking(|event_loop, _| {
+      event_loop
+        .primary_monitor()
+        .map(|m| MonitorHandleWrapper(m).into())
+    })
   }
 
   fn monitor_from_point(&self, x: f64, y: f64) -> Result<Option<Monitor>> {
-    let (tx, rx) = channel();
-    self
-      .context
-      .send_user_message(Message::EventLoopWindowTarget(
-        EventLoopWindowTargetMessage::MonitorFromPoint(tx, (x, y)),
-      ))?;
-    Ok(rx.recv().unwrap())
+    self.run_on_main_thread_with_event_loop_blocking(move |event_loop, _| {
+      event_loop
+        .monitor_from_point(x, y)
+        .map(|m| MonitorHandleWrapper(m).into())
+    })
   }
 
   fn available_monitors(&self) -> Result<Vec<Monitor>> {
-    event_loop_window_getter!(self, EventLoopWindowTargetMessage::AvailableMonitors)
+    self.run_on_main_thread_with_event_loop_blocking(|event_loop, _| {
+      event_loop
+        .available_monitors()
+        .map(|m| MonitorHandleWrapper(m).into())
+        .collect()
+    })
   }
 
   fn cursor_position(&self) -> Result<PhysicalPosition<f64>> {
-    event_loop_window_getter!(self, EventLoopWindowTargetMessage::CursorPosition)?
-      .map_err(|_| Error::FailedToGetCursorPosition)
+    self.run_on_main_thread_with_event_loop_blocking(|event_loop, _| {
+      event_loop
+        .cursor_position()
+        .map_err(|_| Error::FailedToGetCursorPosition)
+    })?
   }
 
   fn set_theme(&self, theme: Option<Theme>) {
-    let _ = self
-      .context
-      .send_user_message(Message::EventLoopWindowTarget(
-        EventLoopWindowTargetMessage::SetTheme(theme),
-      ));
+    let _ = self.run_on_main_thread_with_event_loop(move |event_loop, _window_store| {
+      event_loop.set_theme(to_tao_theme(theme));
+      // On macOS tao caches each window's theme and only refreshes it from the
+      // system-wide appearance change notification, which the app-level
+      // `NSApp.setAppearance` call above never posts, so `Window::theme()`
+      // would keep reporting the previous value. tao's window-level setter
+      // does update the cache, so push the theme through it as well.
+      #[cfg(target_os = "macos")]
+      for window in _window_store.0.borrow().values() {
+        if let Some(inner) = &window.inner {
+          inner.set_theme(to_tao_theme(theme));
+        }
+      }
+    });
   }
 
   #[cfg(target_os = "macos")]
@@ -2751,11 +2773,9 @@ impl<T: UserEvent> RuntimeHandle<T> for WryHandle<T> {
   }
 
   fn set_device_event_filter(&self, filter: DeviceEventFilter) {
-    let _ = self
-      .context
-      .send_user_message(Message::EventLoopWindowTarget(
-        EventLoopWindowTargetMessage::SetDeviceEventFilter(filter),
-      ));
+    let _ = self.run_on_main_thread_with_event_loop(move |event_loop, _| {
+      event_loop.set_device_event_filter(DeviceEventFilterWrapper::from(filter).0);
+    });
   }
 
   #[cfg(target_os = "android")]
@@ -3310,6 +3330,7 @@ fn handle_user_message<T: UserEvent>(
   } = context;
   match message {
     Message::Task(task) => task(),
+    Message::TaskWithEventLoop(task) => task(event_loop, windows),
     #[cfg(target_os = "macos")]
     Message::SetActivationPolicy(activation_policy) => {
       event_loop.set_activation_policy_at_runtime(tao_activation_policy(activation_policy))
@@ -4225,61 +4246,6 @@ fn handle_user_message<T: UserEvent>(
     }
 
     Message::UserEvent(_) => (),
-    Message::EventLoopWindowTarget(message) => match message {
-      EventLoopWindowTargetMessage::CursorPosition(sender) => {
-        let pos = event_loop
-          .cursor_position()
-          .map_err(|_| Error::FailedToSendMessage);
-        let _ = sender.send(pos);
-      }
-      EventLoopWindowTargetMessage::PrimaryMonitor(sender) => {
-        let _ = sender.send(
-          event_loop
-            .primary_monitor()
-            .map(|m| MonitorHandleWrapper(m).into()),
-        );
-      }
-      EventLoopWindowTargetMessage::MonitorFromPoint(sender, (x, y)) => {
-        let _ = sender.send(
-          event_loop
-            .monitor_from_point(x, y)
-            .map(|m| MonitorHandleWrapper(m).into()),
-        );
-      }
-      EventLoopWindowTargetMessage::AvailableMonitors(sender) => {
-        let _ = sender.send(
-          event_loop
-            .available_monitors()
-            .map(|m| MonitorHandleWrapper(m).into())
-            .collect(),
-        );
-      }
-      EventLoopWindowTargetMessage::SetTheme(theme) => {
-        event_loop.set_theme(to_tao_theme(theme));
-        // On macOS tao caches each window's theme and only refreshes it from the
-        // system-wide appearance change notification, which the app-level
-        // `NSApp.setAppearance` call above never posts, so `Window::theme()`
-        // would keep reporting the previous value. tao's window-level setter
-        // does update the cache, so push the theme through it as well.
-        #[cfg(target_os = "macos")]
-        for window in windows.0.borrow().values() {
-          if let Some(inner) = &window.inner {
-            inner.set_theme(to_tao_theme(theme));
-          }
-        }
-      }
-      EventLoopWindowTargetMessage::SetDeviceEventFilter(filter) => {
-        event_loop.set_device_event_filter(DeviceEventFilterWrapper::from(filter).0);
-      }
-      EventLoopWindowTargetMessage::RawDisplayHandle(tx) => {
-        // the receiver is gone if the caller stopped waiting, nothing to do then
-        let _ = tx.send(
-          event_loop
-            .display_handle()
-            .map(|h| SendRawDisplayHandle(h.as_raw())),
-        );
-      }
-    },
   }
 }
 

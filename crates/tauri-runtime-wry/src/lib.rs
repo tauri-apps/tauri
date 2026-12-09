@@ -839,7 +839,6 @@ impl WindowBuilder for WindowBuilderWrapper {
         target_os = "openbsd"
       ),
       not(target_env = "ohos")
-    )]
     ))]
     {
       // Mouse event is disabled on Linux since sudden event bursts could block event loop.

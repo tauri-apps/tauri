@@ -39,7 +39,6 @@ use std::io::{BufReader, Write};
 use std::process::{Command, ExitStatus, Output, Stdio, exit};
 use std::{
   ffi::OsString, fmt::Display, fs::read_to_string, io::BufRead, path::PathBuf, str::FromStr,
-  sync::{Arc, Mutex},
 };
 
 use crate::error::Context;

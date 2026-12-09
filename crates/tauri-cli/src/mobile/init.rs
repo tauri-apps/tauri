@@ -115,6 +115,7 @@ fn exec(
             Target::Android => dirs.tauri.to_path_buf(),
             #[cfg(target_os = "macos")]
             Target::Ios => dirs.tauri.join("gen/apple"),
+            Target::OpenHarmony => dirs.tauri.join("gen/ohos"),
           };
           return node_script_command(bin_path, args.next(), &cwd, &task_dir)
             .context("could not find the Node CLI entry script; run the Tauri CLI directly or through a package manager");
@@ -204,7 +205,12 @@ fn exec(
     Target::OpenHarmony => {
       let (config, _metadata) =
         super::open_harmony::get_config(&app, &tauri_config, &[], &Default::default());
-      super::open_harmony::project::gen(&app, &config, (handlebars, map), skip_targets_install)?;
+      super::open_harmony::project::generate(
+        &app,
+        &config,
+        (handlebars, map),
+        skip_targets_install,
+      )?;
       app
     }
   };

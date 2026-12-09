@@ -8,7 +8,7 @@ use std::{fmt::Display, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{config::BundleType, Env, PackageInfo};
+use crate::{Env, PackageInfo, config::BundleType};
 
 mod starting_binary;
 
@@ -18,6 +18,14 @@ mod starting_binary;
 /// which resolves these assets to a file descriptor.
 #[cfg(target_os = "android")]
 pub const ANDROID_ASSET_PROTOCOL_URI_PREFIX: &str = "asset://localhost/";
+
+/// Resource id of the application icon that `tauri-build` embeds into Windows executables
+/// and that `tauri::image::Image::from_app_icon_resource` reads back.
+///
+/// `32512` has no special meaning here: it was picked because we misunderstood
+/// `IDI_APPLICATION` (`MAKEINTRESOURCE(32512)`) to be the id an application icon must use,
+/// which is not the case. See <https://devblogs.microsoft.com/oldnewthing/20250423-00/?p=111106>.
+pub const WINDOWS_APP_ICON_RESOURCE_ID: u16 = 32512;
 
 /// Platform target.
 #[derive(PartialEq, Eq, Copy, Debug, Clone, Serialize, Deserialize)]
@@ -253,21 +261,82 @@ fn is_cargo_output_directory(path: &std::path::Path) -> bool {
     .any(|dirname| &last_component.as_os_str() == dirname)
 }
 
+/// Checks if the given directory is a Cargo output directory, which means it's an executable in a development machine.
+///
+/// We check if the directory is inside a `target` folder which can be either `target/$profile` or `target/$triple/$profile`
+/// and see if there's a .cargo-lock file along the executable.
+/// This ensures the check is safer so it doesn't affect apps in production.
+#[cfg(not(target_os = "android"))]
+fn is_cargo_target_directory(dir: &std::path::Path) -> bool {
+  let mut parents = dir.components().rev().skip(1).take(2);
+  parents.any(|c| c.as_os_str() == "target") && is_cargo_output_directory(dir)
+}
+
+/// Computes the directory where the sidecars configured in `bundle > externalBin` are located.
+///
+/// The bundler places sidecars next to the main executable, so this is usually the directory of the current executable.
+/// When running tests from the Cargo output directory (`target/$profile/deps`), the sidecars are located in `target/$profile` instead.
+///
+/// # Security
+///
+/// See [`current_exe`] for possible security implications.
+pub fn external_bin_dir() -> crate::Result<PathBuf> {
+  let exe = current_exe()?;
+  let exe_dir = exe.parent().ok_or_else(|| {
+    std::io::Error::new(
+      std::io::ErrorKind::NotFound,
+      "current executable has no parent directory",
+    )
+  })?;
+  Ok(external_bin_dir_from(exe_dir).to_path_buf())
+}
+
+// split from `external_bin_dir` so the unit tests can pass an arbitrary executable directory
+fn external_bin_dir_from(exe_dir: &std::path::Path) -> &std::path::Path {
+  #[cfg(not(target_os = "android"))]
+  if exe_dir.ends_with("deps") {
+    if let Some(parent) = exe_dir.parent().filter(|p| is_cargo_target_directory(p)) {
+      return parent;
+    }
+  }
+  exe_dir
+}
+
 /// Computes the resource directory of the current environment.
 ///
 /// ## Platform-specific
 ///
 /// - **Windows:** Resolves to the directory that contains the main executable.
-/// - **Linux:** When running in an AppImage, the `APPDIR` variable will be set to
-///   the mounted location of the app, and the resource dir will be `${APPDIR}/usr/lib/${exe_name}`.
-///   If not running in an AppImage, the path is `/usr/lib/${exe_name}`.
-///   When running the app from `src-tauri/target/(debug|release)/`, the path is `${exe_dir}/../lib/${exe_name}`.
+/// - **Linux:** When running from a Cargo output directory, resolves to the directory containing the
+///   executable. Otherwise, resolves to `${exe_dir}/../lib/${package_info.name}` when that directory
+///   exists, `${APPDIR}/usr/lib/${package_info.name}` inside an AppImage, or
+///   `/usr/lib/${package_info.name}` for an installed package.
 /// - **macOS:** Resolves to `${exe_dir}/../Resources` (inside .app).
 /// - **iOS:** Resolves to `${exe_dir}/assets`.
 /// - **Android:** Currently the resources are stored in the APK as assets so it's not a normal file system path,
 ///   we return a special URI prefix `asset://localhost/` here that can be used with the [file system plugin](https://tauri.app/plugin/file-system/),
 ///   with that, you can read the files through [`FsExt::fs`](https://docs.rs/tauri-plugin-fs/latest/tauri_plugin_fs/trait.FsExt.html#tymethod.fs)
 ///   like this: `app.fs().read_to_string(app.path().resource_dir().unwrap().join("resource"));`
+///
+/// For applications packaged with `tauri-bundler`, `package_info.name` must match
+/// [`tauri_bundler::bundle::PackageSettings::product_name`](https://docs.rs/tauri-bundler/latest/tauri_bundler/bundle/struct.PackageSettings.html#structfield.product_name).
+///
+/// ## Example
+///
+/// ```no_run
+/// use tauri_utils::{platform::resource_dir, Env, PackageInfo};
+///
+/// let package_info = PackageInfo {
+///   name: "Your Awesome App".into(),
+///   version: "1.0.0".parse().unwrap(),
+///   authors: "",
+///   description: "",
+///   crate_name: "your-awesome-app",
+/// };
+///
+/// let _index_html = resource_dir(&package_info, &Env::default())?.join("assets/index.html");
+/// # Ok::<(), tauri_utils::Error>(())
+/// ```
 pub fn resource_dir(package_info: &PackageInfo, env: &Env) -> crate::Result<PathBuf> {
   #[cfg(target_os = "android")]
   return resource_dir_android(package_info, env);
@@ -291,20 +360,9 @@ fn resource_dir_from<P: AsRef<std::path::Path>>(
   env: &Env,
 ) -> crate::Result<PathBuf> {
   let exe_dir = exe.as_ref().parent().expect("failed to get exe directory");
-  let curr_dir = exe_dir.display().to_string();
 
-  let parts: Vec<&str> = curr_dir.split(std::path::MAIN_SEPARATOR).collect();
-  let len = parts.len();
-
-  // Check if running from the Cargo output directory, which means it's an executable in a development machine
-  // We check if the binary is inside a `target` folder which can be either `target/$profile` or `target/$triple/$profile`
-  // and see if there's a .cargo-lock file along the executable
-  // This ensures the check is safer so it doesn't affect apps in production
-  // Windows also includes the resources in the executable folder so we check that too
-  if cfg!(target_os = "windows")
-    || ((len >= 2 && parts[len - 2] == "target") || (len >= 3 && parts[len - 3] == "target"))
-      && is_cargo_output_directory(exe_dir)
-  {
+  // Windows always includes the resources in the executable folder
+  if cfg!(target_os = "windows") || is_cargo_target_directory(exe_dir) {
     return Ok(exe_dir.to_path_buf());
   }
 
@@ -363,6 +421,7 @@ pub fn bundle_type() -> Option<BundleType> {
       "__TAURI_BUNDLE_TYPE_VAR_DEB" => Some(BundleType::Deb),
       "__TAURI_BUNDLE_TYPE_VAR_RPM" => Some(BundleType::Rpm),
       "__TAURI_BUNDLE_TYPE_VAR_APP" => Some(BundleType::AppImage),
+      "__TAURI_BUNDLE_TYPE_VAR_PAC" => Some(BundleType::Pacman),
       "__TAURI_BUNDLE_TYPE_VAR_MSI" => Some(BundleType::Msi),
       "__TAURI_BUNDLE_TYPE_VAR_NSS" => Some(BundleType::Nsis),
       _ => {
@@ -379,7 +438,7 @@ pub fn bundle_type() -> Option<BundleType> {
 #[cfg(any(feature = "build", feature = "build-2"))]
 mod build {
   use proc_macro2::TokenStream;
-  use quote::{quote, ToTokens, TokenStreamExt};
+  use quote::{ToTokens, TokenStreamExt, quote};
 
   use super::*;
 
@@ -438,5 +497,29 @@ mod tests {
     assert_eq!(resource_dir.unwrap(), PathBuf::from("/usr/lib/MyApp"));
     #[cfg(windows)]
     assert_eq!(resource_dir.unwrap(), path.parent().unwrap());
+  }
+
+  #[test]
+  #[cfg(not(target_os = "android"))]
+  fn resolve_external_bin_dir() {
+    use std::path::Path;
+
+    let dir = Path::new("/path/to/target/debug/deps");
+    assert_eq!(
+      super::external_bin_dir_from(dir),
+      Path::new("/path/to/target/debug")
+    );
+
+    let dir = Path::new("/path/to/target/aarch64-apple-darwin/release/deps");
+    assert_eq!(
+      super::external_bin_dir_from(dir),
+      Path::new("/path/to/target/aarch64-apple-darwin/release")
+    );
+
+    let dir = Path::new("/path/to/target/debug");
+    assert_eq!(super::external_bin_dir_from(dir), dir);
+
+    let dir = Path::new("/usr/lib/my-app/deps");
+    assert_eq!(super::external_bin_dir_from(dir), dir);
   }
 }

@@ -7,19 +7,19 @@ use anyhow::Error;
 use futures_util::TryFutureExt;
 use http_body_util::{BodyExt, Full};
 use hyper::{
+  Method, Request, Response,
   body::{Bytes, Incoming},
   header::CONTENT_LENGTH,
   http::uri::Authority,
   service::service_fn,
-  Method, Request, Response,
 };
 use hyper_util::{
-  client::legacy::{connect::HttpConnector, Client},
+  client::legacy::{Client, connect::HttpConnector},
   rt::{TokioExecutor, TokioIo},
   server::conn::auto,
 };
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 use std::process::Child;
 use tokio::net::TcpListener;
@@ -50,11 +50,13 @@ impl TauriOptions {
 
   #[cfg(target_os = "windows")]
   fn into_native_object(self) -> Map<String, Value> {
+    let mut application = self.application;
+    if application.extension().is_none_or(|ext| ext != "exe") {
+      application.add_extension("exe");
+    }
+
     let mut ms_edge_options = Map::new();
-    ms_edge_options.insert(
-      "binary".into(),
-      json!(self.application.with_extension("exe")),
-    );
+    ms_edge_options.insert("binary".into(), json!(application));
     ms_edge_options.insert("args".into(), self.args.into());
 
     if let Some(webview_options) = self.webview_options {

@@ -2,15 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
-use std::path::{Component, Path, PathBuf, MAIN_SEPARATOR};
+use std::path::{Component, MAIN_SEPARATOR, Path, PathBuf};
 
-use serialize_to_javascript::{default_template, DefaultTemplate, Template};
+use serialize_to_javascript::{DefaultTemplate, Template, default_template};
 
 use super::{BaseDirectory, Error, PathResolver, Result};
 use crate::{
-  command,
+  AppHandle, Manager, Runtime, State, command,
   plugin::{Builder, TauriPlugin},
-  AppHandle, Manager, Runtime, State,
 };
 
 /// Normalize a path, removing things like `.` and `..`, this snippet is taken from cargo's paths util.
@@ -96,6 +95,17 @@ pub fn resolve_directory<R: Runtime>(
 }
 
 #[command(root = "crate")]
+pub fn resolve_external_bin<R: Runtime>(
+  _app: AppHandle<R>,
+  resolver: State<'_, PathResolver<R>>,
+  name: PathBuf,
+) -> Result<PathBuf> {
+  resolver
+    .resolve_external_bin(name)
+    .map(|p| dunce::simplified(&p).to_path_buf())
+}
+
+#[command(root = "crate")]
 pub fn resolve(paths: Vec<String>) -> Result<PathBuf> {
   // Start with current directory then start adding paths from the vector one by one using `PathBuf.push()` which
   // will ensure that if an absolute path is encountered in the iteration, it will be used as the current full path.
@@ -120,7 +130,7 @@ pub fn normalize(path: String) -> String {
   // and `"."` for `normalize("")` or `normalize(".")`
   if p.is_empty() && path == ".." {
     "..".into()
-  } else if p.is_empty() && path == "." {
+  } else if p.is_empty() && (path.is_empty() || path == ".") {
     ".".into()
   } else {
     // Add a trailing separator if the path passed to this functions had a trailing separator. That's how Node.js behaves.
@@ -153,11 +163,7 @@ pub fn join(paths: Vec<String>) -> String {
     .to_string_lossy()
     .to_string();
 
-  if p.is_empty() {
-    ".".into()
-  } else {
-    p
-  }
+  if p.is_empty() { ".".into() } else { p }
 }
 
 #[command(root = "crate")]
@@ -224,6 +230,7 @@ pub(crate) fn init<R: Runtime>() -> TauriPlugin<R> {
     .invoke_handler(crate::generate_handler![
       #![plugin(path)]
       resolve_directory,
+      resolve_external_bin,
       resolve,
       normalize,
       join,
@@ -309,5 +316,12 @@ mod tests {
     check(vec!["a", "/b", "c"], "a/b/c", r"a\b\c");
     check(vec!["a", "b/c", "d"], "a/b/c/d", r"a\b\c\d");
     check(vec!["a/", "b"], "a/b", r"a\b");
+  }
+
+  #[test]
+  fn normalize() {
+    assert_eq!(super::normalize("".into()), ".");
+    assert_eq!(super::normalize(".".into()), ".");
+    assert_eq!(super::normalize("..".into()), "..");
   }
 }

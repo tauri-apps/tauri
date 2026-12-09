@@ -13,6 +13,14 @@
   not(target_env = "ohos")
 ))]
 mod linux;
+#[cfg(any(
+  target_os = "linux",
+  target_os = "dragonfly",
+  target_os = "freebsd",
+  target_os = "netbsd",
+  target_os = "openbsd"
+))]
+pub use linux::{add_webview_container, allocated_room, room};
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
@@ -42,17 +50,6 @@ pub trait WindowExt {
   ///
   /// - **Android / iOS**: Unsupported.
   fn center(&self) {}
-
-  /// Clears the window surface. i.e make it transparent.
-  #[cfg(windows)]
-  fn draw_surface(
-    &self,
-    surface: &mut softbuffer::Surface<
-      std::sync::Arc<tao::window::Window>,
-      std::sync::Arc<tao::window::Window>,
-    >,
-    background_color: Option<tao::window::RGBA>,
-  );
 }
 
 #[cfg(mobile)]

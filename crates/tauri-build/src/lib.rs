@@ -825,10 +825,6 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
 
     let mut res = WindowsResource::new();
 
-    if let Some(manifest) = attributes.windows_attributes.app_manifest {
-      res.set_manifest(&manifest);
-    }
-
     for content in attributes.windows_attributes.append_rc_content {
       res.append_rc_content(&content);
     }
@@ -881,14 +877,27 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
       )));
     }
 
-    // link the resource into all targets (not only binaries) so test binaries that link Tauri
-    // also get the app manifest, otherwise they fail with `STATUS_ENTRYPOINT_NOT_FOUND`
-    res.compile_for_everything().with_context(|| {
+    let bins: Vec<&str> = manifest
+      .bin
+      .iter()
+      .filter_map(|bin| bin.name.as_deref())
+      .collect();
+    res.compile_for(&bins).with_context(|| {
       format!(
         "failed to compile `{}` into a Windows Resource file during tauri-build",
         window_icon_path.display()
       )
     })?;
+    for line in windows_resource_link_args(&manifest, &windows_resource_lib_path(&out_dir)) {
+      println!("{line}");
+    }
+
+    // link the manifest into all targets (not only binaries) so test binaries that link Tauri
+    // also get it, otherwise they fail with `STATUS_ENTRYPOINT_NOT_FOUND`
+    if let Some(manifest) = attributes.windows_attributes.app_manifest {
+      compile_app_manifest_for_everything(&out_dir, &manifest)
+        .context("failed to compile the application manifest during tauri-build")?;
+    }
 
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap();
     match target_env.as_str() {
@@ -940,6 +949,46 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
     codegen.try_build()?;
   }
 
+  Ok(())
+}
+
+fn windows_resource_lib_path(out_dir: &Path) -> String {
+  let file_name = if cfg!(all(target_os = "windows", not(target_env = "msvc"))) {
+    "libresource.a"
+  } else {
+    "resource.lib"
+  };
+  out_dir.join(file_name).display().to_string()
+}
+
+fn windows_resource_link_args<M>(manifest: &Manifest<M>, resource_lib: &str) -> Vec<String> {
+  [
+    ("tests", manifest.test.is_empty()),
+    ("examples", manifest.example.is_empty()),
+    ("benches", manifest.bench.is_empty()),
+  ]
+  .into_iter()
+  .filter(|(_, empty)| !empty)
+  .map(|(kind, _)| format!("cargo:rustc-link-arg-{kind}={resource_lib}"))
+  .collect()
+}
+
+fn compile_app_manifest_for_everything(out_dir: &Path, manifest: &str) -> Result<()> {
+  let manifest_path = out_dir.join("app-manifest.xml");
+  fs::write(&manifest_path, manifest)?;
+
+  let rc_path = out_dir.join("app-manifest.rc");
+  let escaped_manifest_path = manifest_path
+    .display()
+    .to_string()
+    .replace('\\', "\\\\")
+    .replace('"', "\"\"");
+  fs::write(
+    &rc_path,
+    format!("#pragma code_page(65001)\n1 24 \"{escaped_manifest_path}\"\n"),
+  )?;
+
+  embed_resource::compile_for_everything(&rc_path, embed_resource::NONE).manifest_required()?;
   Ok(())
 }
 
@@ -1036,6 +1085,60 @@ mod tests {
     assert_eq!(
       crate::to_winres_version(&version),
       (1 << 48) | (2 << 32) | (3 << 16)
+    );
+  }
+
+  #[test]
+  fn windows_resource_link_args_skip_missing_target_kinds() {
+    let manifest = cargo_toml::Manifest::<cargo_toml::Value>::from_str(
+      r#"
+        [package]
+        name = "app"
+        version = "0.1.0"
+
+        [[bin]]
+        name = "app"
+        path = "src/main.rs"
+      "#,
+    )
+    .unwrap();
+
+    assert!(crate::windows_resource_link_args(&manifest, "resource.lib").is_empty());
+  }
+
+  #[test]
+  fn windows_resource_link_args_cover_existing_target_kinds() {
+    let manifest = cargo_toml::Manifest::<cargo_toml::Value>::from_str(
+      r#"
+        [package]
+        name = "app"
+        version = "0.1.0"
+
+        [lib]
+        crate-type = ["staticlib", "cdylib", "rlib"]
+
+        [[test]]
+        name = "it"
+        path = "tests/it.rs"
+
+        [[example]]
+        name = "demo"
+        path = "examples/demo.rs"
+
+        [[bench]]
+        name = "bench"
+        path = "benches/bench.rs"
+      "#,
+    )
+    .unwrap();
+
+    assert_eq!(
+      crate::windows_resource_link_args(&manifest, "resource.lib"),
+      [
+        "cargo:rustc-link-arg-tests=resource.lib",
+        "cargo:rustc-link-arg-examples=resource.lib",
+        "cargo:rustc-link-arg-benches=resource.lib",
+      ]
     );
   }
 

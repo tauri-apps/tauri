@@ -3867,7 +3867,8 @@ fn handle_user_message<T: UserEvent>(
         }
       }
     }
-    Message::WebviewEvent(..) | Message::SynthesizedWindowEvent(..) => {}
+    Message::WebviewEvent(..) => { /* already handled */ }
+    Message::SynthesizedWindowEvent(..) => { /* already handled */ }
     Message::CreateWebview(window_id, handler, sender) => {
       let window = windows.0.borrow().get(&window_id).map(|w| {
         (

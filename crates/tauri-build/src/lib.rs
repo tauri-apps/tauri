@@ -886,25 +886,16 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
     // but linking it into cdylibs can clash with resources of dependencies that ship their
     // own resource file, failing the build with `CVT1100: duplicate resource` (#16758).
     //
-    // `embed_resource` cannot express "everything except cdylibs", so the resource is
-    // compiled once via `compile_for_tests` (which also links it into test binaries) and
-    // the link lines for the remaining target kinds are printed below.
-    let out_dir = env::var("OUT_DIR").context("failed to read OUT_DIR environment variable")?;
-    let resource_path = Path::new(&out_dir).join("resource.rc");
-    res.write_resource_file(&resource_path).with_context(|| {
+    // `compile` links the resource into the binaries, and since `embed_resource` cannot
+    // express "everything except cdylibs", the link lines for the remaining target kinds
+    // are printed below.
+    res.compile().with_context(|| {
       format!(
-        "failed to write Windows Resource file `{}` during tauri-build",
-        resource_path.display()
+        "failed to compile `{}` into a Windows Resource file during tauri-build",
+        window_icon_path.display()
       )
     })?;
-    embed_resource::compile_for_tests(&resource_path, embed_resource::NONE)
-      .manifest_required()
-      .map_err(|e| {
-        anyhow!(format!(
-          "failed to compile `{}` into a Windows Resource file during tauri-build: {e}",
-          resource_path.display()
-        ))
-      })?;
+    let out_dir = env::var("OUT_DIR").context("failed to read OUT_DIR environment variable")?;
     for line in windows_resource_link_args(&resource_lib_path(&out_dir)) {
       println!("{line}");
     }
@@ -978,14 +969,14 @@ fn resource_lib_path(out_dir: &str) -> String {
 }
 
 /// The cargo instructions linking the compiled Windows resource into every target kind
-/// except test binaries (linked via `embed_resource::compile_for_tests`) and cdylibs.
+/// except binaries (linked via `WindowsResource::compile`) and cdylibs.
 ///
 /// The resource must stay out of cdylibs: Cargo also applies the `rustc-link-arg-cdylib`
 /// of dependencies to the cdylibs of dependent crates, so a cdylib can end up with two
 /// version resources and fail to link with `CVT1100: duplicate resource` (#16758).
 fn windows_resource_link_args(out_file: &str) -> [String; 3] {
   [
-    format!("cargo:rustc-link-arg-bins={out_file}"),
+    format!("cargo:rustc-link-arg-tests={out_file}"),
     format!("cargo:rustc-link-arg-examples={out_file}"),
     format!("cargo:rustc-link-arg-benches={out_file}"),
   ]
@@ -1089,13 +1080,13 @@ mod tests {
 
   #[test]
   fn windows_resource_link_args_skip_cdylibs() {
-    // test binaries are handled by `embed_resource::compile_for_tests` in `try_build`
+    // binaries are handled by `WindowsResource::compile` in `try_build`
     let lines = crate::windows_resource_link_args("C:/app/target/out/resource.lib");
 
     assert_eq!(
       lines,
       [
-        "cargo:rustc-link-arg-bins=C:/app/target/out/resource.lib".to_string(),
+        "cargo:rustc-link-arg-tests=C:/app/target/out/resource.lib".to_string(),
         "cargo:rustc-link-arg-examples=C:/app/target/out/resource.lib".to_string(),
         "cargo:rustc-link-arg-benches=C:/app/target/out/resource.lib".to_string(),
       ]

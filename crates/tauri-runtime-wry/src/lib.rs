@@ -1312,23 +1312,6 @@ unsafe impl Send for SendRawDisplayHandle {}
 pub struct SendRawWindowHandle(pub raw_window_handle::RawWindowHandle);
 unsafe impl Send for SendRawWindowHandle {}
 
-pub enum ApplicationMessage {
-  #[cfg(target_os = "macos")]
-  Show,
-  #[cfg(target_os = "macos")]
-  Hide,
-  #[cfg(any(target_os = "macos", target_os = "ios"))]
-  FetchDataStoreIdentifiers(Box<dyn FnOnce(Vec<[u8; 16]>) + Send + 'static>),
-  #[cfg(any(target_os = "macos", target_os = "ios"))]
-  RemoveDataStore([u8; 16], Box<dyn FnOnce(Result<()>) + Send + 'static>),
-  #[cfg(windows)]
-  RemoveProfile(
-    Vec<PathBuf>,
-    [u8; 16],
-    Box<dyn FnOnce(Result<()>) + Send + 'static>,
-  ),
-}
-
 pub enum WindowMessage {
   AddEventListener(WindowEventId, Box<dyn Fn(&WindowEvent) + Send>),
   // Getters
@@ -1523,12 +1506,7 @@ pub struct CreateWebviewOptions {
 
 pub enum Message<T: 'static> {
   Task(Box<dyn FnOnce() + Send>),
-  #[cfg(target_os = "macos")]
-  SetActivationPolicy(ActivationPolicy),
-  #[cfg(target_os = "macos")]
-  SetDockVisibility(bool),
   RequestExit(i32),
-  Application(ApplicationMessage),
   Window(WindowId, WindowMessage),
   Webview(WindowId, WebviewId, WebviewMessage),
   TaskWithEventLoop(TaskWithEventLoop<T>),
@@ -2645,16 +2623,16 @@ impl<T: UserEvent> RuntimeHandle<T> for WryHandle<T> {
 
   #[cfg(target_os = "macos")]
   fn set_activation_policy(&self, activation_policy: ActivationPolicy) -> Result<()> {
-    self
-      .context
-      .send_user_message(Message::SetActivationPolicy(activation_policy))
+    self.run_on_main_thread_with_event_loop(move |event_loop, _| {
+      event_loop.set_activation_policy_at_runtime(tao_activation_policy(activation_policy));
+    })
   }
 
   #[cfg(target_os = "macos")]
   fn set_dock_visibility(&self, visible: bool) -> Result<()> {
-    self
-      .context
-      .send_user_message(Message::SetDockVisibility(visible))
+    self.run_on_main_thread_with_event_loop(move |event_loop, _| {
+      event_loop.set_dock_visibility(visible);
+    })
   }
 
   fn request_exit(&self, code: i32) -> Result<()> {
@@ -2760,16 +2738,16 @@ impl<T: UserEvent> RuntimeHandle<T> for WryHandle<T> {
 
   #[cfg(target_os = "macos")]
   fn show(&self) -> tauri_runtime::Result<()> {
-    self
-      .context
-      .send_user_message(Message::Application(ApplicationMessage::Show))
+    self.run_on_main_thread_with_event_loop(|event_loop, _| {
+      event_loop.show_application();
+    })
   }
 
   #[cfg(target_os = "macos")]
   fn hide(&self) -> tauri_runtime::Result<()> {
-    self
-      .context
-      .send_user_message(Message::Application(ApplicationMessage::Hide))
+    self.run_on_main_thread_with_event_loop(|event_loop, _| {
+      event_loop.hide_application();
+    })
   }
 
   fn set_device_event_filter(&self, filter: DeviceEventFilter) {
@@ -2803,9 +2781,13 @@ impl<T: UserEvent> RuntimeHandle<T> for WryHandle<T> {
     &self,
     cb: F,
   ) -> Result<()> {
-    self.context.send_user_message(Message::Application(
-      ApplicationMessage::FetchDataStoreIdentifiers(Box::new(cb)),
-    ))
+    self.run_on_main_thread(move || {
+      if let Err(e) = WebView::fetch_data_store_identifiers(cb) {
+        // this shouldn't ever happen because we're running on the main thread
+        // but let's be safe and warn here
+        log::error!("failed to fetch data store identifiers: {e}");
+      }
+    })
   }
 
   #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -2814,12 +2796,11 @@ impl<T: UserEvent> RuntimeHandle<T> for WryHandle<T> {
     uuid: [u8; 16],
     cb: F,
   ) -> Result<()> {
-    self
-      .context
-      .send_user_message(Message::Application(ApplicationMessage::RemoveDataStore(
-        uuid,
-        Box::new(cb),
-      )))
+    self.run_on_main_thread(move || {
+      WebView::remove_data_store(&uuid, move |res| {
+        cb(res.map_err(|_| Error::FailedToRemoveDataStore))
+      });
+    })
   }
 
   #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -2860,13 +2841,9 @@ impl<T: UserEvent> RuntimeHandle<T> for WryHandle<T> {
     profile_identifier: [u8; 16],
     cb: F,
   ) -> Result<()> {
-    self
-      .context
-      .send_user_message(Message::Application(ApplicationMessage::RemoveProfile(
-        data_directories,
-        profile_identifier,
-        Box::new(cb),
-      )))
+    self.run_on_main_thread_with_event_loop(move |_, windows| {
+      webview2_profile::remove_profile(windows, data_directories, profile_identifier, Box::new(cb));
+    })
   }
 }
 
@@ -3331,41 +3308,7 @@ fn handle_user_message<T: UserEvent>(
   match message {
     Message::Task(task) => task(),
     Message::TaskWithEventLoop(task) => task(event_loop, windows),
-    #[cfg(target_os = "macos")]
-    Message::SetActivationPolicy(activation_policy) => {
-      event_loop.set_activation_policy_at_runtime(tao_activation_policy(activation_policy))
-    }
-    #[cfg(target_os = "macos")]
-    Message::SetDockVisibility(visible) => event_loop.set_dock_visibility(visible),
     Message::RequestExit(_code) => panic!("cannot handle RequestExit on the main thread"),
-    Message::Application(application_message) => match application_message {
-      #[cfg(target_os = "macos")]
-      ApplicationMessage::Show => {
-        event_loop.show_application();
-      }
-      #[cfg(target_os = "macos")]
-      ApplicationMessage::Hide => {
-        event_loop.hide_application();
-      }
-      #[cfg(any(target_os = "macos", target_os = "ios"))]
-      ApplicationMessage::FetchDataStoreIdentifiers(cb) => {
-        if let Err(e) = WebView::fetch_data_store_identifiers(cb) {
-          // this shouldn't ever happen because we're running on the main thread
-          // but let's be safe and warn here
-          log::error!("failed to fetch data store identifiers: {e}");
-        }
-      }
-      #[cfg(any(target_os = "macos", target_os = "ios"))]
-      ApplicationMessage::RemoveDataStore(uuid, cb) => {
-        WebView::remove_data_store(&uuid, move |res| {
-          cb(res.map_err(|_| Error::FailedToRemoveDataStore))
-        })
-      }
-      #[cfg(windows)]
-      ApplicationMessage::RemoveProfile(data_directories, profile_identifier, cb) => {
-        webview2_profile::remove_profile(windows, data_directories, profile_identifier, cb)
-      }
-    },
     Message::Window(id, window_message) => {
       let w = windows.0.borrow().get(&id).map(|w| {
         #[cfg(windows)]

@@ -888,16 +888,26 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
     //
     // `compile` links the resource into the binaries, and since `embed_resource` cannot
     // express "everything except cdylibs", the link lines for the remaining target kinds
-    // are printed below.
+    // are printed below - but only for target kinds the package actually has, because
+    // Cargo rejects instructions like `rustc-link-arg-tests` when the package has no
+    // such target.
     res.compile().with_context(|| {
       format!(
         "failed to compile `{}` into a Windows Resource file during tauri-build",
         window_icon_path.display()
       )
     })?;
-    let out_dir = env::var("OUT_DIR").context("failed to read OUT_DIR environment variable")?;
-    for line in windows_resource_link_args(&resource_lib_path(&out_dir)) {
-      println!("{line}");
+    if let Some(package) = &manifest.package {
+      let out_file = resource_lib_path(&out_dir);
+      if has_target_kind("tests", package.autotests, !manifest.test.is_empty()) {
+        println!("cargo:rustc-link-arg-tests={out_file}");
+      }
+      if has_target_kind("examples", package.autoexamples, !manifest.example.is_empty()) {
+        println!("cargo:rustc-link-arg-examples={out_file}");
+      }
+      if has_target_kind("benches", package.autobenches, !manifest.bench.is_empty()) {
+        println!("cargo:rustc-link-arg-benches={out_file}");
+      }
     }
 
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap();
@@ -959,27 +969,40 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
 /// the host (this code runs in a build script, so `cfg!` refers to the host):
 /// `libresource.a` on GNU Windows hosts (`windres`/`ar`) and `resource.lib` everywhere
 /// else (MSVC `rc.exe`, or `llvm-rc` when cross-compiling from a non-Windows host).
-fn resource_lib_path(out_dir: &str) -> String {
+fn resource_lib_path(out_dir: &Path) -> String {
   let file_name = if cfg!(all(target_os = "windows", not(target_env = "msvc"))) {
     "libresource.a"
   } else {
     "resource.lib"
   };
-  Path::new(out_dir).join(file_name).display().to_string()
+  out_dir.join(file_name).display().to_string()
 }
 
-/// The cargo instructions linking the compiled Windows resource into every target kind
-/// except binaries (linked via `WindowsResource::compile`) and cdylibs.
+/// Whether the package has any target of an auto-discovered kind (test, example or
+/// bench), mirroring Cargo's target discovery: explicit manifest sections always count,
+/// otherwise the kind's directory is scanned for Rust sources unless the matching
+/// `auto*` flag is disabled in the package manifest.
 ///
-/// The resource must stay out of cdylibs: Cargo also applies the `rustc-link-arg-cdylib`
-/// of dependencies to the cdylibs of dependent crates, so a cdylib can end up with two
-/// version resources and fail to link with `CVT1100: duplicate resource` (#16758).
-fn windows_resource_link_args(out_file: &str) -> [String; 3] {
-  [
-    format!("cargo:rustc-link-arg-tests={out_file}"),
-    format!("cargo:rustc-link-arg-examples={out_file}"),
-    format!("cargo:rustc-link-arg-benches={out_file}"),
-  ]
+/// The directory is relative to the package root, which is the working directory of the
+/// build script calling [`try_build`].
+fn has_target_kind(dir: &str, auto: bool, has_explicit_section: bool) -> bool {
+  if has_explicit_section {
+    return true;
+  }
+  auto && has_rust_sources(Path::new(dir))
+}
+
+/// Whether the directory contains a target entry point for Cargo's autodiscovery:
+/// a `.rs` file directly inside it or a subdirectory with a `main.rs`.
+fn has_rust_sources(dir: &Path) -> bool {
+  let Ok(entries) = fs::read_dir(dir) else {
+    return false;
+  };
+  entries.filter_map(|entry| entry.ok()).any(|entry| {
+    let path = entry.path();
+    path.extension().is_some_and(|ext| ext == "rs")
+      || (path.is_dir() && path.join("main.rs").is_file())
+  })
 }
 
 fn to_winres_version(v: &semver::Version) -> u64 {
@@ -1079,26 +1102,47 @@ mod tests {
   }
 
   #[test]
-  fn windows_resource_link_args_skip_cdylibs() {
-    // binaries are handled by `WindowsResource::compile` in `try_build`
-    let lines = crate::windows_resource_link_args("C:/app/target/out/resource.lib");
+  fn target_kind_detected_from_explicit_manifest_section() {
+    // explicit `[[test]]` / `[[example]]` / `[[bench]]` sections always count,
+    // even when the matching autodiscovery is disabled
+    assert!(crate::has_target_kind("definitely-missing-dir", false, true));
+  }
 
-    assert_eq!(
-      lines,
-      [
-        "cargo:rustc-link-arg-tests=C:/app/target/out/resource.lib".to_string(),
-        "cargo:rustc-link-arg-examples=C:/app/target/out/resource.lib".to_string(),
-        "cargo:rustc-link-arg-benches=C:/app/target/out/resource.lib".to_string(),
-      ]
-    );
-    // the resource must neither be linked into cdylibs (#16758) nor into every target
-    assert!(lines.iter().all(|l| !l.contains("cdylib")));
-    assert!(lines.iter().all(|l| !l.starts_with("cargo:rustc-link-arg=")));
+  #[test]
+  fn target_kind_not_detected_when_autodiscovery_disabled() {
+    assert!(!crate::has_target_kind("src", false, false));
+  }
+
+  #[test]
+  fn target_kind_detected_from_directory() {
+    let dir = std::env::temp_dir().join(format!("tauri-build-test-{}", std::process::id()));
+    let tests = dir.join("tests");
+    std::fs::create_dir_all(&tests).unwrap();
+
+    // empty directories are not enough
+    assert!(!crate::has_target_kind(tests.to_str().unwrap(), true, false));
+
+    std::fs::write(tests.join("some_test.rs"), "# [test] fn t() {}").unwrap();
+    assert!(crate::has_target_kind(tests.to_str().unwrap(), true, false));
+
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
+  fn rust_sources_detect_subdirectory_main_rs() {
+    let dir = std::env::temp_dir().join(format!("tauri-build-test-{}-sub", std::process::id()));
+    let sub = dir.join("integration");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join("main.rs"), "fn main() {}").unwrap();
+
+    assert!(crate::has_rust_sources(&dir));
+
+    std::fs::remove_dir_all(&dir).unwrap();
   }
 
   #[test]
   fn resource_lib_path_matches_embed_resource_naming() {
-    let path = crate::resource_lib_path("/app/target/out");
+    let path = crate::resource_lib_path(Path::new("/app/target/out"));
 
     // decided by the host's resource compiler (see `resource_lib_path`)
     if cfg!(all(target_os = "windows", not(target_env = "msvc"))) {

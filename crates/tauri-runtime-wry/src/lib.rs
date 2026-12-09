@@ -1439,6 +1439,9 @@ impl From<SynthesizedWindowEvent> for WindowEventWrapper {
   }
 }
 
+pub type TaskWithEventLoop<T> =
+  Box<dyn FnOnce(&EventLoopWindowTarget<Message<T>>, &WindowsStore) + Send>;
+
 pub type CreateWindowClosure<T> =
   Box<dyn FnOnce(&EventLoopWindowTarget<Message<T>>) -> Result<WindowWrapper> + Send>;
 
@@ -1460,7 +1463,7 @@ pub struct CreateWebviewOptions {
 
 pub enum Message<T: 'static> {
   Task(Box<dyn FnOnce() + Send>),
-  TaskWithEventLoop(Box<dyn FnOnce(&EventLoopWindowTarget<Message<T>>, &WindowsStore) + Send>),
+  TaskWithEventLoop(TaskWithEventLoop<T>),
   RequestExit(i32),
   Window(WindowId, WindowMessage),
   WebviewEvent(WindowId, WebviewId, WebviewEvent),

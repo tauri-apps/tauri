@@ -249,14 +249,7 @@ impl<T: UserEvent> Context<T> {
         .window_target
         .upgrade()
         .ok_or(Error::EventLoopClosed)?;
-      handle_user_message(
-        &event_loop,
-        message,
-        UserMessageContext {
-          window_id_map: &self.window_id_map,
-          windows: &self.main_thread.windows,
-        },
-      );
+      handle_user_message(&event_loop, message, &self.main_thread.windows);
       Ok(())
     } else {
       self
@@ -322,23 +315,18 @@ impl<T: UserEvent> Context<T> {
       })
       .unwrap_or((None, false));
 
-    let (tx, rx) = channel();
-    self.send_user_message(Message::CreateWindow(
-      window_id,
-      Box::new(move |event_loop| {
-        create_window(
-          window_id,
-          webview_id.unwrap_or_default(),
-          event_loop,
-          &context,
-          pending,
-          after_window_creation,
-        )
-      }),
-      tx,
-    ))?;
-    rx.recv()
-      .map_err(|_| crate::Error::FailedToReceiveMessage)??;
+    self.run_on_main_thread_with_event_loop_blocking(move |event_loop, windows| {
+      let window = create_window(
+        window_id,
+        webview_id.unwrap_or_default(),
+        event_loop,
+        &context,
+        pending,
+        after_window_creation,
+      )?;
+      windows.0.borrow_mut().insert(window_id, window);
+      Ok::<(), Error>(())
+    })??;
 
     let dispatcher = WryWindowDispatcher {
       window_id,
@@ -381,33 +369,54 @@ impl<T: UserEvent> Context<T> {
     let window_id_wrapper = Arc::new(Mutex::new(window_id));
     let window_id_wrapper_ = window_id_wrapper.clone();
 
-    let (tx, rx) = channel();
-    self.send_user_message(Message::CreateWebview(
-      window_id,
-      Box::new(move |window, _options| {
-        create_webview(
-          WebviewKind::WindowChild,
-          window,
-          window_id_wrapper_,
-          webview_id,
-          &context,
-          pending,
-          #[cfg(windows)]
-          _options.focused_webview,
-          #[cfg(any(
-            target_os = "linux",
-            target_os = "dragonfly",
-            target_os = "freebsd",
-            target_os = "netbsd",
-            target_os = "openbsd"
-          ))]
-          _options.gtk_fixed.as_ref(),
+    self.run_on_main_thread_with_event_loop_blocking(move |_, windows| {
+      let window = windows.0.borrow().get(&window_id).map(|w| {
+        (
+          w.inner.clone(),
+          CreateWebviewOptions {
+            #[cfg(windows)]
+            focused_webview: w.focused_webview.clone(),
+            #[cfg(any(
+              target_os = "linux",
+              target_os = "dragonfly",
+              target_os = "freebsd",
+              target_os = "netbsd",
+              target_os = "openbsd"
+            ))]
+            gtk_fixed: w.gtk_fixed.clone(),
+          },
         )
-      }),
-      tx,
-    ))?;
-    rx.recv()
-      .map_err(|_| crate::Error::FailedToReceiveMessage)??;
+      });
+      let Some((Some(window), _options)) = window else {
+        return Err(Error::WindowNotFound);
+      };
+
+      let webview = create_webview(
+        WebviewKind::WindowChild,
+        &window,
+        window_id_wrapper_,
+        webview_id,
+        &context,
+        pending,
+        #[cfg(windows)]
+        _options.focused_webview,
+        #[cfg(any(
+          target_os = "linux",
+          target_os = "dragonfly",
+          target_os = "freebsd",
+          target_os = "netbsd",
+          target_os = "openbsd"
+        ))]
+        _options.gtk_fixed.as_ref(),
+      )?;
+
+      let mut windows = windows.0.borrow_mut();
+      let window = windows.get_mut(&window_id).ok_or(Error::WindowNotFound)?;
+      window.webviews.push(webview);
+      window.has_children.store(true, Ordering::Relaxed);
+
+      Ok(())
+    })??;
 
     let dispatcher = WryWebviewDispatcher {
       window_id: window_id_wrapper,
@@ -1442,12 +1451,6 @@ impl From<SynthesizedWindowEvent> for WindowEventWrapper {
 pub type TaskWithEventLoop<T> =
   Box<dyn FnOnce(&EventLoopWindowTarget<Message<T>>, &WindowsStore) + Send>;
 
-pub type CreateWindowClosure<T> =
-  Box<dyn FnOnce(&EventLoopWindowTarget<Message<T>>) -> Result<WindowWrapper> + Send>;
-
-pub type CreateWebviewClosure =
-  Box<dyn FnOnce(&Window, CreateWebviewOptions) -> Result<WebviewWrapper> + Send>;
-
 pub struct CreateWebviewOptions {
   #[cfg(windows)]
   pub focused_webview: Arc<Mutex<FocusState>>,
@@ -1468,13 +1471,6 @@ pub enum Message<T: 'static> {
   Window(WindowId, WindowMessage),
   WebviewEvent(WindowId, WebviewId, WebviewEvent),
   SynthesizedWindowEvent(WindowId, SynthesizedWindowEvent),
-  CreateWebview(WindowId, CreateWebviewClosure, Sender<Result<()>>),
-  CreateWindow(WindowId, CreateWindowClosure<T>, Sender<Result<()>>),
-  CreateRawWindow(
-    WindowId,
-    Box<dyn FnOnce() -> (String, TaoWindowBuilder) + Send>,
-    Sender<Result<Weak<Window>>>,
-  ),
   UserEvent(T),
 }
 
@@ -2726,17 +2722,48 @@ impl<T: UserEvent> WryHandle<T> {
     self.context.run_on_main_thread_with_event_loop_blocking(f)
   }
 
-  /// Creates a new tao window using a callback, and returns its window id.
+  /// Creates a new tao window using a callback and returns a weak reference to it.
   pub fn create_tao_window<F: FnOnce() -> (String, TaoWindowBuilder) + Send + 'static>(
     &self,
     f: F,
   ) -> Result<Weak<Window>> {
-    let id = self.context.next_window_id();
-    let (tx, rx) = channel();
-    self
-      .context
-      .send_user_message(Message::CreateRawWindow(id, Box::new(f), tx))?;
-    rx.recv().unwrap()
+    let window_id = self.context.next_window_id();
+    let window_id_map = self.context.window_id_map.clone();
+    self.run_on_main_thread_with_event_loop_blocking(move |event_loop, windows| {
+      let (label, builder) = f();
+
+      #[cfg(windows)]
+      let is_window_transparent = builder.window.transparent;
+
+      let window = builder.build(event_loop).map_err(|_| Error::CreateWindow)?;
+      window_id_map.insert(window.id(), window_id);
+
+      let window = Arc::new(window);
+
+      windows.0.borrow_mut().insert(
+        window_id,
+        WindowWrapper {
+          label,
+          has_children: AtomicBool::new(false),
+          inner: Some(window.clone()),
+          window_event_listeners: Default::default(),
+          webviews: Vec::new(),
+          #[cfg(any(
+            target_os = "linux",
+            target_os = "dragonfly",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd"
+          ))]
+          gtk_fixed: None,
+          #[cfg(windows)]
+          is_window_transparent,
+          #[cfg(windows)]
+          focused_webview: Default::default(),
+        },
+      );
+      Ok(Arc::downgrade(&window))
+    })?
   }
 
   /// Gets the [`WindowId`] associated with the given [`TaoWindowId`].
@@ -3172,78 +3199,7 @@ impl<T: UserEvent> Runtime<T> for Wry<T> {
     window_id: WindowId,
     pending: PendingWebview<T, Self>,
   ) -> Result<DetachedWebview<T, Self>> {
-    let label = pending.label.clone();
-
-    let window = self
-      .context
-      .main_thread
-      .windows
-      .0
-      .borrow()
-      .get(&window_id)
-      .map(|w| {
-        (
-          w.inner.clone(),
-          CreateWebviewOptions {
-            #[cfg(windows)]
-            focused_webview: w.focused_webview.clone(),
-            #[cfg(any(
-              target_os = "linux",
-              target_os = "dragonfly",
-              target_os = "freebsd",
-              target_os = "netbsd",
-              target_os = "openbsd"
-            ))]
-            gtk_fixed: w.gtk_fixed.clone(),
-          },
-        )
-      });
-    if let Some((Some(window), _options)) = window {
-      let window_id_wrapper = Arc::new(Mutex::new(window_id));
-
-      let webview_id = self.context.next_webview_id();
-
-      let webview = create_webview(
-        WebviewKind::WindowChild,
-        &window,
-        window_id_wrapper.clone(),
-        webview_id,
-        &self.context,
-        pending,
-        #[cfg(windows)]
-        _options.focused_webview,
-        #[cfg(any(
-          target_os = "linux",
-          target_os = "dragonfly",
-          target_os = "freebsd",
-          target_os = "netbsd",
-          target_os = "openbsd"
-        ))]
-        _options.gtk_fixed.as_ref(),
-      )?;
-
-      if let Some(w) = self
-        .context
-        .main_thread
-        .windows
-        .0
-        .borrow_mut()
-        .get_mut(&window_id)
-      {
-        w.webviews.push(webview);
-        w.has_children.store(true, Ordering::Relaxed);
-      }
-
-      let dispatcher = WryWebviewDispatcher {
-        window_id: window_id_wrapper,
-        webview_id,
-        context: self.context.clone(),
-      };
-
-      Ok(DetachedWebview { label, dispatcher })
-    } else {
-      Err(Error::WindowNotFound)
-    }
+    self.context.create_webview(window_id, pending)
   }
 
   fn primary_monitor(&self) -> Option<Monitor> {
@@ -3444,20 +3400,11 @@ pub struct EventLoopIterationContext<'a, T: UserEvent> {
   pub active_tracing_spans: &'a ActiveTraceSpanStore,
 }
 
-struct UserMessageContext<'a> {
-  windows: &'a WindowsStore,
-  window_id_map: &'a WindowIdStore,
-}
-
 fn handle_user_message<T: UserEvent>(
   event_loop: &EventLoopWindowTarget<Message<T>>,
   message: Message<T>,
-  context: UserMessageContext,
+  windows: &WindowsStore,
 ) {
-  let UserMessageContext {
-    window_id_map,
-    windows,
-  } = context;
   match message {
     Message::Task(task) => task(),
     Message::TaskWithEventLoop(task) => task(event_loop, windows),
@@ -3872,90 +3819,6 @@ fn handle_user_message<T: UserEvent>(
     }
     Message::WebviewEvent(..) => { /* already handled */ }
     Message::SynthesizedWindowEvent(..) => { /* already handled */ }
-    Message::CreateWebview(window_id, handler, sender) => {
-      let window = windows.0.borrow().get(&window_id).map(|w| {
-        (
-          w.inner.clone(),
-          CreateWebviewOptions {
-            #[cfg(windows)]
-            focused_webview: w.focused_webview.clone(),
-            #[cfg(any(
-              target_os = "linux",
-              target_os = "dragonfly",
-              target_os = "freebsd",
-              target_os = "netbsd",
-              target_os = "openbsd"
-            ))]
-            gtk_fixed: w.gtk_fixed.clone(),
-          },
-        )
-      });
-      if let Some((Some(window), options)) = window {
-        match handler(&window, options) {
-          Ok(webview) => {
-            if let Some(w) = windows.0.borrow_mut().get_mut(&window_id) {
-              w.webviews.push(webview);
-              w.has_children.store(true, Ordering::Relaxed);
-            }
-            // SAFETY: The caller calls blocking `rx.recv()` so the receiver will never be dropped before this
-            let _ = sender.send(Ok(()));
-          }
-          Err(e) => {
-            // SAFETY: The caller calls blocking `rx.recv()` so the receiver will never be dropped before this
-            let _ = sender.send(Err(e));
-          }
-        }
-      }
-    }
-    Message::CreateWindow(window_id, handler, sender) => match handler(event_loop) {
-      Ok(webview) => {
-        windows.0.borrow_mut().insert(window_id, webview);
-        // SAFETY: The caller calls blocking `rx.recv()` so the receiver will never be dropped before this
-        let _ = sender.send(Ok(()));
-      }
-      Err(e) => {
-        // SAFETY: The caller calls blocking `rx.recv()` so the receiver will never be dropped before this
-        let _ = sender.send(Err(e));
-      }
-    },
-    Message::CreateRawWindow(window_id, handler, sender) => {
-      let (label, builder) = handler();
-
-      #[cfg(windows)]
-      let is_window_transparent = builder.window.transparent;
-
-      if let Ok(window) = builder.build(event_loop) {
-        window_id_map.insert(window.id(), window_id);
-
-        let window = Arc::new(window);
-
-        windows.0.borrow_mut().insert(
-          window_id,
-          WindowWrapper {
-            label,
-            has_children: AtomicBool::new(false),
-            inner: Some(window.clone()),
-            window_event_listeners: Default::default(),
-            webviews: Vec::new(),
-            #[cfg(any(
-              target_os = "linux",
-              target_os = "dragonfly",
-              target_os = "freebsd",
-              target_os = "netbsd",
-              target_os = "openbsd"
-            ))]
-            gtk_fixed: None,
-            #[cfg(windows)]
-            is_window_transparent,
-            #[cfg(windows)]
-            focused_webview: Default::default(),
-          },
-        );
-        let _ = sender.send(Ok(Arc::downgrade(&window)));
-      } else {
-        let _ = sender.send(Err(Error::CreateWindow));
-      }
-    }
 
     Message::UserEvent(_) => (),
   }
@@ -4159,14 +4022,7 @@ fn handle_event_loop<T: UserEvent>(
       }
       Message::UserEvent(t) => callback(RunEvent::UserEvent(t)),
       message => {
-        handle_user_message(
-          event_loop,
-          message,
-          UserMessageContext {
-            window_id_map,
-            windows,
-          },
-        );
+        handle_user_message(event_loop, message, windows);
       }
     },
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]

@@ -54,6 +54,26 @@ impl AppWebview {
     })
   }
 
+  pub(crate) fn focus_x11(&self) {
+    if self.native_visible() != Some(true) {
+      return;
+    }
+    let xid = self.host.window_handle();
+    if xid == 0 {
+      return;
+    }
+    with_cef_display((), |xlib, display| unsafe {
+      (xlib.XSetInputFocus)(
+        display,
+        xid as xlib::Window,
+        xlib::RevertToParent,
+        xlib::CurrentTime,
+      );
+    });
+  }
+
+
+
   fn xid(&self) -> xlib::Window {
     let xid = self.host.window_handle();
     assert_ne!(xid, 0, "failed to get XID");

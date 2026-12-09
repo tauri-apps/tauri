@@ -1849,7 +1849,7 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
   }
 
   #[cfg(not(desktop))]
-  fn reparent(&self, window_id: WindowId) -> Result<()> {
+  fn reparent(&self, _window_id: WindowId) -> Result<()> {
     // Not supported
     Err(Error::FailedToSendMessage)
   }

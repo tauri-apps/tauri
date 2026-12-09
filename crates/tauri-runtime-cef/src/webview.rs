@@ -1101,7 +1101,11 @@ impl<T: UserEvent> WinitCefApp<T> {
       WebviewMessage::GoForward => child.browser.go_forward(),
       WebviewMessage::CanGoForward(tx) => _ = tx.send(Ok(child.browser.can_go_forward() == 1)),
       WebviewMessage::Close => child.host.close_browser(0),
-      WebviewMessage::SetFocus => child.host.set_focus(1),
+  WebviewMessage::SetFocus => {
+        child.host.set_focus(1);
+        #[cfg(target_os = "linux")]
+        child.focus_x11();
+      }
       WebviewMessage::Url(tx) => {
         let url = child.url().unwrap_or_default();
         let _ = tx.send(Ok(url));

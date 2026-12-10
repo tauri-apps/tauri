@@ -174,7 +174,7 @@ cargo_toml = "1.0"
 http-range = "0.1.5"
 
 [features]
-default = ["compression", "common-controls-v6", "dynamic-acl"]
+default = ["compression", "common-controls-v6"]
 unstable = []
 common-controls-v6 = [
   "tray-icon?/muda-common-controls-v6",

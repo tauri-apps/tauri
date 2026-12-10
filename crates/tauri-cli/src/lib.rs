@@ -193,16 +193,48 @@ where
   I: IntoIterator<Item = A>,
   A: Into<OsString> + Clone,
 {
-  if let Err(e) = try_run(args, bin_name) {
-    log::error!("{e}");
-    exit(1);
+  match try_run_with_exit_code(args, bin_name) {
+    // return normally on success: `process::exit` skips destructors and
+    // does not flush buffered stdout, and the previous behavior on this
+    // path was to return.
+    Ok(0) => {}
+    Ok(code) => exit(code),
+    Err(e) => {
+      log::error!("{e}");
+      exit(1);
+    }
   }
 }
 
 /// Run the Tauri CLI with the passed arguments.
 ///
 /// It is similar to [`run`], but instead of exiting on an error, it returns a result.
+/// It never exits the process: `--help` and `--version` print their output and return
+/// `Ok(())`, and usage errors print their message and return `Err`.
 pub fn try_run<I, A>(args: I, bin_name: Option<String>) -> Result<()>
+where
+  I: IntoIterator<Item = A>,
+  A: Into<OsString> + Clone,
+{
+  match try_run_with_exit_code(args, bin_name) {
+    Ok(0) => Ok(()),
+    Ok(code) => Err(Error::GenericError(format!(
+      "command exited with code {code}"
+    ))),
+    Err(e) => Err(e),
+  }
+}
+
+/// Run the Tauri CLI with the passed arguments, returning the process exit code.
+///
+/// It is similar to [`try_run`], but instead of mapping a non-zero exit code to an
+/// error, it returns the code itself: `0` on success (including `--help` and
+/// `--version`, whose output is printed) and clap's exit code (e.g. `2`) on usage
+/// errors. Callers must exit with the returned code on the main thread instead of
+/// calling [`std::process::exit`] on a worker thread: exiting elsewhere runs the
+/// process's static destructors while other threads (e.g. Node.js' main thread)
+/// are still alive.
+pub fn try_run_with_exit_code<I, A>(args: I, bin_name: Option<String>) -> Result<i32>
 where
   I: IntoIterator<Item = A>,
   A: Into<OsString> + Clone,
@@ -212,12 +244,22 @@ where
     None => Cli::command(),
   };
   let cli_ = cli.clone();
-  let matches = cli.get_matches_from(args);
+  let matches = match cli.try_get_matches_from(args) {
+    Ok(matches) => matches,
+    Err(e) => {
+      // clap prints `--help`/`--version` to stdout and errors to stderr
+      let _ = e.print();
+      return Ok(e.exit_code());
+    }
+  };
 
   let res = Cli::from_arg_matches(&matches).map_err(format_error::<Cli>);
   let cli = match res {
     Ok(s) => s,
-    Err(e) => e.exit(),
+    Err(e) => {
+      let _ = e.print();
+      return Ok(e.exit_code());
+    }
   };
   // set the verbosity level so subsequent CLI calls (xcode-script, android-studio-script) refer to it
   let verbosity_number = get_verbosity(cli.verbose);
@@ -294,7 +336,7 @@ where
     Commands::Inspect(cli) => inspect::command(cli)?,
   }
 
-  Ok(())
+  Ok(0)
 }
 
 /// This maps the occurrence of `--verbose` flags to the correct log level
@@ -431,6 +473,49 @@ mod tests {
   fn help_output_includes_build() {
     let help = Cli::command().render_help().to_string();
     assert!(help.contains("Build"));
+  }
+
+  #[test]
+  fn try_run_with_exit_code_returns_exit_code_without_exiting() {
+    // `--version`, `--help` and usage errors must not exit the process: the
+    // napi binding runs `try_run_with_exit_code` on a worker thread, where
+    // `std::process::exit` would run static destructors (e.g. Node.js' V8
+    // platform) while the main thread is still alive and crash Node 26.
+    assert_eq!(
+      crate::try_run_with_exit_code(["--version"], None).unwrap(),
+      0
+    );
+    assert_eq!(crate::try_run_with_exit_code(["--help"], None).unwrap(), 0);
+    // subcommand help also prints and returns 0
+    assert_eq!(
+      crate::try_run_with_exit_code(["build", "--help"], None).unwrap(),
+      0
+    );
+    assert_eq!(
+      crate::try_run_with_exit_code(["definitely-not-a-command"], None).unwrap(),
+      2
+    );
+    // unknown flag and no arguments at all are usage errors
+    assert_eq!(
+      crate::try_run_with_exit_code(["--unknown-flag"], None).unwrap(),
+      2
+    );
+    assert_eq!(
+      crate::try_run_with_exit_code(Vec::<&str>::new(), None).unwrap(),
+      2
+    );
+  }
+
+  #[test]
+  fn try_run_wrapper_returns_result_without_exiting() {
+    // the `try_run` wrapper keeps the original `Result<()>` signature:
+    // `--help`/`--version` print and return `Ok(())`, usage errors print
+    // and return `Err` — and nothing here exits the process.
+    assert!(crate::try_run(["--version"], None).is_ok());
+    assert!(crate::try_run(["--help"], None).is_ok());
+    assert!(crate::try_run(["build", "--help"], None).is_ok());
+    assert!(crate::try_run(["definitely-not-a-command"], None).is_err());
+    assert!(crate::try_run(Vec::<&str>::new(), None).is_err());
   }
 
   #[cfg(unix)]

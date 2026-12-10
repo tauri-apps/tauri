@@ -825,10 +825,9 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
 
     let mut res = WindowsResource::new();
 
-    if let Some(manifest) = attributes.windows_attributes.app_manifest {
-      res.set_manifest(&manifest);
-    }
-
+    // the app manifest is compiled separately below (see `compile_app_manifest_for_everything`):
+    // it has to reach every target including the library's unit test binary, while the rest
+    // of the resource (version info, icon) must stay out of cdylibs.
     for content in attributes.windows_attributes.append_rc_content {
       res.append_rc_content(&content);
     }
@@ -881,33 +880,33 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
       )));
     }
 
-    // Link the resource into every target except cdylibs: test binaries that link Tauri
-    // need the app manifest, otherwise they fail with `STATUS_ENTRYPOINT_NOT_FOUND` (#13419),
-    // but linking it into cdylibs can clash with resources of dependencies that ship their
-    // own resource file, failing the build with `CVT1100: duplicate resource` (#16758).
+    // Link the resource (version info, icon) into every target except cdylibs: linking it
+    // into cdylibs can clash with resources of dependencies that ship their own resource
+    // file, failing the build with `CVT1100: duplicate resource` (#16758).
     //
-    // `compile` links the resource into the binaries, and since `embed_resource` cannot
-    // express "everything except cdylibs", the link lines for the remaining target kinds
-    // are printed below - but only for target kinds the package actually has, because
-    // Cargo rejects instructions like `rustc-link-arg-tests` when the package has no
-    // such target.
+    // `compile` links the resource into the binaries (including autodiscovered ones), and
+    // since `embed_resource` cannot express "everything except cdylibs", the link lines for
+    // the remaining target kinds are printed below - but only for target kinds the package
+    // actually has, because Cargo rejects instructions like `rustc-link-arg-tests` when the
+    // package has no such target.
     res.compile().with_context(|| {
       format!(
         "failed to compile `{}` into a Windows Resource file during tauri-build",
         window_icon_path.display()
       )
     })?;
-    if let Some(package) = &manifest.package {
-      let out_file = resource_lib_path(&out_dir);
-      if has_target_kind("tests", package.autotests, !manifest.test.is_empty()) {
-        println!("cargo:rustc-link-arg-tests={out_file}");
-      }
-      if has_target_kind("examples", package.autoexamples, !manifest.example.is_empty()) {
-        println!("cargo:rustc-link-arg-examples={out_file}");
-      }
-      if has_target_kind("benches", package.autobenches, !manifest.bench.is_empty()) {
-        println!("cargo:rustc-link-arg-benches={out_file}");
-      }
+    let package_root = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    for line in windows_resource_link_args(&manifest, &resource_lib_path(&out_dir), &package_root) {
+      println!("{line}");
+    }
+
+    // Link the app manifest into all targets (not only binaries) so test binaries that link
+    // Tauri also get it, otherwise they fail with `STATUS_ENTRYPOINT_NOT_FOUND` (#13419).
+    // This has to go through `compile_for_everything`: it is the only way to reach the
+    // library's unit test binary, `rustc-link-arg-tests` only covers integration tests.
+    if let Some(manifest) = attributes.windows_attributes.app_manifest {
+      compile_app_manifest_for_everything(&out_dir, &manifest)
+        .context("failed to compile the application manifest during tauri-build")?;
     }
 
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap();
@@ -1003,6 +1002,62 @@ fn has_rust_sources(dir: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "rs")
       || (path.is_dir() && path.join("main.rs").is_file())
   })
+}
+
+/// The `cargo:rustc-link-arg-*` lines linking the compiled Windows resource into the
+/// integration tests, examples and benches the package actually has, skipping kinds it
+/// does not have (Cargo rejects e.g. `rustc-link-arg-tests` when the package has no such
+/// target). Target kinds are detected with [`has_target_kind`], so autodiscovered
+/// `tests/*.rs` etc. without an explicit manifest section are covered too.
+fn windows_resource_link_args<M>(
+  manifest: &Manifest<M>,
+  resource_lib: &str,
+  package_root: &Path,
+) -> Vec<String> {
+  let Some(package) = &manifest.package else {
+    return Vec::new();
+  };
+  [
+    ("tests", package.autotests, !manifest.test.is_empty()),
+    (
+      "examples",
+      package.autoexamples,
+      !manifest.example.is_empty(),
+    ),
+    ("benches", package.autobenches, !manifest.bench.is_empty()),
+  ]
+  .into_iter()
+  .filter(|&(dir, auto, explicit)| {
+    has_target_kind(&package_root.join(dir).to_string_lossy(), auto, explicit)
+  })
+  .map(|(kind, _, _)| format!("cargo:rustc-link-arg-{kind}={resource_lib}"))
+  .collect()
+}
+
+/// Compiles the application manifest on its own and links it into every target, so unit
+/// tests keep working (see the call site in [`try_build`]).
+///
+/// Only the manifest is in this resource file: the version info and icon stay in the main
+/// resource, which must not reach cdylibs (#16758). The manifest itself cannot clash
+/// there - the duplicate-resource failure is about `VERSIONINFO` (resource type 16),
+/// while the manifest is resource type 24.
+fn compile_app_manifest_for_everything(out_dir: &Path, manifest: &str) -> Result<()> {
+  let manifest_path = out_dir.join("app-manifest.xml");
+  fs::write(&manifest_path, manifest)?;
+
+  let rc_path = out_dir.join("app-manifest.rc");
+  let escaped_manifest_path = manifest_path
+    .display()
+    .to_string()
+    .replace('\\', "\\\\")
+    .replace('"', "\\\"");
+  fs::write(
+    &rc_path,
+    format!("#pragma code_page(65001)\n1 24 \"{escaped_manifest_path}\"\n"),
+  )?;
+
+  embed_resource::compile_for_everything(&rc_path, embed_resource::NONE).manifest_required()?;
+  Ok(())
 }
 
 fn to_winres_version(v: &semver::Version) -> u64 {
@@ -1105,7 +1160,11 @@ mod tests {
   fn target_kind_detected_from_explicit_manifest_section() {
     // explicit `[[test]]` / `[[example]]` / `[[bench]]` sections always count,
     // even when the matching autodiscovery is disabled
-    assert!(crate::has_target_kind("definitely-missing-dir", false, true));
+    assert!(crate::has_target_kind(
+      "definitely-missing-dir",
+      false,
+      true
+    ));
   }
 
   #[test]
@@ -1120,7 +1179,11 @@ mod tests {
     std::fs::create_dir_all(&tests).unwrap();
 
     // empty directories are not enough
-    assert!(!crate::has_target_kind(tests.to_str().unwrap(), true, false));
+    assert!(!crate::has_target_kind(
+      tests.to_str().unwrap(),
+      true,
+      false
+    ));
 
     std::fs::write(tests.join("some_test.rs"), "# [test] fn t() {}").unwrap();
     assert!(crate::has_target_kind(tests.to_str().unwrap(), true, false));
@@ -1150,6 +1213,94 @@ mod tests {
     } else {
       assert!(path.ends_with("resource.lib"));
     }
+  }
+
+  #[test]
+  fn windows_resource_link_args_skip_missing_target_kinds() {
+    let manifest = cargo_toml::Manifest::<cargo_toml::Value>::from_str(
+      r#"
+        [package]
+        name = "app"
+        version = "0.1.0"
+
+        [[bin]]
+        name = "app"
+        path = "src/main.rs"
+      "#,
+    )
+    .unwrap();
+
+    assert!(
+      crate::windows_resource_link_args(
+        &manifest,
+        "resource.lib",
+        Path::new("/definitely-missing")
+      )
+      .is_empty()
+    );
+  }
+
+  #[test]
+  fn windows_resource_link_args_cover_explicit_target_kinds() {
+    let manifest = cargo_toml::Manifest::<cargo_toml::Value>::from_str(
+      r#"
+        [package]
+        name = "app"
+        version = "0.1.0"
+
+        [[test]]
+        name = "it"
+        path = "tests/it.rs"
+
+        [[example]]
+        name = "demo"
+        path = "examples/demo.rs"
+
+        [[bench]]
+        name = "bench"
+        path = "benches/bench.rs"
+      "#,
+    )
+    .unwrap();
+
+    assert_eq!(
+      crate::windows_resource_link_args(
+        &manifest,
+        "resource.lib",
+        Path::new("/definitely-missing")
+      ),
+      [
+        "cargo:rustc-link-arg-tests=resource.lib",
+        "cargo:rustc-link-arg-examples=resource.lib",
+        "cargo:rustc-link-arg-benches=resource.lib",
+      ]
+    );
+  }
+
+  #[test]
+  fn windows_resource_link_args_cover_autodiscovered_tests() {
+    let dir =
+      std::env::temp_dir().join(format!("tauri-build-test-{}-autodisc", std::process::id()));
+    let tests = dir.join("tests");
+    std::fs::create_dir_all(&tests).unwrap();
+    std::fs::write(tests.join("some_test.rs"), "#[test] fn t() {}").unwrap();
+
+    // no explicit `[[test]]` section: the `tests/` directory alone has to count
+    let manifest = cargo_toml::Manifest::<cargo_toml::Value>::from_str(
+      r#"
+        [package]
+        name = "app"
+        version = "0.1.0"
+      "#,
+    )
+    .unwrap();
+
+    assert_eq!(
+      crate::windows_resource_link_args(&manifest, "resource.lib", &dir),
+      ["cargo:rustc-link-arg-tests=resource.lib"]
+    );
+
+    std::fs::remove_dir_all(&dir).unwrap();
   }
 
   #[test]

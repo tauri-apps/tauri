@@ -15,13 +15,13 @@ use napi::{
 pub fn run(
   args: Vec<String>,
   bin_name: Option<String>,
-  callback: Arc<ThreadsafeFunction<bool>>,
+  callback: Arc<ThreadsafeFunction<i32>>,
 ) -> Result<()> {
   // we need to run in a separate thread so Node.js consumers
   // can do work while `tauri dev` is running.
   std::thread::spawn(move || {
     let res = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-      tauri_cli::try_run(args, bin_name).inspect_err(|e| eprintln!("{e:#}"))
+      tauri_cli::try_run_with_exit_code(args, bin_name).inspect_err(|e| eprintln!("{e:#}"))
     })) {
       Ok(t) => t,
       Err(_) => {
@@ -35,8 +35,12 @@ pub fn run(
       }
     };
 
+    // the exit code is returned to Node.js instead of exiting here:
+    // exiting on this worker thread would run the process's static
+    // destructors (e.g. Node.js' V8 platform) while the main thread is
+    // still alive, which crashes Node 26.
     match res {
-      Ok(_) => callback.call(Ok(true), ThreadsafeFunctionCallMode::Blocking),
+      Ok(code) => callback.call(Ok(code), ThreadsafeFunctionCallMode::Blocking),
       Err(e) => callback.call(
         Err(Error::new(Status::GenericFailure, format!("{e:#}"))),
         ThreadsafeFunctionCallMode::Blocking,

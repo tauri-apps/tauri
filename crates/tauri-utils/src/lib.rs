@@ -395,14 +395,105 @@ pub fn display_path<P: AsRef<Path>>(p: P) -> String {
 /// Write the file only if the content of the existing file (if any) is different.
 ///
 /// This will always write unless the file exists with identical content.
+///
+/// The content is written to a temporary file in the same directory which is then renamed over `path`,
+/// so a concurrent reader (e.g. another compilation reading the file with `include_bytes!`)
+/// sees either the previous or the complete new content, never a truncated file.
 pub fn write_if_changed<P, C>(path: P, content: C) -> std::io::Result<()>
 where
   P: AsRef<Path>,
   C: AsRef<[u8]>,
 {
-  if std::fs::read(&path).is_ok_and(|existing| existing == content.as_ref()) {
+  static TEMP_FILE_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+  let path = path.as_ref();
+  let content = content.as_ref();
+  if std::fs::read(path).is_ok_and(|existing| existing == content) {
     return Ok(());
   }
 
-  std::fs::write(path, content)
+  let mut temp = path.as_os_str().to_owned();
+  temp.push(format!(
+    ".{}.{}.tmp",
+    std::process::id(),
+    TEMP_FILE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+  ));
+  let temp = PathBuf::from(temp);
+
+  if let Err(error) = std::fs::write(&temp, content) {
+    let _ = std::fs::remove_file(&temp);
+    return Err(error);
+  }
+
+  match std::fs::rename(&temp, path) {
+    Ok(()) => Ok(()),
+    Err(error) => {
+      let _ = std::fs::remove_file(&temp);
+      // the rename can fail on Windows while another process has the file open,
+      // which is fine if that process already wrote the same content
+      if std::fs::read(path).is_ok_and(|existing| existing == content) {
+        Ok(())
+      } else {
+        Err(error)
+      }
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::write_if_changed;
+
+  #[test]
+  fn write_if_changed_writes_new_and_changed_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file.txt");
+
+    write_if_changed(&path, b"first").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"first");
+
+    write_if_changed(&path, b"second").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"second");
+
+    // no temporary files are left behind
+    let entries = std::fs::read_dir(dir.path()).unwrap().count();
+    assert_eq!(entries, 1);
+  }
+
+  #[test]
+  fn write_if_changed_keeps_identical_file_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file.txt");
+    std::fs::write(&path, b"same").unwrap();
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    write_if_changed(&path, b"same").unwrap();
+
+    assert_eq!(
+      std::fs::metadata(&path).unwrap().modified().unwrap(),
+      modified
+    );
+  }
+
+  // A reader that opened the previous file must never observe it truncated or partially written,
+  // which happens when the file is truncated and rewritten in place.
+  #[cfg(unix)]
+  #[test]
+  fn write_if_changed_does_not_rewrite_the_existing_file_in_place() {
+    use std::io::{Read, Seek};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("icon.rgba");
+    std::fs::write(&path, b"old content").unwrap();
+
+    let mut reader = std::fs::File::open(&path).unwrap();
+    write_if_changed(&path, b"new content!").unwrap();
+
+    let mut seen = Vec::new();
+    reader.rewind().unwrap();
+    reader.read_to_end(&mut seen).unwrap();
+    assert_eq!(seen, b"old content");
+    assert_eq!(std::fs::read(&path).unwrap(), b"new content!");
+  }
 }

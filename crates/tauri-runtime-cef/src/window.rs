@@ -869,7 +869,7 @@ impl<T: UserEvent> WinitCefApp<T> {
     ))]
     if let Some(after_window_creation) = _after_window_creation {
       use gtk::glib::translate::ToGlibPtr;
-      use winit::platform::gtk4::WindowExtGtk4;
+      use winit_gtk4::WindowExtGtk4;
 
       let gtk_window = appwindow.window.gtk_window().unwrap();
       let default_vbox = appwindow.cef_host.default_vbox();
@@ -1084,7 +1084,7 @@ impl<T: UserEvent> WinitCefApp<T> {
       ))]
       WindowMessage::GtkWindow(tx) => {
         use gtk::glib::translate::ToGlibPtr;
-        use winit::platform::gtk4::WindowExtGtk4;
+        use winit_gtk4::WindowExtGtk4;
 
         let gtk_window = appwindow.window.gtk_window().unwrap();
         let ptr: *mut gtk::ffi::GtkApplicationWindow = gtk_window.to_glib_full();

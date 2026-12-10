@@ -11,6 +11,7 @@ use crate::{
       util::{
         NSIS_OUTPUT_FOLDER_NAME, NSIS_UPDATER_OUTPUT_FOLDER_NAME, download_webview2_bootstrapper,
         download_webview2_offline_installer, tools_directory, vc_runtime_dlls,
+        webview2_offline_installer_cache_dir,
       },
     },
   },
@@ -712,8 +713,10 @@ fn build_nsis_app_installer(
       );
     }
     WebviewInstallMode::OfflineInstaller { silent: _ } => {
-      let webview2_installer_path =
-        download_webview2_offline_installer(&tauri_tools_path.join(arch), arch)?;
+      let webview2_installer_path = download_webview2_offline_installer(
+        &webview2_offline_installer_cache_dir(tauri_tools_path, arch),
+        arch,
+      )?;
       data.insert("webview2_installer_path", to_json(webview2_installer_path));
     }
     _ => {}

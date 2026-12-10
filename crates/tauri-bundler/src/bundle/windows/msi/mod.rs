@@ -11,6 +11,7 @@ use crate::{
       util::{
         WIX_OUTPUT_FOLDER_NAME, WIX_UPDATER_OUTPUT_FOLDER_NAME, download_webview2_bootstrapper,
         download_webview2_offline_installer, tools_directory, vc_runtime_dlls,
+        webview2_offline_installer_cache_dir,
       },
     },
   },
@@ -71,7 +72,7 @@ pub fn bundle_project(settings: &Settings, updater: bool) -> crate::Result<Vec<P
     get_and_extract_wix(&wix_path)?;
   }
 
-  build_wix_app_installer(settings, &wix_path, updater)
+  build_wix_app_installer(settings, &wix_path, &tauri_tools_path, updater)
 }
 
 // For Cross Platform Compilation.
@@ -455,10 +456,16 @@ fn run_light(
 //   Ok(())
 // }
 
+fn wix_source_path(path: &Path) -> crate::Result<String> {
+  let absolute = std::path::absolute(path)?;
+  Ok(html_escape(&dunce::simplified(&absolute).to_string_lossy()))
+}
+
 // Entry point for bundling and creating the MSI installer. For now the only supported platform is Windows x64.
 pub fn build_wix_app_installer(
   settings: &Settings,
   wix_toolset_path: &Path,
+  tauri_tools_path: &Path,
   updater: bool,
 ) -> crate::Result<Vec<PathBuf>> {
   let arch = match settings.binary_arch() {
@@ -550,16 +557,21 @@ pub fn build_wix_app_installer(
       );
     }
     WebviewInstallMode::EmbedBootstrapper { silent: _ } => {
-      let webview2_bootstrapper_path = download_webview2_bootstrapper(&output_path)?;
+      let webview2_bootstrapper_path = download_webview2_bootstrapper(tauri_tools_path)?;
       data.insert(
         "webview2_bootstrapper_path",
-        to_json(webview2_bootstrapper_path),
+        to_json(wix_source_path(&webview2_bootstrapper_path)?),
       );
     }
     WebviewInstallMode::OfflineInstaller { silent: _ } => {
-      let webview2_installer_path =
-        download_webview2_offline_installer(&output_path.join(arch), arch)?;
-      data.insert("webview2_installer_path", to_json(webview2_installer_path));
+      let webview2_installer_path = download_webview2_offline_installer(
+        &webview2_offline_installer_cache_dir(tauri_tools_path, arch),
+        arch,
+      )?;
+      data.insert(
+        "webview2_installer_path",
+        to_json(wix_source_path(&webview2_installer_path)?),
+      );
     }
   }
 
@@ -1147,5 +1159,80 @@ mod tests {
     assert_eq!(file_ids, vec![resource_id]);
     assert!(wix_data.contains(r#"Name="myFileRenamed""#));
     assert!(wix_data.contains(r#"Source="MyFile""#));
+  }
+
+  #[test]
+  fn msi_webview2_cache_lives_in_tools_directory_outside_wix_output() {
+    use crate::bundle::{PackageSettings, SettingsBuilder};
+
+    let dir = tempfile::tempdir().unwrap();
+    let out_dir = dir.path().join("target").join("release");
+    let local_tools_dir = dir.path().join("target");
+    fs::create_dir_all(&out_dir).unwrap();
+
+    let settings = SettingsBuilder::new()
+      .project_out_directory(&out_dir)
+      .local_tools_directory(&local_tools_dir)
+      .package_settings(PackageSettings {
+        product_name: "TestApp".into(),
+        version: "1.0.0".into(),
+        description: "Test".into(),
+        homepage: None,
+        authors: None,
+        default_run: None,
+      })
+      .build()
+      .unwrap();
+
+    let tools_dir = tools_directory(&settings).unwrap();
+    let wix_output_dir = settings.project_out_directory().join("wix").join("x64");
+    let cached_installer = webview2_offline_installer_cache_dir(&tools_dir, "x64")
+      .join("00000000-0000-0000-0000-000000000000")
+      .join("MicrosoftEdgeWebView2RuntimeInstallerX64.exe");
+
+    fs::create_dir_all(&wix_output_dir).unwrap();
+    fs::create_dir_all(cached_installer.parent().unwrap()).unwrap();
+    fs::write(&cached_installer, b"cached webview2 installer").unwrap();
+
+    assert!(cached_installer.starts_with(&tools_dir));
+    assert!(!cached_installer.starts_with(&wix_output_dir));
+
+    // Wiping the per-build WiX output directory must not remove the cached installer.
+    fs::remove_dir_all(&wix_output_dir).unwrap();
+    assert!(cached_installer.exists());
+    assert_eq!(
+      fs::read(&cached_installer).unwrap(),
+      b"cached webview2 installer"
+    );
+  }
+
+  #[test]
+  fn wix_source_path_escapes_xml_special_characters_for_main_wxs() {
+    let dir = tempfile::tempdir().unwrap();
+    let installer_path = dir
+      .path()
+      .join("R&D Tools")
+      .join("x64")
+      .join("guid")
+      .join("MicrosoftEdgeWebView2RuntimeInstallerX64.exe");
+
+    let escaped = wix_source_path(&installer_path).unwrap();
+    assert!(Path::new(&escaped).is_absolute());
+    assert!(escaped.contains("R&amp;D Tools"));
+    assert!(!escaped.contains("R&D Tools"));
+
+    let mut handlebars = Handlebars::new();
+    handlebars.register_escape_fn(handlebars::no_escape);
+    let mut data = BTreeMap::new();
+    data.insert("install_webview", to_json(true));
+    data.insert("webview2_installer_path", to_json(&escaped));
+    data.insert("webview_installer_args", to_json("/silent"));
+
+    let rendered = handlebars
+      .render_template(include_str!("./main.wxs"), &data)
+      .unwrap();
+    assert!(rendered.contains(&format!(
+      r#"<Binary Id="MicrosoftEdgeWebView2RuntimeInstaller.exe" SourceFile="{escaped}"/>"#
+    )));
   }
 }

@@ -884,12 +884,17 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
     // into cdylibs can clash with resources of dependencies that ship their own resource
     // file, failing the build with `CVT1100: duplicate resource` (#16758).
     //
-    // `compile` links the resource into the binaries (including autodiscovered ones), and
-    // since `embed_resource` cannot express "everything except cdylibs", the link lines for
-    // the remaining target kinds are printed below - but only for target kinds the package
-    // actually has, because Cargo rejects instructions like `rustc-link-arg-tests` when the
-    // package has no such target.
-    res.compile().with_context(|| {
+    // The binaries get it through `compile_for`, not `compile`: `compile` falls back to
+    // `rustc-link-lib` when the package has no binaries at all, which would link the
+    // resource into the cdylib again. With no binaries `compile_for` links it into
+    // nothing, which is what a bin-less package needs. Since `embed_resource` cannot
+    // express "everything except cdylibs", the link lines for the remaining target kinds
+    // are printed below - but only for target kinds the package actually has, because
+    // Cargo rejects instructions like `rustc-link-arg-tests` when the package has no
+    // such target.
+    let bins = bin_names(&manifest);
+    let bin_refs: Vec<&str> = bins.iter().map(String::as_str).collect();
+    res.compile_for(&bin_refs).with_context(|| {
       format!(
         "failed to compile `{}` into a Windows Resource file during tauri-build",
         window_icon_path.display()
@@ -1002,6 +1007,29 @@ fn has_rust_sources(dir: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "rs")
       || (path.is_dir() && path.join("main.rs").is_file())
   })
+}
+
+/// The names of the package's binaries, for linking the Windows resource into them
+/// with `compile_for`.
+///
+/// The manifest is loaded with `from_path_with_metadata`, which already completed
+/// `[[bin]]` with autodiscovered `src/main.rs` and `src/bin/*`, so a plain app
+/// without an explicit `[[bin]]` section is covered too. A `[[bin]]` with a path but
+/// no name falls back to the file stem of the path, mirroring Cargo's own inference.
+fn bin_names<M>(manifest: &Manifest<M>) -> Vec<String> {
+  manifest
+    .bin
+    .iter()
+    .filter_map(|bin| {
+      bin.name.clone().or_else(|| {
+        bin
+          .path
+          .as_ref()
+          .and_then(|path| Path::new(path).file_stem())
+          .map(|stem| stem.to_string_lossy().into_owned())
+      })
+    })
+    .collect()
 }
 
 /// The `cargo:rustc-link-arg-*` lines linking the compiled Windows resource into the
@@ -1301,6 +1329,63 @@ mod tests {
     );
 
     std::fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
+  fn bin_names_cover_explicit_bins() {
+    let manifest = cargo_toml::Manifest::<cargo_toml::Value>::from_str(
+      r#"
+        [package]
+        name = "app"
+        version = "0.1.0"
+
+        [[bin]]
+        name = "app"
+        path = "src/main.rs"
+
+        [[bin]]
+        name = "tool"
+        path = "src/bin/tool.rs"
+      "#,
+    )
+    .unwrap();
+
+    assert_eq!(
+      crate::bin_names(&manifest),
+      vec!["app".to_string(), "tool".to_string()]
+    );
+  }
+
+  #[test]
+  fn bin_names_fall_back_to_path_stem() {
+    // a `[[bin]]` with a path but no name: Cargo names it after the file stem
+    let manifest = cargo_toml::Manifest::<cargo_toml::Value>::from_str(
+      r#"
+        [package]
+        name = "app"
+        version = "0.1.0"
+
+        [[bin]]
+        path = "src/bin/custom.rs"
+      "#,
+    )
+    .unwrap();
+
+    assert_eq!(crate::bin_names(&manifest), vec!["custom".to_string()]);
+  }
+
+  #[test]
+  fn bin_names_empty_without_bins() {
+    let manifest = cargo_toml::Manifest::<cargo_toml::Value>::from_str(
+      r#"
+        [package]
+        name = "app"
+        version = "0.1.0"
+      "#,
+    )
+    .unwrap();
+
+    assert!(crate::bin_names(&manifest).is_empty());
   }
 
   #[test]

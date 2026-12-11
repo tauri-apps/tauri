@@ -978,11 +978,7 @@ fn compile_app_manifest_for_everything(out_dir: &Path, manifest: &str) -> Result
   fs::write(&manifest_path, manifest)?;
 
   let rc_path = out_dir.join("app-manifest.rc");
-  let escaped_manifest_path = manifest_path
-    .display()
-    .to_string()
-    .replace('\\', "\\\\")
-    .replace('"', "\"\"");
+  let escaped_manifest_path = escape_string(&manifest_path.display().to_string());
   fs::write(
     &rc_path,
     format!("#pragma code_page(65001)\n1 24 \"{escaped_manifest_path}\"\n"),
@@ -990,6 +986,22 @@ fn compile_app_manifest_for_everything(out_dir: &Path, manifest: &str) -> Result
 
   embed_resource::compile_for_everything(&rc_path, embed_resource::NONE).manifest_required()?;
   Ok(())
+}
+
+fn escape_string(string: &str) -> String {
+  let mut escaped = String::new();
+  for chr in string.chars() {
+    match chr {
+      '"' => escaped.push_str("\"\""),
+      '\'' => escaped.push_str("\\'"),
+      '\\' => escaped.push_str("\\\\"),
+      '\n' => escaped.push_str("\\n"),
+      '\t' => escaped.push_str("\\t"),
+      '\r' => escaped.push_str("\\r"),
+      _ => escaped.push(chr),
+    };
+  }
+  escaped
 }
 
 fn to_winres_version(v: &semver::Version) -> u64 {

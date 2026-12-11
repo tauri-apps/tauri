@@ -1366,8 +1366,12 @@ impl Settings {
     }
     for resource in self.resource_files().iter() {
       let resource = resource?;
-      let dest = path.join(resource.target());
-      fs_utils::copy_file(resource.path(), &dest)?;
+      #[cfg(unix)]
+      if self.target_platform == TargetPlatform::MacOS {
+        copy_mapped_resource(resource.path(), path, resource.target())?;
+        continue;
+      }
+      fs_utils::copy_file(resource.path(), &path.join(resource.target()))?;
     }
     Ok(())
   }
@@ -1517,6 +1521,35 @@ impl Settings {
   pub fn set_binary_patching(&mut self, binary_patching: bool) {
     self.binary_patching = binary_patching;
   }
+}
+
+#[cfg(unix)]
+fn copy_mapped_resource(source: &Path, output: &Path, target: &Path) -> crate::Result<()> {
+  let dest = output.join(target);
+  let mut component_path = output.to_path_buf();
+  for component in target.components() {
+    component_path.push(component.as_os_str());
+    match component_path.symlink_metadata() {
+      Ok(metadata) if metadata.is_symlink() => {
+        if component_path != dest {
+          return Err(crate::Error::GenericError(format!(
+            "cannot copy resource to {dest:?} through symlinked parent {component_path:?}"
+          )));
+        }
+
+        // The source may use this link, so replace it only after copying.
+        let parent = dest.parent().expect("resource destination has a parent");
+        let temp = tempfile::NamedTempFile::new_in(parent)?;
+        fs_utils::copy_file(source, temp.path())?;
+        temp.persist(&dest).map_err(|error| error.error)?;
+        return Ok(());
+      }
+      Ok(_) => (),
+      Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+      Err(error) => return Err(error.into()),
+    }
+  }
+  fs_utils::copy_file(source, &dest)
 }
 
 // The macOS application bundle preserves relative links only when their original
@@ -1829,6 +1862,74 @@ mod tests {
     settings.copy_resources(&output).unwrap();
     assert!(!output.join("renamed").is_symlink());
     assert_eq!(fs::read(output.join("renamed")).unwrap(), b"app");
+  }
+
+  #[test]
+  fn copy_mapped_resources_replaces_staged_file_symlinks() {
+    for (original_contents, input) in [
+      (Some(b"original"), "replacement"),
+      (None, "replacement"),
+      (Some(b"original"), "out/alias"),
+    ] {
+      let temp = tempfile::tempdir().unwrap();
+      let output = temp.path().join("out");
+      fs::create_dir(&output).unwrap();
+      let original = output.join("original");
+      if let Some(contents) = original_contents {
+        fs::write(&original, contents).unwrap();
+      }
+      let alias = output.join("alias");
+      symlink("original", &alias).unwrap();
+
+      fs::write(temp.path().join("replacement"), b"replacement").unwrap();
+      let source = temp.path().join(input);
+      let expected = fs::read(&source).unwrap();
+      let settings = settings(
+        &output,
+        BundleSettings {
+          resources_map: Some(HashMap::from([(
+            source.to_str().unwrap().into(),
+            "alias".into(),
+          )])),
+          ..Default::default()
+        },
+      );
+
+      settings.copy_resources(&output).unwrap();
+      match original_contents {
+        Some(contents) => assert_eq!(fs::read(&original).unwrap(), contents, "{input}"),
+        None => assert!(!original.exists(), "{input}"),
+      }
+      assert!(fs::symlink_metadata(&alias).unwrap().is_file(), "{input}");
+      assert_eq!(fs::read(alias).unwrap(), expected, "{input}");
+    }
+  }
+
+  #[test]
+  fn copy_mapped_resources_rejects_a_staged_symlink_parent() {
+    let temp = tempfile::tempdir().unwrap();
+    let output = temp.path().join("out");
+    let original = output.join("original");
+    fs::create_dir_all(&original).unwrap();
+    fs::write(original.join("file"), b"original").unwrap();
+    let alias = output.join("alias");
+    symlink("original", &alias).unwrap();
+
+    let settings = settings(
+      &output,
+      BundleSettings {
+        resources_map: Some(HashMap::from([(
+          alias.join("file").to_str().unwrap().into(),
+          "alias/copied".into(),
+        )])),
+        ..Default::default()
+      },
+    );
+
+    let result = settings.copy_resources(&output);
+    assert_eq!(fs::read_link(&alias).unwrap(), Path::new("original"));
+    assert!(!original.join("copied").exists());
+    assert!(result.unwrap_err().to_string().contains("symlinked parent"));
   }
 
   #[test]

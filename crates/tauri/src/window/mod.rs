@@ -801,6 +801,29 @@ impl<'a, R: Runtime, M: Manager<R>> WindowBuilder<'a, R, M> {
     self
   }
 
+  /// Creates the window as a nonactivating panel on macOS: an [`NSPanel`] with the
+  /// [`NonactivatingPanel`] style. Clicking the window or typing into it doesn't activate the
+  /// application, so the application the user is in stays active. This suits palettes,
+  /// launchers, HUDs and other windows used over another application.
+  ///
+  /// - The panel can become the key window and take keyboard input, but never the main window.
+  ///   Use [`Self::focusable`] to keep the keyboard away from it.
+  ///   Once the panel has been the key window, clicking it makes it the key window again even
+  ///   after [`Window::set_focusable`]`(false)`, until it is hidden and shown again.
+  /// - [`Window::set_focus`] makes it the key window without activating the application.
+  /// - It doesn't float above other windows: use [`Self::always_on_top`].
+  ///
+  /// The default is `false`.
+  ///
+  /// [`NSPanel`]: <https://developer.apple.com/documentation/appkit/nspanel>
+  /// [`NonactivatingPanel`]: <https://developer.apple.com/documentation/appkit/nswindow/stylemask-swift.struct/nonactivatingpanel>
+  #[cfg(target_os = "macos")]
+  #[must_use]
+  pub fn nonactivating_panel(mut self, nonactivating_panel: bool) -> Self {
+    self.window_builder = self.window_builder.nonactivating_panel(nonactivating_panel);
+    self
+  }
+
   /// Sets window effects.
   ///
   /// Requires the window to be transparent.

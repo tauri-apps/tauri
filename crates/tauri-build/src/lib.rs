@@ -825,6 +825,24 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
 
     let mut res = WindowsResource::new();
 
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap();
+
+    if let Some(app_manifest) = attributes.windows_attributes.app_manifest {
+      if target_env == "msvc" {
+        // link the manifest into all targets (not only binaries) so test binaries that link Tauri
+        // also get it, otherwise they fail with `STATUS_ENTRYPOINT_NOT_FOUND`
+        let manifest_path = out_dir.join("app-manifest.xml");
+        fs::write(&manifest_path, app_manifest)?;
+        println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+        println!(
+          "cargo:rustc-link-arg=/MANIFESTINPUT:{}",
+          manifest_path.display()
+        );
+      } else {
+        res.set_manifest(&app_manifest);
+      }
+    }
+
     for content in attributes.windows_attributes.append_rc_content {
       res.append_rc_content(&content);
     }
@@ -892,14 +910,6 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
       println!("{line}");
     }
 
-    // link the manifest into all targets (not only binaries) so test binaries that link Tauri
-    // also get it, otherwise they fail with `STATUS_ENTRYPOINT_NOT_FOUND`
-    if let Some(manifest) = attributes.windows_attributes.app_manifest {
-      compile_app_manifest_for_everything(&out_dir, &manifest)
-        .context("failed to compile the application manifest during tauri-build")?;
-    }
-
-    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap();
     match target_env.as_str() {
       "gnu" => {
         let target_arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
@@ -953,6 +963,9 @@ pub fn try_build(attributes: Attributes) -> Result<()> {
 }
 
 fn windows_resource_lib_path(out_dir: &Path) -> String {
+  // tauri-winres compiles the resource with embed-resource, which names the output after the
+  // build script host: `libresource.a` (windres) on windows-gnu hosts and `resource.lib`
+  // everywhere else, see https://github.com/nabijaczleweli/rust-embed-resource/blob/v3.0.9/src/windows_not_msvc.rs#L27
   let file_name = if cfg!(all(target_os = "windows", not(target_env = "msvc"))) {
     "libresource.a"
   } else {
@@ -971,37 +984,6 @@ fn windows_resource_link_args<M>(manifest: &Manifest<M>, resource_lib: &str) -> 
   .filter(|(_, empty)| !empty)
   .map(|(kind, _)| format!("cargo:rustc-link-arg-{kind}={resource_lib}"))
   .collect()
-}
-
-fn compile_app_manifest_for_everything(out_dir: &Path, manifest: &str) -> Result<()> {
-  let manifest_path = out_dir.join("app-manifest.xml");
-  fs::write(&manifest_path, manifest)?;
-
-  let rc_path = out_dir.join("app-manifest.rc");
-  let escaped_manifest_path = escape_string(&manifest_path.display().to_string());
-  fs::write(
-    &rc_path,
-    format!("#pragma code_page(65001)\n1 24 \"{escaped_manifest_path}\"\n"),
-  )?;
-
-  embed_resource::compile_for_everything(&rc_path, embed_resource::NONE).manifest_required()?;
-  Ok(())
-}
-
-fn escape_string(string: &str) -> String {
-  let mut escaped = String::new();
-  for chr in string.chars() {
-    match chr {
-      '"' => escaped.push_str("\"\""),
-      '\'' => escaped.push_str("\\'"),
-      '\\' => escaped.push_str("\\\\"),
-      '\n' => escaped.push_str("\\n"),
-      '\t' => escaped.push_str("\\t"),
-      '\r' => escaped.push_str("\\r"),
-      _ => escaped.push(chr),
-    };
-  }
-  escaped
 }
 
 fn to_winres_version(v: &semver::Version) -> u64 {

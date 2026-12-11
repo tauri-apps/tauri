@@ -8690,7 +8690,6 @@ dependencies = [
  "anyhow",
  "cargo_toml",
  "dirs",
- "embed-resource",
  "glob",
  "json-patch",
  "quote",

@@ -1,5 +1,24 @@
 # Changelog
 
+## [3.0.0-alpha.8]
+
+### Bug Fixes
+
+- [`06d5ee80f`](https://www.github.com/tauri-apps/tauri/commit/06d5ee80f0dc5a83b500a31cbc21961c924d409d) ([#16713](https://www.github.com/tauri-apps/tauri/pull/16713) by [@github-actions](https://www.github.com/tauri-apps/tauri/../../github-actions)) Keep Chromium's sandbox in an AppImage when user namespaces were allowed for the application itself, such as by an AppArmor profile granting `userns`. `SandboxPolicy::Auto` used to drop the sandbox whenever `kernel.apparmor_restrict_unprivileged_userns` was 1. Now it first tries to create a user namespace, and keeps the sandbox when that works.
+
+### What's Changed
+
+- [``](https://www.github.com/tauri-apps/tauri/commit/undefined) Pulled latest Tauri v2.13 changes.
+
+### Dependencies
+
+- Upgraded to `tauri@3.0.0-alpha.7`
+- Upgraded to `tauri-utils@3.0.0-alpha.5`
+- Upgraded to `tauri-runtime@3.0.0-alpha.6`
+- Upgraded to `tauri-macros@3.0.0-alpha.5`
+- [`588a5c17d`](https://www.github.com/tauri-apps/tauri/commit/588a5c17d37c89e94d679a9462a29ad030090238) ([#16573](https://www.github.com/tauri-apps/tauri/pull/16573) by [@github-actions](https://www.github.com/tauri-apps/tauri/../../github-actions)) Bump CEF to 156.6.0+156.0.30.
+- [`495c9d079`](https://www.github.com/tauri-apps/tauri/commit/495c9d07924a847fa65743b6bb4ae87e754ad575) ([#16773](https://www.github.com/tauri-apps/tauri/pull/16773) by [@amrbashir](https://www.github.com/tauri-apps/tauri/../../amrbashir)) Switch from the `tauri-winit` fork to upstream `winit` 0.31.0-beta.5, with the GTK 4 backend on Linux now provided by the published `winit-gtk4` 0.1 crate. Apps that use the native window and event types of `Cef::on_window_event` must depend on `winit = "=0.31.0-beta.5"` instead of `tauri-winit`.
+
 ## [3.0.0-alpha.7]
 
 ### Bug Fixes

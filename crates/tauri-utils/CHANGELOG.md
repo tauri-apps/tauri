@@ -1,5 +1,25 @@
 # Changelog
 
+## [3.0.0-alpha.5]
+
+### What's Changed
+
+- [``](https://www.github.com/tauri-apps/tauri/commit/undefined) Pulled latest Tauri v2.13 changes.
+- [`3197cd652`](https://www.github.com/tauri-apps/tauri/commit/3197cd6529cadcc907d79880013f0c6894118c84) ([#16641](https://www.github.com/tauri-apps/tauri/pull/16641) by [@github-actions](https://www.github.com/tauri-apps/tauri/../../github-actions)) Renamed `html2` module to `html`.
+
+### Dependencies
+
+- [`b0988c62b`](https://www.github.com/tauri-apps/tauri/commit/b0988c62bf7289d3225b3114dd513298aad2da77) ([#16628](https://www.github.com/tauri-apps/tauri/pull/16628) by [@github-actions](https://www.github.com/tauri-apps/tauri/../../github-actions)) Removed kuchiki/kuchikiki and html5ever based `html-manipulation` and `build` feature flags. dom_query based `build-2` and `html-manipulation-2` were renamed to `build` and `html-manipulation`.
+
+### Breaking Changes
+
+- [`9efc08726`](https://www.github.com/tauri-apps/tauri/commit/9efc08726c128478506515b70a2111f9e363962b) ([#16743](https://www.github.com/tauri-apps/tauri/pull/16743) by [@github-actions](https://www.github.com/tauri-apps/tauri/../../github-actions)) **Breaking Change:** Gate the legacy `tauri_utils::config_v1` module behind the `config-v1` feature.
+- [`c368cd0d7`](https://www.github.com/tauri-apps/tauri/commit/c368cd0d7fd2941bfa258eb3e3bcd535cf27400d) ([#16744](https://www.github.com/tauri-apps/tauri/pull/16744) by [@github-actions](https://www.github.com/tauri-apps/tauri/../../github-actions)) **Breaking Change:** Gated `file_associations_plist` behind macos
+- [`b8a305050`](https://www.github.com/tauri-apps/tauri/commit/b8a305050da1533c791b602fc5a9a45d82aa08bf) ([#14599](https://www.github.com/tauri-apps/tauri/pull/14599) by [@renovate](https://www.github.com/tauri-apps/tauri/../../renovate)) Updated dependency `json5` to v1
+- [`248495ee2`](https://www.github.com/tauri-apps/tauri/commit/248495ee28bc9c58b4094cf86fc1102d98990631) ([#16747](https://www.github.com/tauri-apps/tauri/pull/16747) by [@github-actions](https://www.github.com/tauri-apps/tauri/../../github-actions)) Remote capabilities now use `UrlScope` for IPC authorization. URL scopes use glob matching by default, where `*` matches within one path segment and `**` matches nested paths. Enable the `url-pattern` Cargo feature to use the URLPattern standard.
+    
+    Rust callers constructing `ExecutionContext::Remote` now pass a `UrlScope`. The deprecated `RemoteUrlPattern` alias has been removed, and `tauri_utils::url::UrlPattern` requires the `url-pattern` feature.
+
 ## [3.0.0-alpha.4]
 
 ### New Features

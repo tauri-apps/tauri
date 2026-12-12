@@ -27,17 +27,23 @@ use url::Url;
 use windows::Win32::Foundation::HWND;
 
 use std::{
-  cell::RefCell,
   collections::HashMap,
   fmt,
   sync::{
-    Arc, Mutex,
+    Arc, Mutex, Weak,
     atomic::{AtomicBool, AtomicU32, Ordering},
     mpsc::{Receiver, SyncSender, channel, sync_channel},
   },
 };
 
+use super::UriSchemeRequestError;
+use crate::app::UriSchemeResponderFn;
+
 type ShortcutMap = HashMap<String, Box<dyn Fn() + Send + 'static>>;
+type UriSchemeProtocolHandler =
+  dyn Fn(&str, http::Request<Vec<u8>>, UriSchemeResponderFn) + Send + Sync;
+type UriSchemeProtocols = HashMap<String, Box<UriSchemeProtocolHandler>>;
+type Windows = Mutex<HashMap<WindowId, Window>>;
 
 enum Message {
   Task(Box<dyn FnOnce() + Send>),
@@ -45,17 +51,16 @@ enum Message {
   DestroyWindow(WindowId),
 }
 
-struct Webview;
-
 struct Window {
   label: String,
-  webviews: Vec<Webview>,
+  webviews: HashMap<u32, Arc<UriSchemeProtocols>>,
 }
 
 #[derive(Clone)]
 pub struct RuntimeContext {
   is_running: Arc<AtomicBool>,
-  windows: Arc<RefCell<HashMap<WindowId, Window>>>,
+  // The runtime owns the windows since protocol handlers can capture an app handle.
+  windows: Weak<Windows>,
   shortcuts: Arc<Mutex<ShortcutMap>>,
   run_tx: SyncSender<Message>,
   main_thread_id: std::thread::ThreadId,
@@ -64,14 +69,6 @@ pub struct RuntimeContext {
   next_window_event_id: Arc<AtomicU32>,
   next_webview_event_id: Arc<AtomicU32>,
 }
-
-// SAFETY: we ensure this type is only used on the main thread.
-#[allow(clippy::non_send_fields_in_send_ty)]
-unsafe impl Send for RuntimeContext {}
-
-// SAFETY: we ensure this type is only used on the main thread.
-#[allow(clippy::non_send_fields_in_send_ty)]
-unsafe impl Sync for RuntimeContext {}
 
 impl RuntimeContext {
   fn send_message(&self, message: Message) -> Result<()> {
@@ -90,11 +87,78 @@ impl RuntimeContext {
       match message {
         Message::Task(task) => task(),
         Message::CloseWindow(id) | Message::DestroyWindow(id) => {
-          self.windows.borrow_mut().remove(&id);
+          if let Some(windows) = self.windows.upgrade() {
+            let window = windows.lock().unwrap().remove(&id);
+            drop(window);
+          }
         }
       }
       Ok(())
     }
+  }
+
+  fn create_window<T: UserEvent>(
+    &self,
+    pending: PendingWindow<T, MockRuntime>,
+  ) -> Result<DetachedWindow<T, MockRuntime>> {
+    let windows = self.windows.upgrade().ok_or(Error::EventLoopClosed)?;
+    let id = self.next_window_id();
+    let mut window = Window {
+      label: pending.label.clone(),
+      webviews: HashMap::new(),
+    };
+    let webview = pending.webview.map(|pending_webview| {
+      let use_https_scheme = pending_webview.webview_attributes.use_https_scheme;
+      let (webview, protocols) = self.detach_webview(pending_webview);
+      window.webviews.insert(webview.dispatcher.id, protocols);
+      DetachedWindowWebview {
+        webview,
+        use_https_scheme,
+      }
+    });
+
+    windows.lock().unwrap().insert(id, window);
+
+    Ok(DetachedWindow {
+      id,
+      label: pending.label,
+      dispatcher: MockWindowDispatcher {
+        id,
+        context: self.clone(),
+      },
+      webview,
+    })
+  }
+
+  fn create_webview<T: UserEvent>(
+    &self,
+    window_id: WindowId,
+    pending: PendingWebview<T, MockRuntime>,
+  ) -> Result<DetachedWebview<T, MockRuntime>> {
+    let windows = self.windows.upgrade().ok_or(Error::EventLoopClosed)?;
+    let (webview, protocols) = self.detach_webview(pending);
+    let mut windows = windows.lock().unwrap();
+    let window = windows.get_mut(&window_id).ok_or(Error::WindowNotFound)?;
+    window.webviews.insert(webview.dispatcher.id, protocols);
+    Ok(webview)
+  }
+
+  fn detach_webview<T: UserEvent>(
+    &self,
+    pending: PendingWebview<T, MockRuntime>,
+  ) -> (DetachedWebview<T, MockRuntime>, Arc<UriSchemeProtocols>) {
+    (
+      DetachedWebview {
+        label: pending.label,
+        dispatcher: MockWebviewDispatcher {
+          id: self.next_webview_id(),
+          context: self.clone(),
+          url: Arc::new(Mutex::new(pending.url)),
+          last_evaluated_script: Default::default(),
+        },
+      },
+      Arc::new(pending.uri_scheme_protocols),
+    )
   }
 
   fn next_window_id(&self) -> WindowId {
@@ -157,47 +221,7 @@ impl<T: UserEvent> RuntimeHandle<T> for MockRuntimeHandle {
     pending: PendingWindow<T, Self::Runtime>,
     _after_window_creation: Option<F>,
   ) -> Result<DetachedWindow<T, Self::Runtime>> {
-    let id = self.context.next_window_id();
-
-    let (webview_id, webviews) = if let Some(w) = &pending.webview {
-      (Some(self.context.next_webview_id()), vec![Webview])
-    } else {
-      (None, Vec::new())
-    };
-
-    self.context.windows.borrow_mut().insert(
-      id,
-      Window {
-        label: pending.label.clone(),
-        webviews,
-      },
-    );
-
-    let webview = webview_id.map(|id| {
-      let pending_webview = pending.webview.unwrap();
-      DetachedWindowWebview {
-        webview: DetachedWebview {
-          label: pending.label.clone(),
-          dispatcher: MockWebviewDispatcher {
-            id,
-            context: self.context.clone(),
-            url: Arc::new(Mutex::new(pending_webview.url)),
-            last_evaluated_script: Default::default(),
-          },
-        },
-        use_https_scheme: pending_webview.webview_attributes.use_https_scheme,
-      }
-    });
-
-    Ok(DetachedWindow {
-      id,
-      label: pending.label,
-      dispatcher: MockWindowDispatcher {
-        id,
-        context: self.context.clone(),
-      },
-      webview,
-    })
+    self.context.create_window(pending)
   }
 
   fn create_webview(
@@ -205,21 +229,7 @@ impl<T: UserEvent> RuntimeHandle<T> for MockRuntimeHandle {
     window_id: WindowId,
     pending: PendingWebview<T, Self::Runtime>,
   ) -> Result<DetachedWebview<T, Self::Runtime>> {
-    let id = self.context.next_webview_id();
-    let webview = Webview;
-    if let Some(w) = self.context.windows.borrow_mut().get_mut(&window_id) {
-      w.webviews.push(webview);
-    }
-
-    Ok(DetachedWebview {
-      label: pending.label,
-      dispatcher: MockWebviewDispatcher {
-        id,
-        context: self.context.clone(),
-        last_evaluated_script: Default::default(),
-        url: Arc::new(Mutex::new(pending.url)),
-      },
-    })
+    self.context.create_webview(window_id, pending)
   }
 
   /// Run a task on the main thread.
@@ -356,6 +366,36 @@ pub struct MockWebviewDispatcher {
 impl MockWebviewDispatcher {
   pub fn last_evaluated_script(&self) -> Option<String> {
     self.last_evaluated_script.lock().unwrap().clone()
+  }
+
+  pub(super) fn dispatch_uri_scheme_request(
+    &self,
+    label: &str,
+    request: http::Request<Vec<u8>>,
+    respond: UriSchemeResponderFn,
+  ) -> std::result::Result<(), UriSchemeRequestError> {
+    let scheme = request
+      .uri()
+      .scheme_str()
+      .ok_or(UriSchemeRequestError::MissingScheme)?;
+    let protocols = self
+      .context
+      .windows
+      .upgrade()
+      .and_then(|windows| {
+        windows
+          .lock()
+          .unwrap()
+          .values()
+          .find_map(|window| window.webviews.get(&self.id).cloned())
+      })
+      .ok_or(UriSchemeRequestError::WebviewClosed)?;
+    let handler = protocols
+      .get(scheme)
+      .ok_or_else(|| UriSchemeRequestError::UnregisteredScheme(scheme.to_owned()))?;
+
+    handler(label, request, respond);
+    Ok(())
   }
 }
 
@@ -674,6 +714,14 @@ impl<T: UserEvent> WebviewDispatch<T> for MockWebviewDispatcher {
   }
 
   fn close(&self) -> Result<()> {
+    if let Some(windows) = self.context.windows.upgrade() {
+      let protocols = windows
+        .lock()
+        .unwrap()
+        .values_mut()
+        .find_map(|window| window.webviews.remove(&self.id));
+      drop(protocols);
+    }
     Ok(())
   }
 
@@ -694,6 +742,25 @@ impl<T: UserEvent> WebviewDispatch<T> for MockWebviewDispatcher {
   }
 
   fn reparent(&self, window_id: WindowId) -> Result<()> {
+    let windows = self
+      .context
+      .windows
+      .upgrade()
+      .ok_or(Error::EventLoopClosed)?;
+    let mut windows = windows.lock().unwrap();
+    if !windows.contains_key(&window_id) {
+      return Err(Error::WindowNotFound);
+    }
+    if let Some(protocols) = windows
+      .values_mut()
+      .find_map(|window| window.webviews.remove(&self.id))
+    {
+      windows
+        .get_mut(&window_id)
+        .unwrap()
+        .webviews
+        .insert(self.id, protocols);
+    }
     Ok(())
   }
 
@@ -911,68 +978,14 @@ impl<T: UserEvent> WindowDispatch<T> for MockWindowDispatcher {
     pending: PendingWindow<T, Self::Runtime>,
     _after_window_creation: Option<F>,
   ) -> Result<DetachedWindow<T, Self::Runtime>> {
-    let id = self.context.next_window_id();
-
-    let (webview_id, webviews) = if let Some(w) = &pending.webview {
-      (Some(self.context.next_webview_id()), vec![Webview])
-    } else {
-      (None, Vec::new())
-    };
-
-    self.context.windows.borrow_mut().insert(
-      id,
-      Window {
-        label: pending.label.clone(),
-        webviews,
-      },
-    );
-
-    let webview = webview_id.map(|id| {
-      let pending_webview = pending.webview.unwrap();
-      DetachedWindowWebview {
-        webview: DetachedWebview {
-          label: pending.label.clone(),
-          dispatcher: MockWebviewDispatcher {
-            id,
-            context: self.context.clone(),
-            url: Arc::new(Mutex::new(pending_webview.url)),
-            last_evaluated_script: Default::default(),
-          },
-        },
-        use_https_scheme: pending_webview.webview_attributes.use_https_scheme,
-      }
-    });
-
-    Ok(DetachedWindow {
-      id,
-      label: pending.label,
-      dispatcher: MockWindowDispatcher {
-        id,
-        context: self.context.clone(),
-      },
-      webview,
-    })
+    self.context.create_window(pending)
   }
 
   fn create_webview(
     &mut self,
     pending: PendingWebview<T, Self::Runtime>,
   ) -> Result<DetachedWebview<T, Self::Runtime>> {
-    let id = self.context.next_webview_id();
-    let webview = Webview;
-    if let Some(w) = self.context.windows.borrow_mut().get_mut(&self.id) {
-      w.webviews.push(webview);
-    }
-
-    Ok(DetachedWebview {
-      label: pending.label,
-      dispatcher: MockWebviewDispatcher {
-        id,
-        context: self.context.clone(),
-        last_evaluated_script: Default::default(),
-        url: Arc::new(Mutex::new(pending.url)),
-      },
-    })
+    self.context.create_webview(self.id, pending)
   }
 
   fn set_resizable(&self, resizable: bool) -> Result<()> {
@@ -1187,20 +1200,31 @@ impl<T: UserEvent> EventLoopProxy<T> for EventProxy {
   }
 }
 
-#[derive(Debug)]
 pub struct MockRuntime {
   is_running: Arc<AtomicBool>,
   pub context: RuntimeContext,
   run_rx: Receiver<Message>,
+  windows: Arc<Windows>,
+}
+
+impl fmt::Debug for MockRuntime {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("MockRuntime")
+      .field("is_running", &self.is_running)
+      .field("context", &self.context)
+      .field("run_rx", &self.run_rx)
+      .finish_non_exhaustive()
+  }
 }
 
 impl MockRuntime {
   fn init() -> Self {
     let is_running = Arc::new(AtomicBool::new(false));
     let (tx, rx) = sync_channel(256);
+    let windows = Arc::new(Windows::default());
     let context = RuntimeContext {
       is_running: is_running.clone(),
-      windows: Default::default(),
+      windows: Arc::downgrade(&windows),
       shortcuts: Default::default(),
       run_tx: tx,
       main_thread_id: std::thread::current().id(),
@@ -1213,6 +1237,7 @@ impl MockRuntime {
       is_running,
       context,
       run_rx: rx,
+      windows,
     }
   }
 }
@@ -1254,47 +1279,7 @@ impl<T: UserEvent> Runtime<T> for MockRuntime {
     pending: PendingWindow<T, Self>,
     _after_window_creation: Option<F>,
   ) -> Result<DetachedWindow<T, Self>> {
-    let id = self.context.next_window_id();
-
-    let (webview_id, webviews) = if let Some(w) = &pending.webview {
-      (Some(self.context.next_webview_id()), vec![Webview])
-    } else {
-      (None, Vec::new())
-    };
-
-    self.context.windows.borrow_mut().insert(
-      id,
-      Window {
-        label: pending.label.clone(),
-        webviews,
-      },
-    );
-
-    let webview = webview_id.map(|id| {
-      let pending_webview = pending.webview.unwrap();
-      DetachedWindowWebview {
-        webview: DetachedWebview {
-          label: pending.label.clone(),
-          dispatcher: MockWebviewDispatcher {
-            id,
-            context: self.context.clone(),
-            url: Arc::new(Mutex::new(pending_webview.url)),
-            last_evaluated_script: Default::default(),
-          },
-        },
-        use_https_scheme: pending_webview.webview_attributes.use_https_scheme,
-      }
-    });
-
-    Ok(DetachedWindow {
-      id,
-      label: pending.label,
-      dispatcher: MockWindowDispatcher {
-        id,
-        context: self.context.clone(),
-      },
-      webview,
-    })
+    self.context.create_window(pending)
   }
 
   fn create_webview(
@@ -1302,21 +1287,7 @@ impl<T: UserEvent> Runtime<T> for MockRuntime {
     window_id: WindowId,
     pending: PendingWebview<T, Self>,
   ) -> Result<DetachedWebview<T, Self>> {
-    let id = self.context.next_webview_id();
-    let webview = Webview;
-    if let Some(w) = self.context.windows.borrow_mut().get_mut(&window_id) {
-      w.webviews.push(webview);
-    }
-
-    Ok(DetachedWebview {
-      label: pending.label,
-      dispatcher: MockWebviewDispatcher {
-        id,
-        context: self.context.clone(),
-        last_evaluated_script: Default::default(),
-        url: Arc::new(Mutex::new(pending.url)),
-      },
-    })
+    self.context.create_webview(window_id, pending)
   }
 
   fn primary_monitor(&self) -> Option<Monitor> {
@@ -1384,9 +1355,9 @@ impl<T: UserEvent> Runtime<T> for MockRuntime {
           Message::Task(p) => p(),
           Message::CloseWindow(id) => {
             let label = self
-              .context
               .windows
-              .borrow()
+              .lock()
+              .unwrap()
               .get(&id)
               .map(|w| w.label.clone());
             if let Some(label) = label {
@@ -1398,9 +1369,10 @@ impl<T: UserEvent> Runtime<T> for MockRuntime {
 
               let should_prevent = matches!(rx.try_recv(), Ok(true));
               if !should_prevent {
-                self.context.windows.borrow_mut().remove(&id);
+                let window = self.windows.lock().unwrap().remove(&id);
+                drop(window);
 
-                let is_empty = self.context.windows.borrow().is_empty();
+                let is_empty = self.windows.lock().unwrap().is_empty();
                 if is_empty {
                   let (tx, rx) = channel();
                   callback(RunEvent::ExitRequested { code: None, tx });
@@ -1416,9 +1388,11 @@ impl<T: UserEvent> Runtime<T> for MockRuntime {
             }
           }
           Message::DestroyWindow(id) => {
-            let removed = self.context.windows.borrow_mut().remove(&id).is_some();
+            let window = self.windows.lock().unwrap().remove(&id);
+            let removed = window.is_some();
+            drop(window);
             if removed {
-              let is_empty = self.context.windows.borrow().is_empty();
+              let is_empty = self.windows.lock().unwrap().is_empty();
               if is_empty {
                 let (tx, rx) = channel();
                 callback(RunEvent::ExitRequested { code: None, tx });

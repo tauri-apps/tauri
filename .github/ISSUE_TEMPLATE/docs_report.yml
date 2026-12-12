@@ -1,0 +1,51 @@
+# Copyright 2019-2024 Tauri Programme within The Commons Conservancy
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
+
+name: 📚 Docs Report
+description: Create a report to help us improve the docs
+title: '[docs] '
+labels: ['type: documentation']
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This form is for documentation maintained in this repository (Rust API docs, JS API docs, crate READMEs, and repo docs) or related plugins.
+        For website guides and general documentation on [v2.tauri.app](https://v2.tauri.app/), please open an issue in [tauri-apps/tauri-docs](https://github.com/tauri-apps/tauri-docs/issues).
+        For official plugin documentation issues, you can also open an issue in [tauri-apps/plugins-workspace](https://github.com/tauri-apps/plugins-workspace/issues).
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Documentation area
+      description: Where is the documentation issue located?
+      options:
+        - Rust API docs (docs.rs / rustdoc)
+        - JS API docs (@tauri-apps/api)
+        - Crate README or repository docs
+        - Plugin docs
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: location
+    attributes:
+      label: Location or URL
+      description: File path, crate/symbol name, or docs.rs URL (if applicable)
+      placeholder: 'e.g. crates/tauri/src/app.rs or https://docs.rs/tauri/...'
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What is unclear, outdated, or missing?
+      description: A clear description of the documentation issue
+    validations:
+      required: true
+
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested fix
+      description: Optional suggestion for how the documentation should be updated

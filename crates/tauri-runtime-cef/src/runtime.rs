@@ -3039,6 +3039,26 @@ impl<T: UserEvent> CefRuntime<T> {
       // processes the app spawns later, which is intended for CEF's own subprocesses.
       unsafe { std::env::set_var("GDK_BACKEND", "x11") };
       gtk::gdk::set_allowed_backends("x11");
+
+      // Unlike GTK3, `gtk::init` does not derive the program name from `argv[0]`, and nothing
+      // else in the stack sets it, so X11 windows end up with an empty `WM_CLASS` and window
+      // managers cannot target the application by class. Default it to the binary name, the
+      // same fallback the GTK4 X11 surface would get from `argv[0]`; an embedder that already
+      // called `glib::set_prgname` keeps its value. Must run before `cef::initialize`, which
+      // reads the program name as well.
+      if let Some(bin_name) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| {
+          exe
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+        })
+        .filter(|name| !name.is_empty())
+        && gtk::glib::prgname().is_none()
+      {
+        gtk::glib::set_prgname(Some(&bin_name));
+      }
+
       event_loop_builder.with_gtk4();
 
       // the GTK pointers this runtime hands out are GTK 4 objects, whichever bindings the `tauri`

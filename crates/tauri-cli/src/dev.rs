@@ -34,6 +34,90 @@ mod builtin_dev_server;
 static BEFORE_DEV: OnceLock<SharedChild> = OnceLock::new();
 static KILL_BEFORE_DEV_FLAG: AtomicBool = AtomicBool::new(false);
 
+/// Windows job object owning the `beforeDevCommand` process tree.
+///
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` lets the OS terminate the whole tree
+/// when the CLI process exits (even when killed abruptly), and
+/// [`BeforeDevJob::terminate`] tears it down without walking parent PIDs, so
+/// recycled boot-time PIDs can no longer drag the kill into unrelated
+/// processes such as `services.exe`.
+#[cfg(windows)]
+struct BeforeDevJob(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+unsafe impl Send for BeforeDevJob {}
+#[cfg(windows)]
+unsafe impl Sync for BeforeDevJob {}
+
+#[cfg(windows)]
+impl BeforeDevJob {
+  fn new(pid: u32) -> Option<Self> {
+    unsafe {
+      use windows_sys::Win32::{
+        Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+        System::{
+          JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+          },
+          Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE},
+        },
+      };
+
+      let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+      if job.is_null() || job == INVALID_HANDLE_VALUE {
+        return None;
+      }
+
+      let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+      info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+      if SetInformationJobObject(
+        job,
+        JobObjectExtendedLimitInformation,
+        std::ptr::addr_of!(info).cast::<core::ffi::c_void>(),
+        std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+      ) == 0
+      {
+        CloseHandle(job);
+        return None;
+      }
+
+      let process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+      if process.is_null() || process == INVALID_HANDLE_VALUE {
+        CloseHandle(job);
+        return None;
+      }
+      let assigned = AssignProcessToJobObject(job, process) != 0;
+      CloseHandle(process);
+      if !assigned {
+        CloseHandle(job);
+        return None;
+      }
+
+      Some(Self(job))
+    }
+  }
+
+  fn terminate(&self) {
+    unsafe {
+      windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 0);
+    }
+  }
+}
+
+#[cfg(windows)]
+impl Drop for BeforeDevJob {
+  fn drop(&mut self) {
+    unsafe {
+      windows_sys::Win32::Foundation::CloseHandle(self.0);
+    }
+  }
+}
+
+#[cfg(windows)]
+static BEFORE_DEV_JOB: OnceLock<BeforeDevJob> = OnceLock::new();
+
 #[cfg(unix)]
 const KILL_CHILDREN_SCRIPT: &[u8] = include_bytes!("../scripts/kill-children.sh");
 
@@ -211,6 +295,11 @@ pub fn setup(
           error,
         })?;
 
+        #[cfg(windows)]
+        if let Some(job) = BeforeDevJob::new(child.id()) {
+          let _ = BEFORE_DEV_JOB.set(job);
+        }
+
         let child = BEFORE_DEV.get_or_init(move || child);
         std::thread::spawn(move || {
           let status = child
@@ -346,15 +435,19 @@ pub fn kill_before_dev_process() {
     }
     #[cfg(windows)]
     {
-      let powershell_path = std::env::var("SYSTEMROOT").map_or_else(
-        |_| "powershell.exe".to_string(),
-        |p| format!("{p}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
-      );
-      let _ = Command::new(powershell_path)
-      .arg("-NoProfile")
-      .arg("-Command")
-      .arg(format!("function Kill-Tree {{ Param([int]$ppid); Get-CimInstance Win32_Process | Where-Object {{ $_.ParentProcessId -eq $ppid }} | ForEach-Object {{ Kill-Tree $_.ProcessId }}; Stop-Process -Id $ppid -ErrorAction SilentlyContinue }}; Kill-Tree {}", child.id()))
-      .status();
+      if let Some(job) = BEFORE_DEV_JOB.get() {
+        job.terminate();
+      } else {
+        let powershell_path = std::env::var("SYSTEMROOT").map_or_else(
+          |_| "powershell.exe".to_string(),
+          |p| format!("{p}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+        );
+        let _ = Command::new(powershell_path)
+          .arg("-NoProfile")
+          .arg("-Command")
+          .arg(format!("function Kill-Tree {{ Param([int]$ppid); Get-CimInstance Win32_Process | Where-Object {{ $_.ParentProcessId -eq $ppid }} | ForEach-Object {{ Kill-Tree $_.ProcessId }}; Stop-Process -Id $ppid -ErrorAction SilentlyContinue }}; Kill-Tree {}", child.id()))
+          .status();
+      }
     }
     #[cfg(unix)]
     {
@@ -376,5 +469,44 @@ pub fn kill_before_dev_process() {
         .output();
     }
     let _ = child.kill();
+  }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+  use super::{BEFORE_DEV, BEFORE_DEV_JOB, BeforeDevJob, SharedChild, kill_before_dev_process};
+  use std::{process::Command, sync::mpsc, time::Duration};
+
+  // Regression test for #16707: `kill_before_dev_process` must terminate the
+  // `beforeDevCommand` tree through the job object instead of walking
+  // `Win32_Process` by parent PID, which could reach unrelated processes when
+  // a PID had been reused (e.g. a dead boot-time `smss.exe` PID).
+  #[test]
+  fn kill_before_dev_process_terminates_tree_via_job_object() {
+    let mut command = Command::new("cmd");
+    command
+      .arg("/S")
+      .arg("/C")
+      .arg("ping -n 60 127.0.0.1 > nul");
+    let child = SharedChild::spawn(&mut command).expect("failed to spawn beforeDevCommand");
+
+    let job = BeforeDevJob::new(child.id()).expect("failed to create job object");
+    let _ = BEFORE_DEV_JOB.set(job);
+    let before_dev = BEFORE_DEV.get_or_init(|| child);
+
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+      let _ = before_dev.wait();
+      let _ = tx.send(());
+    });
+
+    kill_before_dev_process();
+
+    // `ping -n 60` would keep the tree alive for ~60s if only the root process
+    // were killed or if the kill walked into unrelated processes instead.
+    assert!(
+      rx.recv_timeout(Duration::from_secs(30)).is_ok(),
+      "beforeDevCommand tree survived kill_before_dev_process"
+    );
   }
 }

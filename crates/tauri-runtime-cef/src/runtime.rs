@@ -3042,7 +3042,7 @@ impl TerminationSignals {
 
 impl<T: UserEvent> CefRuntime<T> {
   fn init(
-    mut event_loop_builder: EventLoopBuilder,
+    #[allow(unused)] mut event_loop_builder: EventLoopBuilder,
     runtime_args: RuntimeInitArgs<Cef>,
   ) -> Result<Self> {
     // Snapshot before CEF can touch anything, so we can tell an embedder's own
@@ -3645,6 +3645,7 @@ impl<T: UserEvent> Runtime<T> for CefRuntime<T> {
     target_os = "openbsd"
   ))]
   fn new_any_thread(args: RuntimeInitArgs<Self::RuntimeInitAttrs>) -> Result<Self> {
+    #[allow(unused_mut)]
     let mut event_loop_builder = EventLoopBuilder::default();
     #[cfg(windows)]
     event_loop_builder.with_any_thread(true);

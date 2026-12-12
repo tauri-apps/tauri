@@ -32,7 +32,12 @@ pub const FETCH_CHANNEL_DATA_COMMAND: &str = "plugin:__TAURI_CHANNEL__|fetch";
 const CHANNEL_ID_HEADER_NAME: &str = "Tauri-Channel-Id";
 
 /// Maximum size a JSON we should send directly without going through the fetch process
-// 8192 byte JSON payload runs roughly 2x faster through eval than through fetch on WebView2 v135
+// Eval stays faster than fetch up to this size on Android System WebView and WebView2,
+// where fetch has a higher fixed cost per call than on WKWebView and WebKitGTK
+#[cfg(any(target_os = "android", windows))]
+const MAX_JSON_DIRECT_EXECUTE_THRESHOLD: usize = 65536;
+// On WKWebView and WebKitGTK, arrays of objects become faster through fetch close to this size
+#[cfg(not(any(target_os = "android", windows)))]
 const MAX_JSON_DIRECT_EXECUTE_THRESHOLD: usize = 8192;
 // 1024 byte payload runs  roughly 30% faster through eval than through fetch on macOS
 const MAX_RAW_DIRECT_EXECUTE_THRESHOLD: usize = 1024;

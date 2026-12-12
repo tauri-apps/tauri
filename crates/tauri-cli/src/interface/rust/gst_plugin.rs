@@ -4,7 +4,7 @@
 
 //! Makes the `asset://` GStreamer plugin available to the app run by `tauri dev`.
 //!
-//! The plugin is loaded from the tools directory it is downloaded to. The
+//! The plugin is loaded from the tools directory the bundler extracts it to. The
 //! Tauri runtime finds the default one on its own (see `crates/tauri/src/app.rs`),
 //! `GST_PLUGIN_PATH` covers a local tools directory.
 
@@ -14,7 +14,7 @@ use std::path::Path;
 use tauri_bundler::{gst_plugin, tools_directory};
 use tauri_utils::platform::Target as TargetPlatform;
 
-/// Downloads the plugin and lists its directory in `GST_PLUGIN_PATH` for the app binary built with `options`.
+/// Extracts the plugin and lists its directory in `GST_PLUGIN_PATH` for the app binary built with `options`.
 pub fn install(
   app_settings: &RustAppSettings,
   options: &Options,
@@ -48,7 +48,7 @@ fn try_install(
     .transpose()?;
   let tools_path = tools_directory(local_tools_dir.as_deref(), out_dir);
 
-  let Some(plugin) = gst_plugin::download_for_target(&app_settings.target_triple, &tools_path)?
+  let Some(plugin) = gst_plugin::extract_for_target(&app_settings.target_triple, &tools_path)?
   else {
     return Ok(());
   };

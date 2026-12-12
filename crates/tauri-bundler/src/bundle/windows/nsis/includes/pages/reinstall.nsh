@@ -238,7 +238,7 @@ Function PageLeaveReinstall
       ReadRegStr $UninstallCommand HKLM "$WixUninstallKey" "UninstallString"
       ExecWait '$UninstallCommand' $UninstallExitCode
     ${Else}
-      ReadRegStr $PreviousInstallDir SHCTX "${MANUPRODUCTKEY}" ""
+      Call GetPreviousInstallLocation
       ReadRegStr $UninstallCommand SHCTX "${UNINSTKEY}" "UninstallString"
       ${IfThen} $UpdateMode = 1 ${|} StrCpy $UninstallCommand "$UninstallCommand /UPDATE" ${|} ; append /UPDATE
       ${IfThen} $PassiveMode = 1 ${|} StrCpy $UninstallCommand "$UninstallCommand /P" ${|} ; append /P

@@ -5491,19 +5491,20 @@ You may have it installed on another user account, but it is not available for t
   }
   .map_err(|e| Error::CreateWebview(Box::new(e)))?;
 
-  if kind == WebviewKind::WindowContent {
-    #[cfg(any(
-      target_os = "linux",
-      target_os = "dragonfly",
-      target_os = "freebsd",
-      target_os = "netbsd",
-      target_os = "openbsd"
-    ))]
-    undecorated_resizing::attach_resize_handler(&webview);
-    #[cfg(windows)]
-    if window.is_resizable() && !window.is_decorated() {
-      undecorated_resizing::attach_resize_handler(window.hwnd(), window.has_undecorated_shadow());
-    }
+  #[cfg(any(
+    target_os = "linux",
+    target_os = "dragonfly",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd"
+  ))]
+  // With `unstable`, even the main webview is built as a child. GTK hit testing
+  // uses the top-level window's edges for both kinds of webview.
+  undecorated_resizing::attach_resize_handler(&webview);
+
+  #[cfg(windows)]
+  if kind == WebviewKind::WindowContent && window.is_resizable() && !window.is_decorated() {
+    undecorated_resizing::attach_resize_handler(window.hwnd(), window.has_undecorated_shadow());
   }
 
   #[cfg(windows)]

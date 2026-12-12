@@ -131,9 +131,7 @@ impl RawEmbeddedAssets {
 
           // compress all files encountered
           Ok(entry) => {
-            if let Err(error) = csp_hashes
-              .add_if_applicable(&entry, &options.dangerous_disable_asset_csp_modification)
-            {
+            if let Err(error) = csp_hashes.add_if_applicable(&entry, options) {
               Some(Err(error))
             } else {
               Some(Ok((prefix, entry)))
@@ -171,13 +169,19 @@ impl CspHashes {
   pub fn add_if_applicable(
     &mut self,
     entry: &DirEntry,
-    dangerous_disable_asset_csp_modification: &DisabledCspModificationKind,
+    options: &AssetOptions,
   ) -> Result<(), EmbeddedAssetsError> {
     let path = entry.path();
 
     // we only hash JavaScript files for now, may expand to other CSP hashable types in the future
     if let Some("js") | Some("mjs") = path.extension().and_then(|os| os.to_str()) {
-      if dangerous_disable_asset_csp_modification.can_modify("script-src") {
+      // when the policy already allows every external script, the per-file hashes are
+      // redundant and would only bloat the CSP header (tauri-apps/tauri#16442)
+      if options
+        .dangerous_disable_asset_csp_modification
+        .can_modify("script-src")
+        && !options.csp_allows_external_scripts
+      {
         let mut hasher = Sha256::new();
         hasher.update(
           &std::fs::read(path)
@@ -206,6 +210,9 @@ pub struct AssetOptions {
   pub(crate) pattern: PatternKind,
   pub(crate) freeze_prototype: bool,
   pub(crate) dangerous_disable_asset_csp_modification: DisabledCspModificationKind,
+  /// Set when the configured CSP already allows every external script,
+  /// which makes the per-file script hashes redundant.
+  pub(crate) csp_allows_external_scripts: bool,
   #[cfg(feature = "isolation")]
   pub(crate) isolation_schema: String,
 }
@@ -218,6 +225,7 @@ impl AssetOptions {
       pattern,
       freeze_prototype: false,
       dangerous_disable_asset_csp_modification: DisabledCspModificationKind::Flag(false),
+      csp_allows_external_scripts: false,
       #[cfg(feature = "isolation")]
       isolation_schema: format!("isolation-{}", uuid::Uuid::new_v4()),
     }
@@ -234,6 +242,15 @@ impl AssetOptions {
   #[must_use]
   pub fn freeze_prototype(mut self, freeze: bool) -> Self {
     self.freeze_prototype = freeze;
+    self
+  }
+
+  /// Instruct the asset handler to skip the per-file script hashes when the configured CSP
+  /// already allows every external script, since the hashes would be redundant and would
+  /// only bloat the `Content-Security-Policy` header (tauri-apps/tauri#16442).
+  #[must_use]
+  pub fn with_csp_allows_external_scripts(mut self) -> Self {
+    self.csp_allows_external_scripts = true;
     self
   }
 

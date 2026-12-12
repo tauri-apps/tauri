@@ -174,13 +174,28 @@ impl ToTokens for Cached {
 mod tests {
   use crate::{
     Cached,
-    embedded_assets::{AssetOptions, EmbeddedAssets},
+    context::{csp_allows_external_scripts, map_core_assets},
+    embedded_assets::{AssetOptions, CspHashes, EmbeddedAssets},
   };
-  use std::time::{Duration, SystemTime};
-  use tauri_utils::config::PatternKind;
+  use quote::ToTokens;
+  use std::{
+    sync::{Mutex, MutexGuard, OnceLock},
+    time::{Duration, SystemTime},
+  };
+  use tauri_utils::config::{Csp, CspDirectiveSources, PatternKind};
+
+  /// Serializes the tests that override the `OUT_DIR` environment variable.
+  fn out_dir_lock() -> MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK
+      .get_or_init(Default::default)
+      .lock()
+      .unwrap_or_else(|error| error.into_inner())
+  }
 
   #[test]
   fn out_dir_files_are_backdated() {
+    let _out_dir = out_dir_lock();
     let dir = std::env::temp_dir().join(format!("tauri-codegen-backdate-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let out_dir = dir.join("out");
@@ -188,8 +203,7 @@ mod tests {
     std::fs::create_dir_all(&out_dir).unwrap();
     std::fs::create_dir_all(&dist).unwrap();
     std::fs::write(dist.join("index.html"), "<html></html>").unwrap();
-    // SAFETY: no other thread in this test binary accesses the environment outside `std::env`;
-    // the other tests only process in-memory icons
+    // SAFETY: the `out_dir_lock` guard serializes every test that touches `OUT_DIR`
     unsafe { std::env::set_var("OUT_DIR", &out_dir) };
 
     let cached = Cached::try_from(vec![1, 2, 3]).unwrap();
@@ -221,5 +235,143 @@ mod tests {
     for (file, modified) in files.iter().zip(modified) {
       assert_eq!(modified, expected, "{}", file.display());
     }
+  }
+
+  #[test]
+  fn csp_allows_external_scripts_detects_self_and_wildcard() {
+    assert!(csp_allows_external_scripts(&Csp::Policy(
+      "default-src 'self'; script-src 'self'".into()
+    )));
+    // `script-src` falls back to `default-src`
+    assert!(csp_allows_external_scripts(&Csp::Policy(
+      "default-src 'self'".into()
+    )));
+    assert!(csp_allows_external_scripts(&Csp::Policy(
+      "script-src *".into()
+    )));
+    assert!(csp_allows_external_scripts(&Csp::DirectiveMap(
+      [(
+        "script-src".to_string(),
+        CspDirectiveSources::List(vec!["'self'".to_string()]),
+      )]
+      .into()
+    )));
+    assert!(csp_allows_external_scripts(&Csp::DirectiveMap(
+      [(
+        "script-src".to_string(),
+        CspDirectiveSources::Inline("'self'".to_string()),
+      )]
+      .into()
+    )));
+
+    assert!(!csp_allows_external_scripts(&Csp::Policy(
+      "default-src 'none'; script-src 'sha256-abc'".into()
+    )));
+    assert!(!csp_allows_external_scripts(&Csp::Policy(
+      "default-src 'self'; script-src 'sha256-abc'".into()
+    )));
+    assert!(!csp_allows_external_scripts(&Csp::Policy(
+      "img-src 'self'".into()
+    )));
+  }
+
+  #[test]
+  fn external_script_hashes_are_skipped_when_csp_allows_external_scripts() {
+    let dir = std::env::temp_dir().join(format!("tauri-codegen-csp-hashes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..3 {
+      std::fs::write(
+        dir.join(format!("chunk{i}.js")),
+        format!("export const value = {i};"),
+      )
+      .unwrap();
+    }
+
+    let entries = walkdir::WalkDir::new(&dir)
+      .into_iter()
+      .map(Result::unwrap)
+      .filter(|entry| entry.file_type().is_file())
+      .collect::<Vec<_>>();
+
+    let mut default_hashes = CspHashes::default();
+    for entry in &entries {
+      default_hashes
+        .add_if_applicable(entry, &AssetOptions::new(PatternKind::Brownfield))
+        .unwrap();
+    }
+    assert_eq!(default_hashes.scripts.len(), 3);
+
+    let mut csp_hashes = CspHashes::default();
+    let options = AssetOptions::new(PatternKind::Brownfield).with_csp_allows_external_scripts();
+    for entry in &entries {
+      csp_hashes.add_if_applicable(entry, &options).unwrap();
+    }
+    assert!(csp_hashes.scripts.is_empty());
+
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
+
+  /// The policy generated for the reproduction case of tauri-apps/tauri#16442: a code-split
+  /// frontend with many chunks must not embed a hash per chunk when the CSP already allows
+  /// `'self'`, while the inline script hash must be preserved.
+  #[test]
+  fn generated_policy_drops_redundant_external_script_hashes() {
+    let _out_dir = out_dir_lock();
+    let dir = std::env::temp_dir().join(format!("tauri-codegen-csp-policy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let dist = dir.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    for i in 0..351 {
+      std::fs::write(
+        dist.join(format!("chunk{i}.js")),
+        format!("export const value = {i};"),
+      )
+      .unwrap();
+    }
+    std::fs::write(
+      dist.join("index.html"),
+      "<!doctype html><html><head></head><body>\n<script>document.body.append('Startup ran');</script>\n</body></html>",
+    )
+    .unwrap();
+    // SAFETY: the `out_dir_lock` guard serializes every test that touches `OUT_DIR`
+    unsafe { std::env::set_var("OUT_DIR", dir.join("out")) };
+
+    let csp = Csp::Policy("default-src 'self'; script-src 'self'".into());
+
+    // control: without the option, every chunk hash plus the inline script hash is generated
+    let plain_options = AssetOptions::new(PatternKind::Brownfield).with_csp();
+    let mut plain_tokens = proc_macro2::TokenStream::new();
+    EmbeddedAssets::new(
+      dist.clone(),
+      &plain_options,
+      map_core_assets(&plain_options),
+    )
+    .unwrap()
+    .to_tokens(&mut plain_tokens);
+    assert_eq!(
+      plain_tokens.to_string().matches("sha256-").count(),
+      352,
+      "expected one hash per chunk plus the inline script hash"
+    );
+
+    let mut options = AssetOptions::new(PatternKind::Brownfield).with_csp();
+    if csp_allows_external_scripts(&csp) {
+      options = options.with_csp_allows_external_scripts();
+    }
+    let mut tokens = proc_macro2::TokenStream::new();
+    EmbeddedAssets::new(dist, &options, map_core_assets(&options))
+      .unwrap()
+      .to_tokens(&mut tokens);
+    assert_eq!(
+      tokens.to_string().matches("sha256-").count(),
+      1,
+      "only the inline script hash must be generated"
+    );
+
+    // SAFETY: see above
+    unsafe { std::env::remove_var("OUT_DIR") };
+    std::fs::remove_dir_all(&dir).unwrap();
   }
 }

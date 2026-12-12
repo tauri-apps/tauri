@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::convert::identity;
 use std::path::{Path, PathBuf};
 use std::{ffi::OsStr, str::FromStr};
@@ -24,7 +24,7 @@ use tauri_utils::{
     resolved::Resolved,
   },
   assets::AssetKey,
-  config::{Config, FrontendDist, PatternKind},
+  config::{Config, Csp, CspDirectiveSources, FrontendDist, PatternKind},
   html2::{Document, inject_nonce_token, parse_doc, serialize_doc},
   platform::Target,
   tokens::{map_lit, str_lit},
@@ -42,6 +42,20 @@ pub struct ContextData {
   pub assets: Option<Expr>,
   /// Skip runtime-only types generation for tests (e.g. embed-plist usage).
   pub test: bool,
+}
+
+/// Whether the effective `script-src` directive (falling back to `default-src`) already
+/// allows every external script, which makes the per-file script hashes redundant
+/// (tauri-apps/tauri#16442).
+pub(crate) fn csp_allows_external_scripts(csp: &Csp) -> bool {
+  let map: HashMap<String, CspDirectiveSources> = csp.clone().into();
+  let Some(sources) = map.get("script-src").or_else(|| map.get("default-src")) else {
+    return false;
+  };
+  let sources: Vec<String> = sources.clone().into();
+  sources
+    .iter()
+    .any(|source| source == "'self'" || source == "*")
 }
 
 fn inject_script_hashes(document: &Document, key: &AssetKey, csp_hashes: &mut CspHashes) {
@@ -65,7 +79,7 @@ fn inject_script_hashes(document: &Document, key: &AssetKey, csp_hashes: &mut Cs
     .extend(scripts);
 }
 
-fn map_core_assets(
+pub(crate) fn map_core_assets(
   options: &AssetOptions,
 ) -> impl Fn(&AssetKey, &Path, &mut Vec<u8>, &mut CspHashes) -> EmbeddedAssetsResult<()> + use<> {
   let csp = options.csp;
@@ -169,8 +183,11 @@ pub fn context_codegen(data: ContextData) -> EmbeddedAssetsResult<TokenStream> {
   } else {
     config.app.security.csp.as_ref()
   };
-  if csp.is_some() {
+  if let Some(csp) = csp {
     options = options.with_csp();
+    if csp_allows_external_scripts(csp) {
+      options = options.with_csp_allows_external_scripts();
+    }
   }
 
   let assets = if let Some(assets) = assets {

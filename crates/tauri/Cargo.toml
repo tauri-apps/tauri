@@ -126,7 +126,6 @@ window-vibrancy = "0.8.1"
 
 # windows
 [target."cfg(windows)".dependencies]
-webview2-com = { version = "0.39", optional = true }
 window-vibrancy = "0.8.1"
 windows = { version = "0.62", features = [
   "Win32_Foundation",

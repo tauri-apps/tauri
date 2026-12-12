@@ -8884,7 +8884,6 @@ dependencies = [
  "tray-icon",
  "url",
  "uuid",
- "webview2-com",
  "window-vibrancy",
  "windows 0.62.2",
 ]

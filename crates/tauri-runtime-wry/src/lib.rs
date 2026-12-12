@@ -1540,13 +1540,23 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
 
   fn on_webview_event<F: Fn(&WebviewEvent) + Send + 'static>(&self, f: F) -> WindowEventId {
     let id = self.context.next_webview_event_id();
-    let _ = self.run_on_main_thread_with_webview(move |_, webview, _, _| {
-      webview
-        .webview_event_listeners
-        .lock()
-        .unwrap()
-        .insert(id, Box::new(f));
-    });
+    let (window_id, webview_id) = (self.window_id(), self.webview_id);
+    let _ = self
+      .context
+      .proxy
+      .send_event(Message::TaskWithEventLoop(Box::new(move |_, windows| {
+        let webview = windows
+          .0
+          .borrow()
+          .get(&window_id)
+          .and_then(|w| w.webviews.iter().find(|w| w.id == webview_id).cloned());
+        let Some(webview) = webview else { return };
+        webview
+          .webview_event_listeners
+          .lock()
+          .unwrap()
+          .insert(id, Box::new(f));
+      })));
     id
   }
 

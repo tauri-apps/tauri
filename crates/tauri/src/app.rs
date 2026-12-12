@@ -295,6 +295,29 @@ pub enum RunEvent {
     /// This lets you determine why the scene was requested.
     options: objc2::rc::Retained<objc2_ui_kit::UISceneConnectionOptions>,
   },
+  /// Emitted when the system created an activity that is not attached to any window.
+  ///
+  /// This happens when the app is launched again while its process is still alive
+  /// but all of its activities were destroyed - for instance when a foreground service keeps
+  /// the process running after the user removed the app from the recents screen
+  /// (which requires preventing the exit with [`ExitRequestApi::prevent_exit`]).
+  ///
+  /// Create a window while handling this event to attach it to the activity, otherwise the activity stays blank.
+  /// This is the Android counterpart of the iOS `SceneRequested` event.
+  ///
+  /// Not emitted for the activity that launched the app, for activities created for a new window
+  /// or for activities that are recreated due to a configuration change.
+  #[cfg(target_os = "android")]
+  #[cfg_attr(docsrs, doc(cfg(target_os = "android")))]
+  ActivityRequested {
+    /// Identifier of the activity.
+    ///
+    /// Pass it to [`WebviewWindowBuilder::activity_id`](crate::webview::WebviewWindowBuilder::activity_id)
+    /// to attach the new window to this activity.
+    activity_id: i32,
+    /// Name of the activity class, relative to the app package.
+    activity_name: String,
+  },
 }
 
 impl From<EventLoopMessage> for RunEvent {
@@ -565,6 +588,27 @@ impl<R: Runtime> AppHandle<R> {
       .runtime_handle
       .run_on_main_thread(f)
       .map_err(Into::into)
+  }
+
+  // TODO: remove in v3 when merging
+  /// Runs the given closure on the main thread and waits for its result.
+  ///
+  /// When calling from another thread, the main thread must be able to process the task.
+  /// Do not call this while the main thread is waiting for the calling thread.
+  #[cfg(menu)]
+  pub(crate) fn run_on_main_thread_blocking<T, F>(&self, f: F) -> crate::Result<T>
+  where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+  {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    self.run_on_main_thread(move || {
+      if let Err(_error) = tx.send(f()) {
+        #[cfg(feature = "tracing")]
+        tracing::error!("failed to send result back: {:?}", _error);
+      }
+    })?;
+    rx.recv().map_err(|_| crate::Error::FailedToReceiveMessage)
   }
 
   /// Adds a Tauri application plugin.
@@ -1212,14 +1256,32 @@ macro_rules! shared_app_impl {
       pub fn cleanup_before_exit(&self) {
         #[cfg(all(desktop, feature = "tray-icon"))]
         self.manager.tray.icons.lock().unwrap().clear();
-        self.manager.resources_table().clear();
+        // take the resources out and drop them after releasing the table locks:
+        // dropping a resource may need the main thread (e.g. tray icons),
+        // which could be waiting for one of these locks
+        let mut resources = vec![self.manager.resources_table().take_all()];
         for (_, window) in self.manager.windows() {
-          window.resources_table().clear();
+          resources.push(window.resources_table().take_all());
           #[cfg(windows)]
           let _ = window.hide();
         }
         for (_, webview) in self.manager.webviews() {
-          webview.resources_table().clear();
+          resources.push(webview.resources_table().take_all());
+        }
+        drop(resources);
+
+        // resources that must be dropped on the main thread (e.g. tray icons) queue
+        // a task there, wait for it to run so the process does not exit before that
+        // (on Windows a tray icon would be left over).
+        // The event loop runs tasks in order, so once this one runs the previous ones did too.
+        let (tx, rx) = std::sync::mpsc::channel();
+        if self
+          .run_on_main_thread(move || {
+            let _ = tx.send(());
+          })
+          .is_ok()
+        {
+          let _ = rx.recv();
         }
       }
 
@@ -2585,6 +2647,109 @@ tauri::Builder::default()
       }
     }
 
+    // GStreamer only scans directories listed in `GST_PLUGIN_PATH`, and WebKit
+    // inherits the environment when it spawns its web and media processes, so
+    // this must happen before the Runtime is created.
+    //
+    // The plugin reads the requested file itself, without going through the
+    // asset protocol handler, so it is only made reachable for apps that
+    // enabled the asset protocol.
+    #[cfg(target_os = "linux")]
+    {
+      // `assetProtocol > enable` is not part of the embedded config, the
+      // Cargo feature it requires is what turns the protocol on.
+      if cfg!(feature = "protocol-asset") {
+        // Only binaries installed by a package have the plugin next to them.
+        // Anywhere else `../lib` is not ours, e.g. a binary in `/tmp/x` would
+        // load plugins from `/tmp/lib`, which any local user can create.
+        let is_packaged = matches!(
+          crate::utils::platform::bundle_type(),
+          Some(
+            crate::utils::config::BundleType::Deb
+              | crate::utils::config::BundleType::Rpm
+              | crate::utils::config::BundleType::Pacman
+          )
+        );
+        let plugin_dir = if is_packaged {
+          crate::utils::platform::current_exe().ok().and_then(|exe| {
+            let lib_dir = exe.parent()?.join("../lib");
+            // Mirrors the directory the bundler installs the plugin into:
+            // `<prefix>/lib/<product name>/gstreamer-1.0`. The bundler falls back
+            // to the crate name when `productName` is unset, which is also what
+            // the executable is named, so try both.
+            [
+              manager.config.product_name.clone(),
+              exe.file_name().map(|n| n.to_string_lossy().into_owned()),
+            ]
+            .into_iter()
+            .flatten()
+            .map(|name| lib_dir.join(name).join("gstreamer-1.0"))
+            .find(|dir| dir.is_dir())
+          })
+        } else if cfg!(dev) {
+          // Development binaries load the plugin straight from the directory
+          // the CLI extracts it to, so a plain `cargo run` works too once
+          // `tauri dev` or `tauri build` wrote it. Must match the bundler's
+          // `gst_plugin::cache_dir`.
+          dirs::cache_dir()
+            .map(|cache_dir| {
+              cache_dir
+                .join("tauri")
+                .join("gstreamer-1.0")
+                .join(std::env::consts::ARCH)
+            })
+            .filter(|dir| dir.is_dir())
+        } else {
+          None
+        };
+        let current_plugin_path = std::env::var_os("GST_PLUGIN_PATH");
+        if let Some(plugin_dir) = plugin_dir {
+          // Keep the directories the user or a launcher already listed.
+          let mut plugin_path = current_plugin_path
+            .iter()
+            .flat_map(std::env::split_paths)
+            .collect::<Vec<_>>();
+          // `tauri dev` already lists the directory it extracted the plugin to.
+          if !plugin_path.contains(&plugin_dir) {
+            plugin_path.insert(0, plugin_dir);
+          }
+          if let Ok(plugin_path) = std::env::join_paths(plugin_path) {
+            // SAFETY: the runtime is not created yet, same as the WebView2 variable above.
+            unsafe { std::env::set_var("GST_PLUGIN_PATH", plugin_path) };
+          }
+        } else if is_packaged {
+          #[cfg(debug_assertions)]
+          eprintln!("failed to resolve GStreamer plugin directory; media playback may not work.");
+        } else if cfg!(dev) && current_plugin_path.is_none() {
+          // With a local tools directory the CLI passes the plugin through
+          // `GST_PLUGIN_PATH` instead, so only complain when that is missing too.
+          eprintln!(
+            "the GStreamer plugin for `asset://` media is not installed yet, audio and video over `asset://` will not play. Run `tauri dev` or `tauri build` once to install it."
+          );
+        }
+
+        // WebKitGTK only hands GStreamer the URI schemes on its own allowlist
+        // plus the ones listed here, so without this `asset://` media is
+        // rejected before the plugin is ever asked. This does not depend on the
+        // directory above: an AppImage has the plugin in the bundled GStreamer
+        // plugin directory instead.
+        let allowed_protocols =
+          std::env::var("WEBKIT_GST_ALLOWED_URI_PROTOCOLS").unwrap_or_default();
+        if !allowed_protocols
+          .split(',')
+          .any(|protocol| protocol.trim().eq_ignore_ascii_case("asset"))
+        {
+          let allowed_protocols = if allowed_protocols.trim().is_empty() {
+            "asset".to_string()
+          } else {
+            format!("{allowed_protocols},asset")
+          };
+          // SAFETY: the runtime is not created yet, same as the WebView2 variable above.
+          unsafe { std::env::set_var("WEBKIT_GST_ALLOWED_URI_PROTOCOLS", allowed_protocols) };
+        }
+      }
+    }
+
     #[cfg(any(windows, target_os = "linux"))]
     let mut runtime = if self.runtime_any_thread {
       R::new_any_thread(runtime_args)?
@@ -2888,12 +3053,8 @@ fn on_event_loop_event<R: Runtime>(
             listener(app_handle, e.clone());
           }
 
-          for (id, listener) in &*app_handle.manager.tray.event_listeners.lock().unwrap() {
-            if e.id() == id {
-              if let Some(tray) = app_handle.tray_by_id(id) {
-                listener(&tray, e.clone());
-              }
-            }
+          if let Some(tray) = app_handle.tray_by_id(e.id()) {
+            tray.dispatch_event(e.clone());
           }
         }
       }
@@ -2913,6 +3074,14 @@ fn on_event_loop_event<R: Runtime>(
     RuntimeRunEvent::SceneRequested { scene, options } => {
       RunEvent::SceneRequested { scene, options }
     }
+    #[cfg(target_os = "android")]
+    RuntimeRunEvent::ActivityRequested {
+      activity_id,
+      activity_name,
+    } => RunEvent::ActivityRequested {
+      activity_id,
+      activity_name,
+    },
     _ => unimplemented!(),
   };
 

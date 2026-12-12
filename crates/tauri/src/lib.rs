@@ -1110,24 +1110,6 @@ impl<T> UnsafeSend<T> {
   }
 }
 
-#[cfg(menu)]
-macro_rules! run_main_thread {
-  ($handle:ident, $ex:expr) => {{
-    use std::sync::mpsc::channel;
-    let (tx, rx) = channel();
-    let task = move || {
-      let f = $ex;
-      let _ = tx.send(f());
-    };
-    $handle
-      .run_on_main_thread(task)
-      .and_then(|_| rx.recv().map_err(|_| crate::Error::FailedToReceiveMessage))
-  }};
-}
-
-#[cfg(menu)]
-pub(crate) use run_main_thread;
-
 #[cfg(any(test, feature = "test"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "test")))]
 pub mod test;

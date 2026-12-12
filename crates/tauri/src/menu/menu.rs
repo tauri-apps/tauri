@@ -4,13 +4,11 @@
 
 use std::sync::Arc;
 
-use super::run_item_main_thread;
 use super::sealed::ContextMenuBase;
 use super::{
   AboutMetadata, IsMenuItem, Menu, MenuInner, MenuItemKind, PredefinedMenuItem, Submenu,
 };
 use crate::Window;
-use crate::run_main_thread;
 use crate::{AppHandle, Manager, Position, Runtime};
 use muda::ContextMenu;
 use muda::MenuId;
@@ -23,7 +21,7 @@ pub const HELP_SUBMENU_ID: &str = "__tauri_help_menu__";
 impl<R: Runtime> super::ContextMenu for Menu<R> {
   #[cfg(target_os = "windows")]
   fn hpopupmenu(&self) -> crate::Result<isize> {
-    run_item_main_thread!(self, |self_: Self| (*self_.0).as_ref().hpopupmenu())
+    self.with_inner_blocking(|inner| inner.hpopupmenu())
   }
 
   fn popup<T: Runtime>(&self, window: Window<T>) -> crate::Result<()> {
@@ -46,13 +44,11 @@ impl<R: Runtime> ContextMenuBase for Menu<R> {
     position: Option<P>,
   ) -> crate::Result<()> {
     let position = position.map(Into::into);
-    run_item_main_thread!(self, move |self_: Self| {
+    self.with_inner_blocking(move |inner| {
       #[cfg(target_os = "macos")]
       if let Ok(view) = window.ns_view() {
         unsafe {
-          self_
-            .inner()
-            .show_context_menu_for_nsview(view as _, position);
+          inner.show_context_menu_for_nsview(view as _, position);
         }
       }
 
@@ -64,17 +60,13 @@ impl<R: Runtime> ContextMenuBase for Menu<R> {
         target_os = "openbsd"
       ))]
       if let Ok(w) = window.gtk_window() {
-        self_
-          .inner()
-          .show_context_menu_for_gtk_window(w.as_ref(), position);
+        inner.show_context_menu_for_gtk_window(w.as_ref(), position);
       }
 
       #[cfg(windows)]
       if let Ok(hwnd) = window.hwnd() {
         unsafe {
-          self_
-            .inner()
-            .show_context_menu_for_hwnd(hwnd.0 as _, position);
+          inner.show_context_menu_for_hwnd(hwnd.0 as _, position);
         }
       }
 
@@ -82,9 +74,7 @@ impl<R: Runtime> ContextMenuBase for Menu<R> {
       if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(&window) {
         if let raw_window_handle::RawWindowHandle::UiKit(handle) = handle.as_raw() {
           unsafe {
-            self_
-              .inner()
-              .show_context_menu_for_uiview(handle.ui_view.as_ptr(), position);
+            inner.show_context_menu_for_uiview(handle.ui_view.as_ptr(), position);
           }
         }
       }
@@ -105,7 +95,7 @@ impl<R: Runtime> Menu<R> {
     let handle = manager.app_handle();
     let app_handle = handle.clone();
 
-    let menu = run_main_thread!(handle, || {
+    let menu = handle.run_on_main_thread_blocking(move || {
       let menu = muda::Menu::new();
       MenuInner::new(app_handle, menu)
     })?;
@@ -119,7 +109,7 @@ impl<R: Runtime> Menu<R> {
     let app_handle = handle.clone();
 
     let id = id.into();
-    let menu = run_main_thread!(handle, move || {
+    let menu = handle.run_on_main_thread_blocking(move || {
       let menu = muda::Menu::with_id(id);
       MenuInner::new(app_handle, menu)
     })?;
@@ -274,12 +264,15 @@ impl<R: Runtime> Menu<R> {
   /// [`Submenu`]: super::Submenu
   pub fn append(&self, item: &dyn IsMenuItem<R>) -> crate::Result<()> {
     let kind = item.kind();
-    run_item_main_thread!(self, |self_: Self| {
-      (*self_.0).as_ref().append(kind.inner().inner_muda())?;
-      self_.0.items.lock().unwrap().push(kind);
-      Ok::<_, muda::Error>(())
-    })?
-    .map_err(Into::into)
+    let menu = self.0.clone();
+    self
+      .app_handle()
+      .run_on_main_thread_blocking(move || {
+        (*menu).as_ref().append(kind.inner().inner_muda())?;
+        menu.items.lock().unwrap().push(kind);
+        Ok::<_, muda::Error>(())
+      })?
+      .map_err(Into::into)
   }
 
   /// Add menu items to the end of this menu. It calls [`Menu::append`] in a loop internally.
@@ -306,12 +299,15 @@ impl<R: Runtime> Menu<R> {
   /// [`Submenu`]: super::Submenu
   pub fn prepend(&self, item: &dyn IsMenuItem<R>) -> crate::Result<()> {
     let kind = item.kind();
-    run_item_main_thread!(self, |self_: Self| {
-      (*self_.0).as_ref().prepend(kind.inner().inner_muda())?;
-      self_.0.items.lock().unwrap().insert(0, kind);
-      Ok::<_, muda::Error>(())
-    })?
-    .map_err(Into::into)
+    let menu = self.0.clone();
+    self
+      .app_handle()
+      .run_on_main_thread_blocking(move || {
+        (*menu).as_ref().prepend(kind.inner().inner_muda())?;
+        menu.items.lock().unwrap().insert(0, kind);
+        Ok::<_, muda::Error>(())
+      })?
+      .map_err(Into::into)
   }
 
   /// Add menu items to the beginning of this menu. It calls [`Menu::insert_items`] with position of `0` internally.
@@ -334,14 +330,17 @@ impl<R: Runtime> Menu<R> {
   /// [`Submenu`]: super::Submenu
   pub fn insert(&self, item: &dyn IsMenuItem<R>, position: usize) -> crate::Result<()> {
     let kind = item.kind();
-    run_item_main_thread!(self, |self_: Self| {
-      (*self_.0)
-        .as_ref()
-        .insert(kind.inner().inner_muda(), position)?;
-      self_.0.items.lock().unwrap().insert(position, kind);
-      Ok::<_, muda::Error>(())
-    })?
-    .map_err(Into::into)
+    let menu = self.0.clone();
+    self
+      .app_handle()
+      .run_on_main_thread_blocking(move || {
+        (*menu)
+          .as_ref()
+          .insert(kind.inner().inner_muda(), position)?;
+        menu.items.lock().unwrap().insert(position, kind);
+        Ok::<_, muda::Error>(())
+      })?
+      .map_err(Into::into)
   }
 
   /// Insert menu items at the specified `position` in the menu.
@@ -362,24 +361,23 @@ impl<R: Runtime> Menu<R> {
   /// Remove a menu item from this menu.
   pub fn remove(&self, item: &dyn IsMenuItem<R>) -> crate::Result<()> {
     let kind = item.kind();
-    run_item_main_thread!(self, |self_: Self| {
-      (*self_.0).as_ref().remove(kind.inner().inner_muda())?;
-      self_
-        .0
-        .items
-        .lock()
-        .unwrap()
-        .retain(|i| i.id() != kind.id());
-      Ok::<_, muda::Error>(())
-    })?
-    .map_err(Into::into)
+    let menu = self.0.clone();
+    self
+      .app_handle()
+      .run_on_main_thread_blocking(move || {
+        (*menu).as_ref().remove(kind.inner().inner_muda())?;
+        menu.items.lock().unwrap().retain(|i| i.id() != kind.id());
+        Ok::<_, muda::Error>(())
+      })?
+      .map_err(Into::into)
   }
 
   /// Remove the menu item at the specified position from this menu and returns it.
   pub fn remove_at(&self, position: usize) -> crate::Result<Option<MenuItemKind<R>>> {
-    run_item_main_thread!(self, |self_: Self| {
-      (*self_.0).as_ref().remove_at(position)?;
-      Some(self_.0.items.lock().unwrap().remove(position))
+    let menu = self.0.clone();
+    self.app_handle().run_on_main_thread_blocking(move || {
+      (*menu).as_ref().remove_at(position)?;
+      Some(menu.items.lock().unwrap().remove(position))
     })
   }
 

@@ -36,7 +36,7 @@
       //   `The resolution ${v.width.exact}x${v.height.exact} px is not supported by your device.`
       // )
       onMessage(
-        `The constraints ${constraints} can not be satisified by your device.`
+        `The constraints ${constraints} can not be satisfied by your device.`
       )
     } else if (error.name === 'PermissionDeniedError') {
       onMessage(

@@ -344,6 +344,7 @@ pub fn wrapper(attributes: TokenStream, item: TokenStream) -> TokenStream {
         // The IIFE here is for preventing stack overflow on Windows,
         // see https://github.com/tauri-apps/tauri/issues/12488
         {
+          #[inline(never)]
           move || {
             #[allow(unused_imports)]
             use #root::ipc::private::*;

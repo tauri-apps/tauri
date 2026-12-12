@@ -2157,7 +2157,7 @@ pub struct WindowEffectsConfig {
   /// ## Platform-specific
   ///
   /// - **Windows**: Affects [`WindowEffect::Blur`] and [`WindowEffect::Acrylic`] only
-  /// on Windows 10 v1903+. Doesn't have any effect on Windows 7 or Windows 11.
+  ///   on Windows 10 v1903+. Doesn't have any effect on Windows 7 or Windows 11.
   /// - **macOS**: Only affects Liquid Glass effects.
   pub color: Option<Color>,
   /// Enables interactive glass behavior, which adds a visual response to user interactions.
@@ -2481,7 +2481,7 @@ pub struct WindowConfig {
   /// - **Windows:**
   ///   - `false` has no effect on decorated window, shadow are always ON.
   ///   - `true` will make undecorated window have a 1px white border,
-  /// and on Windows 11, it will have a rounded corners.
+  ///     and on Windows 11, it will have a rounded corners.
   /// - **Linux:** Unsupported.
   #[serde(default = "default_true")]
   pub shadow: bool,
@@ -2529,7 +2529,7 @@ pub struct WindowConfig {
   ///
   /// - **Windows**: Controls WebView2's [`IsZoomControlEnabled`](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/winrt/microsoft_web_webview2_core/corewebview2settings?view=webview2-winrt-1.0.2420.47#iszoomcontrolenabled) setting.
   /// - **MacOS / Linux**: Injects a polyfill that zooms in and out with `ctrl/command` + `-/=`,
-  /// 20% in each step, ranging from 20% to 1000%. Requires `webview:allow-set-webview-zoom` permission
+  ///   20% in each step, ranging from 20% to 1000%. Requires `webview:allow-set-webview-zoom` permission
   ///
   /// - **Android / iOS**: Unsupported.
   #[serde(default, alias = "zoom-hotkeys-enabled")]
@@ -4638,14 +4638,14 @@ pub struct Config {
   /// ## Platform-specific
   ///
   /// - **macOS**: Names the `.app` bundle and the `.dmg`, and sets the bundle's
-  ///    `CFBundleDisplayName` and `CFBundleName` properties. `CFBundleName` can be overridden with
-  ///    [`bundle > macOS > bundleName`](MacConfig::bundle_name).
+  ///   `CFBundleDisplayName` and `CFBundleName` properties. `CFBundleName` can be overridden with
+  ///   [`bundle > macOS > bundleName`](MacConfig::bundle_name).
   /// - **Linux**: Kebab-cased for the Debian and RPM package names, used as the `Name` entry of
-  ///    the desktop file and as the resource directory name under `/usr/lib`.
+  ///   the desktop file and as the resource directory name under `/usr/lib`.
   /// - **Windows**: Names the installers, the installation directory, the Start Menu folder and
-  ///    the `HKCU\Software\<publisher>\<product name>` registry key. It also derives the default
-  ///    WiX upgrade code, which must be unique across applications and can be set explicitly with
-  ///    [`bundle > windows > wix > upgradeCode`](WixConfig::upgrade_code).
+  ///   the `Software\<publisher>\<product name>` registry key. It also derives the default
+  ///   WiX upgrade code, which must be unique across applications and can be set explicitly with
+  ///   [`bundle > windows > wix > upgradeCode`](WixConfig::upgrade_code).
   #[serde(alias = "product-name")]
   #[cfg_attr(feature = "schema", schemars(regex(pattern = "^[^/\\:*?\"<>|]+$")))]
   pub product_name: Option<String>,
@@ -4672,10 +4672,10 @@ pub struct Config {
   /// ## Platform-specific
   ///
   /// - **macOS**: Translates to the bundle's CFBundleShortVersionString property and is used as the default CFBundleVersion.
-  ///    You can set an specific bundle version using [`bundle > macOS > bundleVersion`](MacConfig::bundle_version).
+  ///   You can set an specific bundle version using [`bundle > macOS > bundleVersion`](MacConfig::bundle_version).
   /// - **iOS**: Translates to the bundle's CFBundleShortVersionString property and is used as the default CFBundleVersion.
-  ///    You can set an specific bundle version using [`bundle > iOS > bundleVersion`](IosConfig::bundle_version).
-  ///    The `tauri ios build` CLI command has a `--build-number <number>` option that lets you append a build number to the app version.
+  ///   You can set an specific bundle version using [`bundle > iOS > bundleVersion`](IosConfig::bundle_version).
+  ///   The `tauri ios build` CLI command has a `--build-number <number>` option that lets you append a build number to the app version.
   /// - **Android**: By default version 1.0 is used. You can set a version code using [`bundle > android > versionCode`](AndroidConfig::version_code).
   ///
   /// By default version 1.0 is used on Android.

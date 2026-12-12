@@ -1177,14 +1177,32 @@ macro_rules! shared_app_impl {
 
         #[cfg(all(desktop, feature = "tray-icon"))]
         self.manager.tray.icons.lock().unwrap().clear();
-        self.manager.resources_table().clear();
+        // take the resources out and drop them after releasing the table locks:
+        // dropping a resource may need the main thread (e.g. tray icons),
+        // which could be waiting for one of these locks
+        let mut resources = vec![self.manager.resources_table().take_all()];
         for (_, window) in self.manager.windows() {
-          window.resources_table().clear();
+          resources.push(window.resources_table().take_all());
           #[cfg(windows)]
           let _ = window.hide();
         }
         for (_, webview) in self.manager.webviews() {
-          webview.resources_table().clear();
+          resources.push(webview.resources_table().take_all());
+        }
+        drop(resources);
+
+        // resources that must be dropped on the main thread (e.g. tray icons) queue
+        // a task there, wait for it to run so the process does not exit before that
+        // (on Windows a tray icon would be left over).
+        // The event loop runs tasks in order, so once this one runs the previous ones did too.
+        let (tx, rx) = std::sync::mpsc::channel();
+        if self
+          .run_on_main_thread(move || {
+            let _ = tx.send(());
+          })
+          .is_ok()
+        {
+          let _ = rx.recv();
         }
       }
 
@@ -2666,8 +2684,8 @@ tauri::Builder::default()
           })
         } else if cfg!(dev) {
           // Development binaries load the plugin straight from the directory
-          // the CLI downloads it to, so a plain `cargo run` works too once
-          // `tauri dev` or `tauri build` fetched it. Must match the bundler's
+          // the CLI extracts it to, so a plain `cargo run` works too once
+          // `tauri dev` or `tauri build` wrote it. Must match the bundler's
           // `gst_plugin::cache_dir`.
           dirs::cache_dir()
             .map(|cache_dir| {
@@ -2687,7 +2705,7 @@ tauri::Builder::default()
             .iter()
             .flat_map(std::env::split_paths)
             .collect::<Vec<_>>();
-          // `tauri dev` already lists the directory it downloaded the plugin to.
+          // `tauri dev` already lists the directory it extracted the plugin to.
           if !plugin_path.contains(&plugin_dir) {
             plugin_path.insert(0, plugin_dir);
           }
@@ -2702,7 +2720,7 @@ tauri::Builder::default()
           // With a local tools directory the CLI passes the plugin through
           // `GST_PLUGIN_PATH` instead, so only complain when that is missing too.
           eprintln!(
-            "the GStreamer plugin for `asset://` media is not downloaded yet, audio and video over `asset://` will not play. Run `tauri dev` or `tauri build` once to fetch it."
+            "the GStreamer plugin for `asset://` media is not installed yet, audio and video over `asset://` will not play. Run `tauri dev` or `tauri build` once to install it."
           );
         }
 
@@ -3030,12 +3048,8 @@ fn on_event_loop_event<R: Runtime>(
             listener(app_handle, e.clone());
           }
 
-          for (id, listener) in &*app_handle.manager.tray.event_listeners.lock().unwrap() {
-            if e.id() == id
-              && let Some(tray) = app_handle.tray_by_id(id)
-            {
-              listener(&tray, e.clone());
-            }
+          if let Some(tray) = app_handle.tray_by_id(e.id()) {
+            tray.dispatch_event(e.clone());
           }
         }
       }

@@ -1451,7 +1451,7 @@ impl From<SynthesizedWindowEvent> for WindowEventWrapper {
 pub type TaskWithEventLoop<T> =
   Box<dyn FnOnce(&EventLoopWindowTarget<Message<T>>, &WindowsStore) + Send>;
 
-pub struct CreateWebviewOptions {
+struct CreateWebviewOptions {
   #[cfg(windows)]
   pub focused_webview: Arc<Mutex<FocusState>>,
   #[cfg(any(
@@ -2200,7 +2200,6 @@ impl<T: UserEvent> WindowDispatch<T> for WryWindowDispatcher<T> {
   }
 
   // Creates a window by dispatching a message to the event loop.
-  // Note that this must be called from a separate thread, otherwise the channel will introduce a deadlock.
   fn create_window<F: Fn(RawWindow) + Send + 'static>(
     &mut self,
     pending: PendingWindow<T, Self::Runtime>,
@@ -2210,7 +2209,6 @@ impl<T: UserEvent> WindowDispatch<T> for WryWindowDispatcher<T> {
   }
 
   // Creates a webview by dispatching a message to the event loop.
-  // Note that this must be called from a separate thread, otherwise the channel will introduce a deadlock.
   fn create_webview(
     &mut self,
     pending: PendingWebview<T, Self::Runtime>,
@@ -2835,7 +2833,6 @@ impl<T: UserEvent> RuntimeHandle<T> for WryHandle<T> {
   }
 
   // Creates a window by dispatching a message to the event loop.
-  // Note that this must be called from a separate thread, otherwise the channel will introduce a deadlock.
   fn create_window<F: Fn(RawWindow) + Send + 'static>(
     &self,
     pending: PendingWindow<T, Self::Runtime>,
@@ -2845,7 +2842,6 @@ impl<T: UserEvent> RuntimeHandle<T> for WryHandle<T> {
   }
 
   // Creates a webview by dispatching a message to the event loop.
-  // Note that this must be called from a separate thread, otherwise the channel will introduce a deadlock.
   fn create_webview(
     &self,
     window_id: WindowId,

@@ -1,6 +1,6 @@
 [package]
 name = "tauri-runtime"
-version = "2.13.0"
+version = "2.13.1"
 description = "Runtime for Tauri applications"
 exclude = ["CHANGELOG.md", "/target"]
 authors.workspace = true

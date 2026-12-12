@@ -42,7 +42,7 @@ use std::{
   borrow::Cow,
   collections::HashMap,
   fmt,
-  sync::{Arc, Mutex, MutexGuard, atomic, mpsc::Sender},
+  sync::{Arc, Mutex, MutexGuard, mpsc::Sender},
   thread::ThreadId,
   time::Duration,
 };
@@ -725,7 +725,7 @@ impl<R: Runtime> AppHandle<R> {
       self
         .manager
         .restart_on_exit
-        .store(true, atomic::Ordering::Relaxed);
+        .get_or_init(|| crate::process::restart);
       // We'll be restarting when we receive the next `RuntimeRunEvent::Exit` event in `App::run` if this call succeed
       match self.runtime_handle.request_exit(RESTART_EXIT_CODE) {
         Ok(()) => loop {
@@ -745,7 +745,7 @@ impl<R: Runtime> AppHandle<R> {
     self
       .manager
       .restart_on_exit
-      .store(true, atomic::Ordering::Relaxed);
+      .get_or_init(|| crate::process::restart);
     // We'll be restarting when we receive the next `RuntimeRunEvent::Exit` event in `App::run` if this call succeed
     if self.runtime_handle.request_exit(RESTART_EXIT_CODE).is_err() {
       self.cleanup_before_exit();
@@ -1579,8 +1579,8 @@ impl<R: Runtime> App<R> {
         let event = on_event_loop_event(self.handle(), RuntimeRunEvent::Exit, self.manager());
         callback(self.handle(), event);
         self.cleanup_before_exit();
-        if self.manager.restart_on_exit.load(atomic::Ordering::Relaxed) {
-          crate::process::restart(&self.env());
+        if let Some(restart) = self.manager.restart_on_exit.get() {
+          restart(&self.env());
         }
       }
       // On Android, exiting the process while the activity is still on screen skips the close transition

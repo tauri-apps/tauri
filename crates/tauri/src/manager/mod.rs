@@ -6,7 +6,7 @@ use std::{
   borrow::Cow,
   collections::HashMap,
   fmt,
-  sync::{Arc, Mutex, MutexGuard, atomic::AtomicBool},
+  sync::{Arc, Mutex, MutexGuard, OnceLock},
 };
 
 use serde::Serialize;
@@ -28,7 +28,7 @@ use crate::{
   ipc::{Invoke, InvokeHandler, RuntimeAuthority},
   plugin::PluginStore,
   resources::ResourceTable,
-  utils::{PackageInfo, config::Config},
+  utils::{Env, PackageInfo, config::Config},
 };
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -216,9 +216,9 @@ pub struct AppManager<R: Runtime> {
 
   pub(crate) channel_interceptor: Option<ChannelInterceptor<R>>,
 
-  /// Sets to true in [`AppHandle::request_restart`] and [`AppHandle::restart`]
-  /// and we will call `restart` on the next `RuntimeRunEvent::Exit` event
-  pub(crate) restart_on_exit: AtomicBool,
+  /// Sets to [`crate::process::restart`] in [`AppHandle::request_restart`] and [`AppHandle::restart`]
+  /// and we will call it on the next [`crate::runtime::RunEvent::Exit`] event
+  pub(crate) restart_on_exit: OnceLock<fn(&Env) -> !>,
 
   /// The origin the `tauri` protocol is served from when `app > androidTauriProtocolHostname` is set on Android.
   pub(crate) custom_app_origin: Option<Url>,
@@ -343,7 +343,7 @@ impl<R: Runtime> AppManager<R> {
       resources_table: Arc::default(),
       invoke_key,
       channel_interceptor,
-      restart_on_exit: AtomicBool::new(false),
+      restart_on_exit: OnceLock::new(),
       custom_app_origin,
     }
   }

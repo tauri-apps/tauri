@@ -1,9 +1,9 @@
 {
   "cli.js": {
-    "version": "2.13.0",
+    "version": "2.13.1",
     "node": ">= 10.0.0"
   },
-  "tauri": "2.13.0",
-  "tauri-build": "2.8.0",
-  "tauri-plugin": "2.8.0"
+  "tauri": "2.13.1",
+  "tauri-build": "2.8.1",
+  "tauri-plugin": "2.8.1"
 }

@@ -99,7 +99,18 @@
 
         <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="!(loc.LaunchApp)" />
         <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1"/>
-        <CustomAction Id="LaunchApplication" Impersonate="yes" FileKey="Path" ExeCommand="[LAUNCHAPPARGS]" Return="asyncNoWait" />
+        <!-- Launch the app through the desktop shell (launch-app.ps1) instead of letting
+             msiexec create the process directly: Windows Installer enforces redirection
+             trust in its token and every process it starts inherits it, so the app could
+             not traverse symlinks and junctions created by the user (os error 448). The
+             shell creates the process with the user's own token, like a Start menu launch.
+             See https://github.com/tauri-apps/tauri/issues/16642 -->
+        <CustomAction
+            Id="LaunchApplication"
+            Directory="INSTALLDIR"
+            Impersonate="yes"
+            ExeCommand="powershell.exe -NoProfile -WindowStyle hidden .\launch-app.ps1 -AppPath &quot;[!Path]&quot; -Arguments &quot;[LAUNCHAPPARGS]&quot; -WorkingDirectory &quot;[INSTALLDIR]&quot;"
+            Return="asyncNoWait" />
 
         <UI>
             <!-- launch app checkbox -->
@@ -168,6 +179,9 @@
             </Component>
             <Component Id="Path" Guid="{{path_component_guid}}" Win64="$(var.Win64)">
                 <File Id="Path" Source="{{main_binary_path}}" KeyPath="yes" Checksum="yes"/>
+                <!-- Script run by the LaunchApplication custom action to start the app
+                     through the desktop shell; see tauri#16642 -->
+                <File Id="LaunchAppScript" Source="launch-app.ps1" Checksum="yes"/>
                 {{#each file_associations as |association| ~}}
                 {{#each association.ext as |ext| ~}}
                 <ProgId Id="{{../../product_name}}.{{ext}}" Advertise="yes" Description="{{association.description}}">

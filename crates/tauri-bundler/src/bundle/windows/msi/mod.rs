@@ -782,6 +782,14 @@ pub fn build_wix_app_installer(
     data.insert("enable_elevated_update_task", to_json(true));
   }
 
+  // Helper script used by the LaunchApplication custom action to start the
+  // installed app through the desktop shell instead of from msiexec
+  // (https://github.com/tauri-apps/tauri/issues/16642).
+  fs::write(
+    output_path.join("launch-app.ps1"),
+    include_str!("./launch-app.ps1"),
+  )?;
+
   let main_wxs_path = output_path.join("main.wxs");
   fs::write(&main_wxs_path, handlebars.render("main.wxs", &data)?)?;
 

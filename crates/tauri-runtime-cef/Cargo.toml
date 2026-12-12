@@ -15,6 +15,10 @@ rust-version.workspace = true
 name = "macos-application-bootstrap"
 harness = false
 
+[[test]]
+name = "linux_wm_class"
+harness = false
+
 [dependencies]
 tauri = { workspace = true, features = ["gtk4"] }
 tauri-macros = { workspace = true }

@@ -131,6 +131,19 @@ fn backdate(path: &Path) {
     .and_then(|file| file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(946_684_800)));
 }
 
+/// Write the file under a lock on `lock`, so a binary's and its test harness's compilation sharing
+/// `$OUT_DIR` never truncate a file the other one reads with `include_bytes!`. `path` itself stays
+/// unlocked, since Windows blocks other processes from reading a locked file.
+fn write_locked(lock: &Path, path: &Path, content: &[u8]) -> std::io::Result<()> {
+  let lock = std::fs::OpenOptions::new()
+    .write(true)
+    .create(true)
+    .truncate(false)
+    .open(lock)?;
+  lock.lock()?;
+  write_if_changed(path, content)
+}
+
 /// Cache the data to `$OUT_DIR`, only if it does not already exist.
 ///
 /// Due to using a checksum as the filename, an existing file should be the exact same content
@@ -152,9 +165,10 @@ impl TryFrom<Vec<u8>> for Cached {
 
   fn try_from(content: Vec<u8>) -> Result<Self, Self::Error> {
     let checksum = checksum(content.as_ref()).map_err(EmbeddedAssetsError::Hex)?;
-    let path = ensure_out_dir()?.join(&checksum);
+    let out_dir = ensure_out_dir()?;
+    let path = out_dir.join(&checksum);
 
-    write_if_changed(&path, &content)
+    write_locked(&out_dir.join("tauri-codegen.lock"), &path, &content)
       .map(|_| {
         backdate(&path);
         Self { checksum }
@@ -175,9 +189,43 @@ mod tests {
   use crate::{
     Cached,
     embedded_assets::{AssetOptions, EmbeddedAssets},
+    write_locked,
   };
   use std::time::{Duration, SystemTime};
   use tauri_utils::config::PatternKind;
+
+  #[test]
+  fn write_locked_leaves_concurrent_callers_a_complete_file() {
+    let dir = std::env::temp_dir().join(format!("tauri-codegen-lock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lock = dir.join("lock");
+    let content = vec![1u8; 1 << 20];
+    let incomplete_reads = (0..100)
+      .map(|round| {
+        let path = dir.join(round.to_string());
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+          let callers: Vec<_> = (0..4)
+            .map(|_| {
+              scope.spawn(|| {
+                barrier.wait();
+                write_locked(&lock, &path, &content).unwrap();
+                std::fs::read(&path).unwrap() != content
+              })
+            })
+            .collect();
+          callers
+            .into_iter()
+            .map(|caller| caller.join().unwrap())
+            .filter(|&incomplete| incomplete)
+            .count()
+        })
+      })
+      .sum::<usize>();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(incomplete_reads, 0);
+  }
 
   #[test]
   fn out_dir_files_are_backdated() {

@@ -1018,6 +1018,11 @@ impl WindowBuilder for WindowBuilderWrapper {
     }
     if let Some(color) = config.background_color {
       window = window.background_color(color);
+    } else {
+      #[cfg(windows)]
+      if config.transparent {
+        window = window.background_color(Color::default());
+      }
     }
     window = window.inner_size_constraints(constraints);
 
@@ -2666,11 +2671,7 @@ pub struct WindowWrapper {
   ))]
   gtk_fixed: Option<gtk::Fixed>,
   #[cfg(windows)]
-  background_color: Option<tao::window::RGBA>,
-  #[cfg(windows)]
   is_window_transparent: bool,
-  #[cfg(windows)]
-  surface: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
   #[cfg(windows)]
   focused_webview: Arc<Mutex<FocusState>>,
 }
@@ -3562,14 +3563,26 @@ fn handle_user_message<T: UserEvent>(
         let focused_webview = w.focused_webview.clone();
         #[cfg(not(windows))]
         let focused_webview = ();
+        #[cfg(windows)]
+        let is_window_transparent = w.is_window_transparent;
+        #[cfg(not(windows))]
+        let is_window_transparent = ();
         (
           w.inner.clone(),
           w.webviews.clone(),
           w.has_children.load(Ordering::Relaxed),
           focused_webview,
+          is_window_transparent,
         )
       });
-      if let Some((Some(window), webviews, has_children, _focused_webview)) = w {
+      if let Some((
+        Some(window),
+        webviews,
+        has_children,
+        _focused_webview,
+        _is_window_transparent,
+      )) = w
+      {
         match window_message {
           // Getters
           WindowMessage::ScaleFactor(tx) => {
@@ -3940,6 +3953,13 @@ fn handle_user_message<T: UserEvent>(
             window.set_theme(to_tao_theme(theme));
           }
           WindowMessage::SetBackgroundColor(color) => {
+            #[cfg(windows)]
+            if _is_window_transparent && color.is_none() {
+              window.set_background_color(Some(Color::default().into()))
+            } else {
+              window.set_background_color(color.map(Into::into))
+            }
+            #[cfg(not(windows))]
             window.set_background_color(color.map(Into::into))
           }
         }
@@ -4370,8 +4390,6 @@ fn handle_user_message<T: UserEvent>(
       let (label, builder) = handler();
 
       #[cfg(windows)]
-      let background_color = builder.window.background_color;
-      #[cfg(windows)]
       let is_window_transparent = builder.window.transparent;
 
       let window = match builder.build(event_loop) {
@@ -4385,22 +4403,6 @@ fn handle_user_message<T: UserEvent>(
       window_id_map.insert(window.id(), window_id);
 
       let window = Arc::new(window);
-
-      #[cfg(windows)]
-      let surface = if is_window_transparent {
-        if let Ok(context) = softbuffer::Context::new(window.clone()) {
-          if let Ok(mut surface) = softbuffer::Surface::new(&context, window.clone()) {
-            window.draw_surface(&mut surface, background_color);
-            Some(surface)
-          } else {
-            None
-          }
-        } else {
-          None
-        }
-      } else {
-        None
-      };
 
       windows.0.borrow_mut().insert(
         window_id,
@@ -4418,11 +4420,7 @@ fn handle_user_message<T: UserEvent>(
           ))]
           gtk_fixed: None,
           #[cfg(windows)]
-          background_color,
-          #[cfg(windows)]
           is_window_transparent,
-          #[cfg(windows)]
-          surface,
           #[cfg(windows)]
           focused_webview: Default::default(),
         },
@@ -4521,23 +4519,6 @@ fn handle_event_loop<T: UserEvent>(
 
     Event::LoopDestroyed => {
       callback(RunEvent::Exit);
-    }
-
-    #[cfg(windows)]
-    Event::RedrawRequested(id) => {
-      if let Some(window_id) = window_id_map.get(&id) {
-        let mut windows_ref = windows.0.borrow_mut();
-        if let Some(window) = windows_ref.get_mut(&window_id)
-          && window.is_window_transparent
-        {
-          let background_color = window.background_color;
-          if let Some(surface) = &mut window.surface
-            && let Some(window) = &window.inner
-          {
-            window.draw_surface(surface, background_color);
-          }
-        }
-      }
     }
 
     #[cfg(feature = "tracing")]
@@ -4749,8 +4730,6 @@ fn on_close_requested<'a, T: UserEvent>(
 fn on_window_close(window_id: WindowId, windows: &WindowsStore) {
   if let Some(window_wrapper) = windows.0.borrow_mut().get_mut(&window_id) {
     window_wrapper.inner = None;
-    #[cfg(windows)]
-    window_wrapper.surface.take();
   }
 }
 
@@ -4794,8 +4773,6 @@ fn create_window<T: UserEvent, F: Fn(RawWindow) + Send + 'static>(
   let window_create_span =
     tracing::debug_span!(parent: &window_draw_span, "wry::window::create").entered();
 
-  #[cfg(windows)]
-  let background_color = window_builder.inner.window.background_color;
   #[cfg(windows)]
   let is_window_transparent = window_builder.inner.window.transparent;
 
@@ -5013,22 +4990,6 @@ fn create_window<T: UserEvent, F: Fn(RawWindow) + Send + 'static>(
 
   let window = Arc::new(window);
 
-  #[cfg(windows)]
-  let surface = if is_window_transparent {
-    if let Ok(context) = softbuffer::Context::new(window.clone()) {
-      if let Ok(mut surface) = softbuffer::Surface::new(&context, window.clone()) {
-        window.draw_surface(&mut surface, background_color);
-        Some(surface)
-      } else {
-        None
-      }
-    } else {
-      None
-    }
-  } else {
-    None
-  };
-
   Ok(WindowWrapper {
     label,
     has_children: AtomicBool::new(has_children),
@@ -5043,11 +5004,7 @@ fn create_window<T: UserEvent, F: Fn(RawWindow) + Send + 'static>(
     ))]
     gtk_fixed,
     #[cfg(windows)]
-    background_color,
-    #[cfg(windows)]
     is_window_transparent,
-    #[cfg(windows)]
-    surface,
     #[cfg(windows)]
     focused_webview,
   })

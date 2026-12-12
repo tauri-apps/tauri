@@ -25,7 +25,7 @@ dom_query = { version = "0.30", optional = true, default-features = false }
 proc-macro2 = { version = "1", optional = true }
 quote = { version = "1", optional = true }
 schemars = { version = "1", features = ["url2", "uuid1"], optional = true }
-serde_with = "3"
+serde_with = { version = "3", default-features = false, features = ["macros"] }
 aes-gcm = { version = "0.11", optional = true }
 getrandom = { version = "0.3", optional = true, features = ["std"] }
 serialize-to-javascript = { version = "0.1.2", optional = true }

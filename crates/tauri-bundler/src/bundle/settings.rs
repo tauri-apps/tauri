@@ -358,7 +358,7 @@ pub struct PacmanSettings {
   /// of the PKGBUILD, for instance `Jane Doe <jane at example dot com>`.
   /// Defaults to the app authors.
   pub maintainer: Option<String>,
-  /// List of softwares that must be installed for the app to build and run.
+  /// List of software that must be installed for the app to build and run.
   ///
   /// See : <https://wiki.archlinux.org/title/PKGBUILD#depends>
   pub depends: Option<Vec<String>>,

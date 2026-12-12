@@ -311,7 +311,7 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
   }
 
   // Add the `asset://` GStreamer plugin
-  if let Some(plugin) = gst_plugin::download(settings)? {
+  if let Some(plugin) = gst_plugin::extract(settings)? {
     // The plugin directory lives in the resource directory, which the package
     // must own too or it is left behind on removal.
     if !owns_resource_dir {

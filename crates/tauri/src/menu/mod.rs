@@ -20,7 +20,7 @@ pub use menu::{HELP_SUBMENU_ID, WINDOW_SUBMENU_ID};
 use serde::{Deserialize, Serialize};
 
 use crate::menu::plugin::remove_menu_channel;
-use crate::{AppHandle, Manager, Runtime, image::Image};
+use crate::{Manager, Runtime, image::Image};
 pub use muda::MenuId;
 
 /// Describes a menu event emitted when a menu item is activated
@@ -152,6 +152,8 @@ macro_rules! gen_wrappers {
           }
         }
 
+        impl<R: $crate::Runtime> $crate::menu::sealed::IsMenuItemSealed<R> for $type<R> {}
+
         impl<R: $crate::Runtime> $crate::menu::IsMenuItem<R> for $type<R> {
           fn kind(&self) -> MenuItemKind<R> {
             MenuItemKind::$kind(self.clone())
@@ -174,14 +176,14 @@ gen_wrappers!(
   ///
   /// - **macOS**: if using [`Menu`] for the global menubar, it can only contain [`Submenu`]s
   Menu(MenuInner) {
-    /// **SAFTY:** Must only be modified in sync with the inner [`muda::Menu::items`]
+    /// **SAFETY:** Must only be modified in sync with the inner [`muda::Menu::items`]
     items: std::sync::Mutex<Vec<MenuItemKind<R>>>
   },
   /// A menu item inside a [`Menu`] or [`Submenu`] and contains only text.
   MenuItem(MenuItemInner, MenuItem),
   /// A type that is a submenu inside a [`Menu`] or [`Submenu`]
   Submenu(SubmenuInner, Submenu) {
-    /// **SAFTY:** Must only be modified in sync with the inner [`muda::Submenu::items`]
+    /// **SAFETY:** Must only be modified in sync with the inner [`muda::Submenu::items`]
     items: std::sync::Mutex<Vec<MenuItemKind<R>>>
   },
   /// A predefined (native) menu item which has a predefined behavior by the OS or by this crate.
@@ -709,6 +711,8 @@ impl<R: Runtime> sealed::IsMenuItemBase for MenuItemKind<R> {
   }
 }
 
+impl<R: Runtime> sealed::IsMenuItemSealed<R> for MenuItemKind<R> {}
+
 impl<R: Runtime> IsMenuItem<R> for MenuItemKind<R> {
   fn kind(&self) -> MenuItemKind<R> {
     self.clone()
@@ -724,7 +728,7 @@ impl<R: Runtime> IsMenuItem<R> for MenuItemKind<R> {
 /// # Safety
 ///
 /// This trait is ONLY meant to be implemented internally by the crate.
-pub trait IsMenuItem<R: Runtime>: sealed::IsMenuItemBase {
+pub trait IsMenuItem<R: Runtime>: sealed::IsMenuItemBase + sealed::IsMenuItemSealed<R> {
   /// Returns the kind of this menu item.
   fn kind(&self) -> MenuItemKind<R>;
 
@@ -765,6 +769,32 @@ pub(crate) mod sealed {
   pub trait IsMenuItemBase {
     fn inner_muda(&self) -> &dyn muda::IsMenuItem;
   }
+
+  /// Seals [`IsMenuItem`](super::IsMenuItem) for each runtime.
+  ///
+  /// [`IsMenuItemBase`] isn't generic, so it can't do this alone. `MenuItem<Wry>` already
+  /// implements it, and the orphan rule lets a crate with its own runtime write
+  /// `impl IsMenuItem<TheirRuntime> for MenuItem<Wry>`. That impl also needs this trait, and
+  /// only `tauri` can name it.
+  ///
+  /// Implement it for exactly the types and runtimes that implement `IsMenuItem<R>`. A missing
+  /// impl fails to compile, but an extra one silently unseals `IsMenuItem` for that type.
+  ///
+  /// Don't replace this by making [`IsMenuItemBase`] generic, even though one trait would be
+  /// simpler. That breaks downstream crates that never implement `IsMenuItem`, like one with
+  /// these impls, where `Label` is its own type:
+  ///
+  /// ```ignore
+  /// impl<R: Runtime, T: IsMenuItem<R>> MenuEntry<R> for T { ... }
+  /// impl<R: Runtime> MenuEntry<R> for Label { ... }
+  /// ```
+  ///
+  /// They only compile because the orphan rule stops other crates from implementing
+  /// [`IsMenuItemBase`] for `Label`. A generic `IsMenuItemBase<R>` would let any crate with its
+  /// own runtime do that, and the two impls would conflict. Nobody outside tauri can name the
+  /// trait, but the compiler doesn't check that. See
+  /// <https://github.com/rust-lang/rust/issues/165474>.
+  pub trait IsMenuItemSealed<R: crate::Runtime> {}
 
   pub trait ContextMenuBase {
     fn inner_context(&self) -> &dyn muda::ContextMenu;

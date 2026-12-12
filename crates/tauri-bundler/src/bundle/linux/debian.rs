@@ -416,7 +416,7 @@ fn copy_resource_files(settings: &Settings, data_dir: &Path) -> crate::Result<()
 
 /// Copies the `asset://` GStreamer plugin into its per-app directory in `data_dir`.
 pub fn copy_gst_plugin(settings: &Settings, data_dir: &Path) -> crate::Result<()> {
-  if let Some(plugin) = gst_plugin::download(settings)? {
+  if let Some(plugin) = gst_plugin::extract(settings)? {
     let dest = data_dir
       .join(gst_plugin::plugin_dir(settings.product_name()))
       .join(gst_plugin::PLUGIN_FILE_NAME);

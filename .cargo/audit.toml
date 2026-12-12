@@ -13,4 +13,7 @@ ignore = [
   # TAURI_SIGNING_RPM_KEY elliptic curve key, pulled in by rpm through sequoia-openpgp;
   # the fix requires crypto-bigint 0.7 but no RustCrypto elliptic curve 0.13 release supports it
   "RUSTSEC-2026-0387",
+  # curve25519-dalek Scalar Multiplication Arithmetic Bug in AVX-512 Backend,
+  # only reachable when signing RPMs
+  "RUSTSEC-2026-0620",
 ]

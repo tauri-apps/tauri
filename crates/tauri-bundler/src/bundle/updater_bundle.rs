@@ -65,7 +65,7 @@ fn bundle_update_macos(bundles: &[Bundle]) -> crate::Result<Vec<PathBuf>> {
     let osx_archived_path = source_path.with_added_extension("tar.gz");
 
     // Create our gzip file (need to send parent)
-    // as we walk the source directory (source isnt added)
+    // as we walk the source directory (source isn't added)
     create_tar(source_path, &osx_archived_path)
       .with_context(|| "Failed to tar.gz update directory")?;
 

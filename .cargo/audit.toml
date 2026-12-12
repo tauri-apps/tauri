@@ -16,4 +16,15 @@ ignore = [
   # curve25519-dalek Scalar Multiplication Arithmetic Bug in AVX-512 Backend,
   # only reachable when signing RPMs
   "RUSTSEC-2026-0620",
+  # sequoia-openpgp advisories fixed in 2.5.0/2.6.0, but rpm pins sequoia-openpgp to =2.3.0
+  # and has no release lifting the pin yet. sequoia is only used to sign RPMs locally with
+  # the user's own TAURI_SIGNING_RPM_KEY (crypto-rust backend), we never parse or verify
+  # untrusted OpenPGP data with it
+  "RUSTSEC-2026-0609",
+  "RUSTSEC-2026-0610",
+  "RUSTSEC-2026-0611",
+  "RUSTSEC-2026-0612",
+  "RUSTSEC-2026-0613",
+  "RUSTSEC-2026-0614",
+  "RUSTSEC-2026-0615",
 ]

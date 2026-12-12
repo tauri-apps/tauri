@@ -82,7 +82,7 @@ muda = { version = "0.22", default-features = false, features = [
   "serde",
   "gtk3",
 ] }
-tray-icon = { version = "0.27", default-features = false, features = [
+tray-icon = { version = "0.28", default-features = false, features = [
   "serde",
   "libappindicator",
 ], optional = true }

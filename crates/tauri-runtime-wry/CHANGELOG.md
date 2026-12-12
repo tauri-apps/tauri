@@ -117,6 +117,19 @@
     The new `tauri_runtime::gtk` module carries the GTK version a runtime binds to: runtimes call `gtk::declare_version` before creating windows so `tauri`, which picks its bindings at compile time, can detect a mismatch instead of reinterpreting a GTK object of the other version.
 - [`1e5ba7b53`](https://www.github.com/tauri-apps/tauri/commit/1e5ba7b53dfb3da97f372b646f15853e5ba0e1a8) ([#15985](https://www.github.com/tauri-apps/tauri/pull/15985)) The `Wry<T>` runtime type was renamed to `WryRuntime<T>` (defaulting to `tauri::EventLoopMessage`), and `Wry` is now the unit-like attributes type that selects the runtime, e.g. `tauri::Builder::default().runtime(tauri_runtime_wry::Wry::default())`. `WryHandle::plugin` now takes `&self`.
 - [`1e5ba7b53`](https://www.github.com/tauri-apps/tauri/commit/1e5ba7b53dfb3da97f372b646f15853e5ba0e1a8) ([#15985](https://www.github.com/tauri-apps/tauri/pull/15985)) The `WebviewAttribute` enum was replaced by the `WryWebviewAttributes` struct, with the `environment` (Windows), `related_view` (Linux) and `webview_configuration` (macOS) fields. The `AsWryWebviewAttributes` trait gives the `WebviewWindowBuilderWryExt` and `WebviewBuilderWryExt` extension traits access to it on both `WryRuntime` and `tauri::DynRuntime`.
+
+## [2.14.0]
+
+### Breaking Changes
+
+- [`0f0c20533`](https://www.github.com/tauri-apps/tauri/commit/0f0c205337f9e8d59a94217e9a0ac9ee86667900) ([#16767](https://www.github.com/tauri-apps/tauri/pull/16767)) The Wry runtime now dispatches webview, application, and event-loop target operations through main-thread closures. This changes the public Rust API of `tauri-runtime-wry`.
+    
+    - Removed the public `WebviewMessage`, `ApplicationMessage`, and `EventLoopWindowTargetMessage` enums.
+    - Removed `Message::Webview`, `Message::Application`, `Message::EventLoopWindowTarget`, and the macOS-only `Message::SetActivationPolicy` and `Message::SetDockVisibility` variants.
+    - Removed `Message::CreateWebview`, `Message::CreateWindow`, and `Message::CreateRawWindow`, along with the public `CreateWebviewClosure`, `CreateWindowClosure`, and `CreateWebviewOptions` types.
+    - Added `Message::TaskWithEventLoop` for closures that receive the event-loop target and window store.
+    - Webview notifications formerly wrapped in `Message::Webview` now use `Message::WebviewEvent(window_id, webview_id, event)` or `Message::SynthesizedWindowEvent(window_id, event)`. Update direct message construction and pattern matches to use the new variants.
+
 ## [2.13.0]
 
 ### New Features

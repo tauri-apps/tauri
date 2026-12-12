@@ -140,6 +140,43 @@ impl TrayIconEvent {
   }
 }
 
+/// Sets the XDG activation token GDK uses the next time a window asks for focus.
+///
+/// GTK 3 on Wayland focuses a window with the display's startup notification id when one is
+/// set. Without it GTK requests a token for its own last input serial, which compositors refuse
+/// when the input went to the tray (the panel) instead, so the window is not raised.
+/// Does nothing on X11.
+#[cfg(any(
+  target_os = "linux",
+  target_os = "dragonfly",
+  target_os = "freebsd",
+  target_os = "netbsd",
+  target_os = "openbsd"
+))]
+pub(crate) fn set_wayland_activation_token(token: &str) {
+  use gtk::glib::{Type, object::ObjectType, prelude::ObjectExt, translate::from_glib};
+
+  let Some(display) = gtk::gdk::Display::default() else {
+    return;
+  };
+  // SAFETY: `gdk_wayland_display_get_type` only registers and returns the GType.
+  let wayland_display_type: Type =
+    unsafe { from_glib(gdk_wayland_sys::gdk_wayland_display_get_type()) };
+  if !display.type_().is_a(wayland_display_type) {
+    return;
+  }
+  let Ok(token) = std::ffi::CString::new(token) else {
+    return;
+  };
+  // SAFETY: `display` is a `GdkWaylandDisplay` (checked above) and GDK copies the string.
+  unsafe {
+    gdk_wayland_sys::gdk_wayland_display_set_startup_notification_id(
+      display.as_ptr().cast(),
+      token.as_ptr(),
+    );
+  }
+}
+
 impl From<tray_icon::TrayIconEvent> for TrayIconEvent {
   fn from(value: tray_icon::TrayIconEvent) -> Self {
     match value {
@@ -149,6 +186,7 @@ impl From<tray_icon::TrayIconEvent> for TrayIconEvent {
         rect,
         button,
         button_state,
+        ..
       } => TrayIconEvent::Click {
         id,
         position,

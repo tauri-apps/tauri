@@ -1200,6 +1200,12 @@ pub struct NsisConfig {
   /// - If unset, shortcut will be placed in `%AppData%\Microsoft\Windows\Start Menu\Programs\<your-app>.lnk`
   #[serde(alias = "start-menu-folder")]
   pub start_menu_folder: Option<String>,
+  /// Whether to show the app version after the product name in the title bar
+  /// of the installer and uninstaller windows, for example `My App 1.2.3 Setup` instead of `My App Setup`.
+  ///
+  /// The texts inside the installer pages, the shortcuts and the registry entries keep using the product name alone.
+  #[serde(default, alias = "show-version-in-caption")]
+  pub show_version_in_caption: bool,
   /// A path to a `.nsh` file that contains special NSIS macros to be hooked into the
   /// main installer.nsi script.
   ///

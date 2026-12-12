@@ -57,6 +57,10 @@ use crate::{
   },
   window_handle::SendRawDisplayHandle,
 };
+#[cfg(target_os = "macos")]
+use winit::platform::macos::EventLoopBuilderExtMacOS;
+#[cfg(windows)]
+use winit::platform::windows::EventLoopBuilderExtWindows;
 #[cfg(any(
   target_os = "linux",
   target_os = "dragonfly",
@@ -64,11 +68,7 @@ use crate::{
   target_os = "netbsd",
   target_os = "openbsd"
 ))]
-use winit::platform::gtk4::EventLoopBuilderExtGtk4;
-#[cfg(target_os = "macos")]
-use winit::platform::macos::EventLoopBuilderExtMacOS;
-#[cfg(windows)]
-use winit::platform::windows::EventLoopBuilderExtWindows;
+use winit_gtk4::{EventLoop as GtkEventLoop, EventLoopAttributes};
 
 /// Native events for application rendering and input forwarding, on the event-loop thread.
 /// `Destroyed` is delivered before the runtime releases the window, including on exit.
@@ -2515,7 +2515,23 @@ impl<T: UserEvent> ApplicationHandler for WinitCefApp<T> {
           .as_mut()
           .filter(|state| state.id == id)
         {
-          match value.try_as_file_paths() {
+          let paths = value.try_as_uris().and_then(|uris| {
+            uris
+              .into_iter()
+              .map(|uri| {
+                url::Url::parse(&uri)
+                  .ok()
+                  .and_then(|url| url.to_file_path().ok())
+                  .ok_or_else(|| {
+                    std::io::Error::new(
+                      std::io::ErrorKind::InvalidData,
+                      "invalid file URI in drag transfer",
+                    )
+                  })
+              })
+              .collect::<std::io::Result<Vec<_>>>()
+          });
+          match paths {
             Ok(paths) if !paths.is_empty() => state.paths = Some(paths),
             Ok(_) => reject_drag = state.drop_pending,
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
@@ -3026,7 +3042,7 @@ impl TerminationSignals {
 
 impl<T: UserEvent> CefRuntime<T> {
   fn init(
-    mut event_loop_builder: EventLoopBuilder,
+    #[allow(unused)] mut event_loop_builder: EventLoopBuilder,
     runtime_args: RuntimeInitArgs<Cef>,
   ) -> Result<Self> {
     // Snapshot before CEF can touch anything, so we can tell an embedder's own
@@ -3356,7 +3372,6 @@ impl<T: UserEvent> CefRuntime<T> {
       // processes the app spawns later, which is intended for CEF's own subprocesses.
       unsafe { std::env::set_var("GDK_BACKEND", "x11") };
       gtk::gdk::set_allowed_backends("x11");
-      event_loop_builder.with_gtk4();
 
       // the GTK pointers this runtime hands out are GTK 4 objects, whichever bindings the `tauri`
       // crate was compiled against.
@@ -3372,6 +3387,25 @@ impl<T: UserEvent> CefRuntime<T> {
     #[cfg(target_os = "macos")]
     event_loop_builder.with_default_menu(false);
 
+    #[cfg(any(
+      target_os = "linux",
+      target_os = "dragonfly",
+      target_os = "freebsd",
+      target_os = "netbsd",
+      target_os = "openbsd"
+    ))]
+    let event_loop = {
+      let backend = GtkEventLoop::new(&EventLoopAttributes::default())
+        .map_err(|e| Error::CreateWindow(Box::new(e)))?;
+      EventLoop::from_backend(Box::new(backend))
+    };
+    #[cfg(not(any(
+      target_os = "linux",
+      target_os = "dragonfly",
+      target_os = "freebsd",
+      target_os = "netbsd",
+      target_os = "openbsd"
+    )))]
     let event_loop = event_loop_builder
       .build()
       .map_err(|e| Error::CreateWindow(Box::new(e)))?;
@@ -3611,7 +3645,9 @@ impl<T: UserEvent> Runtime<T> for CefRuntime<T> {
     target_os = "openbsd"
   ))]
   fn new_any_thread(args: RuntimeInitArgs<Self::RuntimeInitAttrs>) -> Result<Self> {
+    #[allow(unused_mut)]
     let mut event_loop_builder = EventLoopBuilder::default();
+    #[cfg(windows)]
     event_loop_builder.with_any_thread(true);
     Self::init(event_loop_builder, args)
   }
@@ -3745,7 +3781,7 @@ impl<T: UserEvent> Runtime<T> for CefRuntime<T> {
       Box::new(callback),
       self.scheme_registry,
     );
-    let _ = self.event_loop.run_app(app);
+    let _ = self.event_loop.run_app(Box::new(app));
     cef::shutdown();
   }
 }

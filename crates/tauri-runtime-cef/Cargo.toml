@@ -44,9 +44,7 @@ sha2 = "0.10"
 tauri-runtime = { workspace = true }
 tauri-utils = { workspace = true, features = ["html-manipulation"] }
 url = "2"
-winit = { version = "0.31.0-beta.3", package = "tauri-winit", default-features = false, features = [
-  "gtk4",
-] }
+winit = { version = "=0.31.0-beta.5", default-features = false }
 
 [target."cfg(windows)".dependencies]
 softbuffer = { version = "0.4", default-features = false }
@@ -120,6 +118,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 [target."cfg(any(target_os = \"linux\", target_os = \"dragonfly\", target_os = \"freebsd\", target_os = \"openbsd\", target_os = \"netbsd\"))".dependencies]
 dlopen2 = { version = "0.8", features = ["derive"] }
 gtk = { package = "gtk4", version = "0.11.4" }
+winit-gtk4 = "0.1"
 libc = "0.2"
 x11-dl = "2.21"
 

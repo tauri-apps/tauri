@@ -11,7 +11,7 @@ use std::{
 use tauri_runtime::ProgressBarState;
 use tauri_runtime::dpi::PhysicalSize;
 use tauri_utils::config::Color;
-use winit::platform::gtk4::WindowExtGtk4;
+use winit_gtk4::WindowExtGtk4;
 
 use crate::window::AppWindow;
 

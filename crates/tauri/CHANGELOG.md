@@ -17,7 +17,7 @@
 - Upgraded to `tauri-utils@2.11.1`
 - Upgraded to `tauri-macros@2.8.1`
 - Upgraded to `tauri-runtime@2.13.1`
-- Upgraded to `tauri-runtime-wry@2.13.1`
+- Upgraded to `tauri-runtime-wry@2.14.0`
 - Upgraded to `tauri-build@2.8.1`
 
 ## [2.13.0]

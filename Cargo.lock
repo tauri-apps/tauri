@@ -8985,7 +8985,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-runtime-wry"
-version = "2.13.1"
+version = "2.14.0"
 dependencies = [
  "gtk",
  "http",

@@ -11,7 +11,9 @@ use quote::{ToTokens, quote};
 use serde_json::Value as JsonValue;
 use url::Url;
 
-use crate::url::{UrlPattern, UrlScope};
+#[cfg(feature = "url-pattern")]
+use crate::url::UrlPattern;
+use crate::url::UrlScope;
 
 /// Write a `TokenStream` of the `$struct`'s fields to the `$tokens`.
 ///
@@ -95,6 +97,7 @@ pub fn url_lit(url: &Url) -> TokenStream {
 }
 
 /// Creates a [`UrlPattern`] constructor `TokenStream`.
+#[cfg(feature = "url-pattern")]
 pub fn url_pattern_lit(url: &UrlPattern) -> TokenStream {
   let url = url.as_str();
   quote! { #url.parse().unwrap() }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::{
   Mutex,
   atomic::{AtomicBool, Ordering},
-  mpsc::{self, Receiver, Sender},
+  mpsc,
 };
 
 use cef::*;
@@ -431,47 +431,6 @@ impl ConsoleMessage {
     }
   }
 }
-pub(crate) enum WebviewMessage {
-  EvaluateScript(String),
-  EvaluateScriptWithCallback(String, Box<dyn Fn(String) + Send + 'static>),
-  Navigate(Url),
-  Reload,
-  GoBack,
-  CanGoBack(Sender<Result<bool>>),
-  GoForward,
-  CanGoForward(Sender<Result<bool>>),
-  Print,
-  Close,
-  Show,
-  Hide,
-  SetPosition(Position),
-  SetSize(Size),
-  SetBounds(Rect),
-  SetFocus,
-  Reparent(WindowId, Sender<Result<()>>),
-  SetAutoResize(bool),
-  SetZoom(f64),
-  SetBackgroundColor(Option<Color>),
-  ClearAllBrowsingData,
-  Url(Sender<Result<String>>),
-  Bounds(Sender<Result<Rect>>),
-  Position(Sender<Result<PhysicalPosition<i32>>>),
-  Size(Sender<Result<PhysicalSize<u32>>>),
-  WithWebview(Box<dyn FnOnce(Webview) + Send>),
-  CookiesForUrl(Url, Sender<Result<Vec<Cookie<'static>>>>),
-  Cookies(Sender<Result<Vec<Cookie<'static>>>>),
-  SetCookie(Cookie<'static>),
-  DeleteCookie(Cookie<'static>),
-  #[cfg(any(debug_assertions, feature = "devtools"))]
-  OpenDevTools,
-  #[cfg(any(debug_assertions, feature = "devtools"))]
-  CloseDevTools,
-  #[cfg(any(debug_assertions, feature = "devtools"))]
-  IsDevToolsOpen(Sender<bool>),
-  SendDevToolsMessage(Vec<u8>, Sender<Result<()>>),
-  OnDevToolsProtocol(Arc<DevToolsProtocolHandler>, Sender<Result<()>>),
-}
-
 /// A webview's bounds expressed as a fraction of its parent window, used to
 /// reposition/resize auto-resize webviews when the parent window changes size.
 #[derive(Clone, Copy)]
@@ -1002,411 +961,199 @@ impl<T: UserEvent> WinitCefApp<T> {
     browser_rx.recv().ok()
   }
 
-  pub(crate) fn handle_webview_message(
+  /// Moves a webview to another window, see [`WebviewDispatch::reparent`].
+  fn reparent_webview(
     &mut self,
     window_id: WindowId,
     webview_id: u32,
-    message: WebviewMessage,
-  ) {
-    // If the runtime is exiting, don't process any more messages to avoid macOS crash on exit.
+    target_window_id: WindowId,
+  ) -> Result<()> {
+    // If the runtime is exiting, leave the webview alone to avoid a macOS crash on exit.
     if self.state.exiting {
-      return;
+      return Err(Error::FailedToSendMessage);
     }
 
-    // Window-dependent messages must read window metrics like safe_surface_size.
-    // Route them before borrowing a child mutably so those parent reads do not
-    // overlap with the child borrow.
-    match message {
-      WebviewMessage::SetBounds(_)
-      | WebviewMessage::SetSize(_)
-      | WebviewMessage::SetPosition(_)
-      | WebviewMessage::Position(_)
-      | WebviewMessage::Size(_)
-      | WebviewMessage::SetAutoResize(_)
-      | WebviewMessage::WithWebview(_)
-      | WebviewMessage::Reparent(_, _) => {
-        self.handle_window_dependent_webview_message(window_id, webview_id, message);
-      }
-      message => {
-        let Some(appwindow) = self.state.windows.get_mut(&window_id) else {
-          return;
-        };
-        let Some(child) = appwindow
-          .children
-          .iter_mut()
-          .find(|child| child.webview_id == webview_id)
-        else {
-          return;
-        };
-
-        Self::handle_window_independent_webview_message(child, message);
-      }
-    }
-  }
-
-  fn handle_window_dependent_webview_message(
-    &mut self,
-    window_id: WindowId,
-    webview_id: u32,
-    message: WebviewMessage,
-  ) {
-    let Some(appwindow) = self.state.windows.get_mut(&window_id) else {
-      return;
+    let Some(appwindow) = self.state.windows.get(&window_id) else {
+      return Err(Error::WindowNotFound);
     };
-    let Some(child_index) = appwindow
+    let Some(child) = appwindow
       .children
-      .iter_mut()
-      .position(|child| child.webview_id == webview_id)
+      .iter()
+      .find(|child| child.webview_id == webview_id)
     else {
-      return;
+      return Err(Error::WindowNotFound);
     };
 
-    match message {
-      WebviewMessage::SetBounds(bounds) => {
-        let parent_size = appwindow.safe_surface_size();
-        let scale = appwindow.window.scale_factor();
-        let child = &mut appwindow.children[child_index];
-        child.set_bounds(parent_size, scale, bounds);
-      }
-      WebviewMessage::SetSize(size) => {
-        let parent_size = appwindow.safe_surface_size();
-        let scale = appwindow.window.scale_factor();
-        let child = &mut appwindow.children[child_index];
-        let bounds = child.bounds().unwrap_or_default();
-        let new_bounds = Rect {
-          position: bounds.position,
-          size,
-        };
-        child.set_bounds(parent_size, scale, new_bounds);
-      }
-      WebviewMessage::SetPosition(position) => {
-        let parent_size = appwindow.safe_surface_size();
-        let scale = appwindow.window.scale_factor();
-        let child = &mut appwindow.children[child_index];
-        let bounds = child.bounds().unwrap_or_default();
-        let new_bounds = Rect {
-          position,
-          size: bounds.size,
-        };
-        child.set_bounds(parent_size, scale, new_bounds);
-      }
-      WebviewMessage::Position(tx) => {
-        let scale = appwindow.window.scale_factor();
-        let child = &mut appwindow.children[child_index];
-        let bounds = child.bounds().ok_or(Error::FailedToSendMessage);
-        let position = bounds.map(|b| b.position);
-        let position = position.map(|p| p.to_physical::<i32>(scale));
-        let _ = tx.send(position);
-      }
-      WebviewMessage::Size(tx) => {
-        let scale = appwindow.window.scale_factor();
-        let child = &mut appwindow.children[child_index];
-        let bounds = child.bounds().ok_or(Error::FailedToSendMessage);
-        let size = bounds.map(|b| b.size.to_physical::<u32>(scale));
-        let _ = tx.send(size);
-      }
-      WebviewMessage::SetAutoResize(auto_resize) => {
-        if auto_resize {
-          let parent_size = appwindow.safe_surface_size();
-          let scale = appwindow.window.scale_factor();
-          let child = &mut appwindow.children[child_index];
-          let bounds = child.bounds();
-          child.bounds_rate = compute_child_bounds_rate(bounds.as_ref(), true, parent_size, scale);
-        } else {
-          let child = &mut appwindow.children[child_index];
-          child.bounds_rate = None;
-        }
-      }
-      WebviewMessage::Reparent(target_window_id, tx) => {
-        // CEF fixes an OSR browser's native dialog parent at creation.
-        if appwindow.children[child_index].offscreen.is_some() && window_id != target_window_id {
-          let _ = tx.send(Err(Error::CreateWebview(
-            "offscreen webviews cannot be reparented".into(),
-          )));
-          return;
-        }
-        if window_id == target_window_id {
-          let _ = tx.send(Ok(()));
-          return;
-        }
-
-        if !self.state.windows.contains_key(&target_window_id) {
-          let _ = tx.send(Err(Error::WindowNotFound));
-          return;
-        }
-
-        let Some(mut child) = self
-          .state
-          .windows
-          .get_mut(&window_id)
-          .and_then(|appwindow| {
-            let index = appwindow
-              .children
-              .iter()
-              .position(|child| child.webview_id == webview_id)?;
-            // The page leaves HTML fullscreen with the window it was shown in fullscreen on,
-            // and that window goes back to how it was before the page took it fullscreen.
-            let page_fullscreen = appwindow.children[index].page_fullscreen;
-            appwindow.set_page_fullscreen(webview_id, false);
-            let child = appwindow.children.remove(index);
-            if page_fullscreen != PageFullscreen::Off {
-              child.host.exit_fullscreen(1);
-            }
-            Some(child)
-          })
-        else {
-          let _ = tx.send(Err(Error::WindowNotFound));
-          return;
-        };
-
-        let Some(target_appwindow) = self.state.windows.get_mut(&target_window_id) else {
-          let _ = tx.send(Err(Error::WindowNotFound));
-          return;
-        };
-
-        // The parent size must be the area the child is laid out into, which on Linux is the
-        // CEF host rather than the toplevel - `layout_app_window` applies `bounds_rate` against
-        // the same value.
-        let parent_size = target_appwindow.safe_surface_size();
-        let bounds = child.bounds().unwrap_or_else(|| Rect {
-          position: PhysicalPosition::new(0, 0).into(),
-          size: parent_size.into(),
-        });
-        child.reparent(target_appwindow);
-        child.set_bounds(parent_size, target_appwindow.window.scale_factor(), bounds);
-        // Re-parenting does not preserve z-order: a view docked back into a
-        // window that already owns a full-window main webview must be put back
-        // on top, or it lands behind it and renders nothing.
-        #[cfg(windows)]
-        child.raise_to_top();
-
-        target_appwindow.children.push(child);
-        let _ = tx.send(Ok(()));
-      }
-      WebviewMessage::WithWebview(callback) => {
-        let child = &appwindow.children[child_index];
-        let document = child
-          .frame_navigation_state
-          .observe_document(&child.browser);
-        let dialogs = child.dialogs.snapshot(document.as_ref());
-        let snapshot = WebviewSnapshot {
-          browser_id: child.browser_id,
-          dialogs,
-          document,
-          window_label: Some(appwindow.label.clone()),
-          window: Some(appwindow.lifetime.clone()),
-          parent_matches: if child.offscreen.is_some() {
-            None
-          } else {
-            child.native_parent_matches(appwindow)
-          },
-          bounds: child.bounds(),
-          visible: child
-            .offscreen
-            .as_ref()
-            .map(|view| view.is_visible())
-            .or_else(|| child.native_visible()),
-        };
-        let mut native = Webview::new(
-          child.browser.clone(),
-          snapshot,
-          child.frame_navigation_state.clone(),
-        );
-        native.popups = child.popup_family.observe();
-        callback(native);
-      }
-      _ => unreachable!("window-independent message routed to window-dependent handler"),
+    // CEF fixes an OSR browser's native dialog parent at creation.
+    if child.offscreen.is_some() && window_id != target_window_id {
+      return Err(Error::CreateWebview(
+        "offscreen webviews cannot be reparented".into(),
+      ));
     }
+    if window_id == target_window_id {
+      return Ok(());
+    }
+
+    if !self.state.windows.contains_key(&target_window_id) {
+      return Err(Error::WindowNotFound);
+    }
+
+    let Some(mut child) = self
+      .state
+      .windows
+      .get_mut(&window_id)
+      .and_then(|appwindow| {
+        let index = appwindow
+          .children
+          .iter()
+          .position(|child| child.webview_id == webview_id)?;
+        // The page leaves HTML fullscreen with the window it was shown in fullscreen on,
+        // and that window goes back to how it was before the page took it fullscreen.
+        let page_fullscreen = appwindow.children[index].page_fullscreen;
+        appwindow.set_page_fullscreen(webview_id, false);
+        let child = appwindow.children.remove(index);
+        if page_fullscreen != PageFullscreen::Off {
+          child.host.exit_fullscreen(1);
+        }
+        Some(child)
+      })
+    else {
+      return Err(Error::WindowNotFound);
+    };
+
+    let Some(target_appwindow) = self.state.windows.get_mut(&target_window_id) else {
+      return Err(Error::WindowNotFound);
+    };
+
+    // The parent size must be the area the child is laid out into, which on Linux is the
+    // CEF host rather than the toplevel - `layout_app_window` applies `bounds_rate` against
+    // the same value.
+    let parent_size = target_appwindow.safe_surface_size();
+    let bounds = child.bounds().unwrap_or_else(|| Rect {
+      position: PhysicalPosition::new(0, 0).into(),
+      size: parent_size.into(),
+    });
+    child.reparent(target_appwindow);
+    child.set_bounds(parent_size, target_appwindow.window.scale_factor(), bounds);
+    // Re-parenting does not preserve z-order: a view docked back into a
+    // window that already owns a full-window main webview must be put back
+    // on top, or it lands behind it and renders nothing.
+    #[cfg(windows)]
+    child.raise_to_top();
+
+    target_appwindow.children.push(child);
+    Ok(())
   }
+}
 
-  fn handle_window_independent_webview_message(child: &mut AppWebview, message: WebviewMessage) {
-    match message {
-      WebviewMessage::EvaluateScript(script) => {
-        if let Some(frame) = child.browser.main_frame() {
-          let script = cef::CefString::from(script.as_str());
-          let url = cef::CefString::from("");
-          frame.execute_java_script(Some(&script), Some(&url), 0);
-        }
-      }
-      WebviewMessage::EvaluateScriptWithCallback(script, callback) => {
-        let host = &child.host;
-        let Ok(message_id) = crate::devtools::allocate_runtime_devtools_message_id() else {
-          callback(String::new());
-          return;
-        };
-        let callback = Arc::new(Mutex::new(Some(callback)));
-        let registration = Arc::new(Mutex::new(None));
-        let mut observer = EvalScriptWithCallbackDevToolsObserver::new(
-          message_id,
-          callback.clone(),
-          registration.clone(),
-        );
+/// The native [`Webview`] handed to [`WebviewDispatch::with_webview`].
+fn native_webview(appwindow: &AppWindow, index: usize) -> Webview {
+  let child = &appwindow.children[index];
+  let document = child
+    .frame_navigation_state
+    .observe_document(&child.browser);
+  let dialogs = child.dialogs.snapshot(document.as_ref());
+  let snapshot = WebviewSnapshot {
+    browser_id: child.browser_id,
+    dialogs,
+    document,
+    window_label: Some(appwindow.label.clone()),
+    window: Some(appwindow.lifetime.clone()),
+    parent_matches: if child.offscreen.is_some() {
+      None
+    } else {
+      child.native_parent_matches(appwindow)
+    },
+    bounds: child.bounds(),
+    visible: child
+      .offscreen
+      .as_ref()
+      .map(|view| view.is_visible())
+      .or_else(|| child.native_visible()),
+  };
+  let mut native = Webview::new(
+    child.browser.clone(),
+    snapshot,
+    child.frame_navigation_state.clone(),
+  );
+  native.popups = child.popup_family.observe();
+  native
+}
 
-        if let Some(observer_registration) =
-          host.add_dev_tools_message_observer(Some(&mut observer))
-        {
-          *registration.lock().unwrap() = Some(observer_registration);
+/// Sets the bounds of the webview at `index`, laid out against its window.
+fn set_child_bounds(appwindow: &mut AppWindow, index: usize, bounds: Rect) {
+  let parent_size = appwindow.safe_surface_size();
+  let scale = appwindow.window.scale_factor();
+  appwindow.children[index].set_bounds(parent_size, scale, bounds);
+}
 
-          let message = serde_json::json!({
-            "id": message_id,
-            "method": "Runtime.evaluate",
-            "params": {
-              "expression": script,
-              "returnByValue": true,
-            }
-          })
-          .to_string();
+fn evaluate_script_with_callback(
+  child: &AppWebview,
+  script: String,
+  callback: Box<dyn Fn(String) + Send + 'static>,
+) {
+  let host = &child.host;
+  let Ok(message_id) = crate::devtools::allocate_runtime_devtools_message_id() else {
+    callback(String::new());
+    return;
+  };
+  let callback = Arc::new(Mutex::new(Some(callback)));
+  let registration = Arc::new(Mutex::new(None));
+  let mut observer =
+    EvalScriptWithCallbackDevToolsObserver::new(message_id, callback.clone(), registration.clone());
 
-          if host.send_dev_tools_message(Some(message.as_bytes())) != 1 {
-            let _ = registration.lock().unwrap().take();
-            if let Some(callback) = callback.lock().unwrap().take() {
-              callback(String::new());
-            }
-          }
-        } else if let Some(callback) = callback.lock().unwrap().take() {
-          callback(String::new());
-        }
-      }
-      WebviewMessage::Navigate(url) => {
-        if let Some(frame) = child.browser.main_frame() {
-          frame.load_url(Some(&cef::CefString::from(url.as_str())));
-        }
-      }
-      WebviewMessage::Reload => child.browser.reload(),
-      WebviewMessage::GoBack => child.browser.go_back(),
-      WebviewMessage::CanGoBack(tx) => _ = tx.send(Ok(child.browser.can_go_back() == 1)),
-      WebviewMessage::GoForward => child.browser.go_forward(),
-      WebviewMessage::CanGoForward(tx) => _ = tx.send(Ok(child.browser.can_go_forward() == 1)),
-      WebviewMessage::Close => child.host.close_browser(0),
-      WebviewMessage::SetFocus => child.host.set_focus(1),
-      WebviewMessage::Url(tx) => {
-        let url = child.url().unwrap_or_default();
-        let _ = tx.send(Ok(url));
-      }
-      WebviewMessage::Bounds(tx) => {
-        let bounds = child.bounds().ok_or(Error::FailedToSendMessage);
-        let _ = tx.send(bounds);
-      }
-      WebviewMessage::WithWebview(_) => {
-        unreachable!("window-dependent message routed to window-independent handler")
-      }
-      WebviewMessage::Print => child.host.print(),
-      WebviewMessage::Show => child.set_visible(true),
-      WebviewMessage::Hide => child.set_visible(false),
-      WebviewMessage::SetZoom(scale_factor) => {
-        // CEF uses a logarithmic zoom level where percentage = 1.2^level
-        // (Chromium's kTextSizeMultiplierRatio). Convert from Tauri linear
-        // scale factor (1.0 = 100%) to CEF's level (0.0 = 100%)
-        const CEF_ZOOM_BASE: f64 = 1.2;
-        let zoom_level = if scale_factor > 0.0 {
-          scale_factor.ln() / CEF_ZOOM_BASE.ln()
-        } else {
-          0.0
-        };
-        child.host.set_zoom_level(zoom_level);
-      }
-      WebviewMessage::SetBackgroundColor(color) => child.set_background_color(color),
-      WebviewMessage::ClearAllBrowsingData => {
-        if let Some(manager) = child.cookie_manager() {
-          manager.delete_cookies(None, None, None);
-          manager.flush_store(None);
-        }
-        if let Some(request_context) = child.host.request_context() {
-          request_context.clear_http_cache(None);
-        }
-      }
-      WebviewMessage::CookiesForUrl(url, tx) => {
-        if let Some(manager) = child.cookie_manager() {
-          cookie::visit_url_cookies(manager, url, tx);
-        } else {
-          let _ = tx.send(Ok(Vec::new()));
-        }
-      }
-      WebviewMessage::Cookies(tx) => {
-        if let Some(manager) = child.cookie_manager() {
-          cookie::visit_all_cookies(manager, tx);
-        } else {
-          let _ = tx.send(Ok(Vec::new()));
-        }
-      }
-      WebviewMessage::SetCookie(cookie) => {
-        if let Some(manager) = child.cookie_manager() {
-          let url = child.url();
-          cookie::set_cookie(manager, url, cookie);
-        }
-      }
-      WebviewMessage::DeleteCookie(cookie) => {
-        if let Some(manager) = child.cookie_manager() {
-          let url = child.url();
-          cookie::delete_cookie(manager, url, cookie);
-        }
-      }
-      // Refused here rather than by Chromium: the preference that would have told
-      // Chromium to refuse it also switches off the DevTools protocol this runtime
-      // starts every webview with. See `DevToolsPolicy`.
-      #[cfg(any(debug_assertions, feature = "devtools"))]
-      WebviewMessage::OpenDevTools => {
-        if child.devtools_enabled {
-          child.host.show_dev_tools(None, None, None, None);
-        } else {
-          log::warn!(
-            "not opening devtools for webview {:?}: they are disabled for this webview \
-             or by Cef::devtools",
-            child.label
-          );
-        }
-      }
-      #[cfg(any(debug_assertions, feature = "devtools"))]
-      WebviewMessage::CloseDevTools => child.host.close_dev_tools(),
-      #[cfg(any(debug_assertions, feature = "devtools"))]
-      WebviewMessage::IsDevToolsOpen(tx) => _ = tx.send(child.host.has_dev_tools() == 1),
-      WebviewMessage::SendDevToolsMessage(message, tx) => {
-        let result = child.host.send_dev_tools_message(Some(&message));
-        let _ = tx.send(if result == 1 {
-          Ok(())
-        } else {
-          Err(Error::FailedToSendMessage)
-        });
-      }
-      WebviewMessage::OnDevToolsProtocol(handler, tx) => {
-        child
-          .devtools_protocol_handlers
-          .lock()
-          .unwrap()
-          .push(handler);
+  if let Some(observer_registration) = host.add_dev_tools_message_observer(Some(&mut observer)) {
+    *registration.lock().unwrap() = Some(observer_registration);
 
-        let needs_devtools_observer = child
-          .devtools_observer_registration
-          .lock()
-          .unwrap()
-          .is_none();
-        if needs_devtools_observer {
-          if let Some(registration) = add_dev_tools_observer(
-            &child.browser,
-            child.devtools_protocol_handlers.clone(),
-            Arc::new(Mutex::new(HashMap::new())),
-            child.dialogs.clone(),
-          ) {
-            *child.devtools_observer_registration.lock().unwrap() = Some(registration);
-            let _ = tx.send(Ok(()));
-          } else {
-            let _ = tx.send(Err(Error::FailedToSendMessage));
-          }
-        } else {
-          let _ = tx.send(Ok(()));
-        }
+    let message = serde_json::json!({
+      "id": message_id,
+      "method": "Runtime.evaluate",
+      "params": {
+        "expression": script,
+        "returnByValue": true,
       }
-      WebviewMessage::SetBounds(_)
-      | WebviewMessage::SetSize(_)
-      | WebviewMessage::SetPosition(_)
-      | WebviewMessage::Position(_)
-      | WebviewMessage::Size(_)
-      | WebviewMessage::SetAutoResize(_)
-      | WebviewMessage::Reparent(_, _) => {
-        unreachable!("window-dependent message routed to window-independent handler")
+    })
+    .to_string();
+
+    if host.send_dev_tools_message(Some(message.as_bytes())) != 1 {
+      let _ = registration.lock().unwrap().take();
+      if let Some(callback) = callback.lock().unwrap().take() {
+        callback(String::new());
       }
     }
+  } else if let Some(callback) = callback.lock().unwrap().take() {
+    callback(String::new());
   }
+}
+
+fn add_devtools_protocol_handler(
+  child: &AppWebview,
+  handler: Arc<DevToolsProtocolHandler>,
+) -> Result<()> {
+  child
+    .devtools_protocol_handlers
+    .lock()
+    .unwrap()
+    .push(handler);
+
+  let needs_devtools_observer = child
+    .devtools_observer_registration
+    .lock()
+    .unwrap()
+    .is_none();
+  if !needs_devtools_observer {
+    return Ok(());
+  }
+
+  let registration = add_dev_tools_observer(
+    &child.browser,
+    child.devtools_protocol_handlers.clone(),
+    Arc::new(Mutex::new(HashMap::new())),
+    child.dialogs.clone(),
+  )
+  .ok_or(Error::FailedToSendMessage)?;
+  *child.devtools_observer_registration.lock().unwrap() = Some(registration);
+  Ok(())
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1615,6 +1362,72 @@ pub struct CefWebviewDispatcher<T: UserEvent> {
 }
 
 impl<T: UserEvent> CefWebviewDispatcher<T> {
+  fn window_id(&self) -> WindowId {
+    *self.window_id.lock().unwrap()
+  }
+
+  /// Runs `f` on the event loop with the webview's window and the webview's index in its
+  /// children. `f` does not run if the webview is gone or the runtime is exiting.
+  fn run_on_main_thread_with_webview_and_window<F>(&self, f: F) -> Result<()>
+  where
+    F: FnOnce(&mut AppWindow, usize) + Send + 'static,
+  {
+    // Read the window id before sending, not while waiting: CEF page-load callbacks on the
+    // UI thread may need this same lock to dispatch work before servicing the closure.
+    let window_id = self.window_id();
+    let webview_id = self.webview_id;
+    self.context.run_on_main_thread_with_app(move |app, _| {
+      // If the runtime is exiting, don't touch the webview to avoid a macOS crash on exit.
+      if app.state.exiting {
+        return;
+      }
+      let Some(appwindow) = app.state.windows.get_mut(&window_id) else {
+        return;
+      };
+      let Some(index) = appwindow
+        .children
+        .iter()
+        .position(|child| child.webview_id == webview_id)
+      else {
+        return;
+      };
+      f(appwindow, index)
+    })
+  }
+
+  fn run_on_main_thread_with_webview_and_window_blocking<R, F>(&self, f: F) -> Result<R>
+  where
+    R: Send + 'static,
+    F: FnOnce(&mut AppWindow, usize) -> R + Send + 'static,
+  {
+    let (tx, rx) = mpsc::channel();
+    self.run_on_main_thread_with_webview_and_window(move |appwindow, index| {
+      let _ = tx.send(f(appwindow, index));
+    })?;
+    rx.recv().map_err(|_| Error::FailedToReceiveMessage)
+  }
+
+  /// Runs `f` on the event loop with the webview, see
+  /// [`Self::run_on_main_thread_with_webview_and_window`].
+  fn run_on_main_thread_with_webview<F>(&self, f: F) -> Result<()>
+  where
+    F: FnOnce(&mut AppWebview) + Send + 'static,
+  {
+    self.run_on_main_thread_with_webview_and_window(move |appwindow, index| {
+      f(&mut appwindow.children[index])
+    })
+  }
+
+  fn run_on_main_thread_with_webview_blocking<R, F>(&self, f: F) -> Result<R>
+  where
+    R: Send + 'static,
+    F: FnOnce(&mut AppWebview) -> R + Send + 'static,
+  {
+    self.run_on_main_thread_with_webview_and_window_blocking(move |appwindow, index| {
+      f(&mut appwindow.children[index])
+    })
+  }
+
   /// Sends a UTF-8 encoded Chrome DevTools Protocol message to the DevTools agent.
   ///
   /// The message's `id` must come from
@@ -1625,13 +1438,14 @@ impl<T: UserEvent> CefWebviewDispatcher<T> {
   /// identifiers reserved above that allocator's range, so they cannot be
   /// answered by a caller's message.
   pub fn send_dev_tools_message(&self, message: &[u8]) -> Result<()> {
-    let (tx, rx) = mpsc::channel();
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::SendDevToolsMessage(message.to_vec(), tx),
-    })?;
-    rx.recv().map_err(|_| Error::FailedToReceiveMessage)?
+    let message = message.to_vec();
+    self.run_on_main_thread_with_webview_blocking(move |child| {
+      if child.host.send_dev_tools_message(Some(&message)) == 1 {
+        Ok(())
+      } else {
+        Err(Error::FailedToSendMessage)
+      }
+    })?
   }
 
   /// Observes the [`DevToolsProtocol`] traffic of this browser.
@@ -1651,18 +1465,13 @@ impl<T: UserEvent> CefWebviewDispatcher<T> {
     &self,
     f: F,
   ) -> Result<()> {
-    let (tx, rx) = mpsc::channel();
     let handler =
       Arc::new(move |protocol: DevToolsProtocol| f(protocol)) as Arc<DevToolsProtocolHandler>;
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::OnDevToolsProtocol(handler, tx),
-    })?;
-    rx.recv().map_err(|_| Error::FailedToReceiveMessage)?
+    self.run_on_main_thread_with_webview_blocking(move |child| {
+      add_devtools_protocol_handler(child, handler)
+    })?
   }
 }
-
 pub(crate) fn create_webview_detached<T: UserEvent>(
   context: &RuntimeContext<T>,
   window_id: WindowId,
@@ -1671,11 +1480,12 @@ pub(crate) fn create_webview_detached<T: UserEvent>(
   let label = pending.label.clone();
   let webview_id = context.next_webview_id();
   let (result_tx, result_rx) = mpsc::channel();
-  context.send_message(Message::CreateWebview {
-    window_id,
-    webview_id,
-    pending: Box::new(pending),
-    result_tx,
+  context.run_on_main_thread_with_app(move |app, _| {
+    let result = app.create_webview(window_id, webview_id, pending);
+    // The caller stopped waiting: see `RuntimeContext::wait_for_creation`.
+    if let Err(mpsc::SendError(Err(error))) = result_tx.send(result) {
+      log::error!("failed to create webview: {error}");
+    }
   })?;
   // Wait until the event loop has created the browser so a creation failure is
   // surfaced to the caller instead of leaving a detached, dead browser.
@@ -1690,84 +1500,6 @@ pub(crate) fn create_webview_detached<T: UserEvent>(
   })
 }
 
-fn getter<T: UserEvent, R>(
-  context: &RuntimeContext<T>,
-  message: Message<T>,
-  receiver: Receiver<Result<R>>,
-) -> Result<R> {
-  context.send_message(message)?;
-  receiver.recv().map_err(|_| Error::FailedToReceiveMessage)?
-}
-
-macro_rules! webview_getter {
-  ($self:ident, $variant:ident) => {{
-    let (tx, rx) = mpsc::channel();
-    // Drop the guard before waiting: CEF page-load callbacks on the UI thread
-    // may need this same lock to dispatch work before servicing the getter.
-    let window_id = *$self.window_id.lock().unwrap();
-    getter(
-      &$self.context,
-      Message::Webview {
-        window_id,
-        webview_id: $self.webview_id,
-        message: WebviewMessage::$variant(tx),
-      },
-      rx,
-    )
-  }};
-}
-
-#[cfg(test)]
-mod getter_tests {
-  use super::{Message, WebviewMessage};
-  use std::sync::{Arc, Mutex, mpsc};
-  use tauri_runtime::{Result, window::WindowId};
-
-  // Exercise the production macro with a bounded UI-reply probe. A real CEF
-  // event loop cannot run in a unit-test worker; the probe checks the lock
-  // before replying so the regression fails instead of hanging the suite.
-  struct Dispatcher {
-    context: Arc<Mutex<WindowId>>,
-    window_id: Arc<Mutex<WindowId>>,
-    webview_id: u32,
-  }
-
-  fn getter(
-    window_id: &Arc<Mutex<WindowId>>,
-    message: Message<()>,
-    receiver: mpsc::Receiver<Result<String>>,
-  ) -> Result<String> {
-    let Message::Webview {
-      window_id: requested_window,
-      message: WebviewMessage::Url(reply),
-      ..
-    } = message
-    else {
-      panic!("expected a URL request");
-    };
-    let callback_window = window_id
-      .try_lock()
-      .expect("the UI callback must acquire the window lock before replying");
-    assert_eq!(*callback_window, requested_window);
-    reply.send(Ok("https://example.test/".into())).unwrap();
-    receiver.recv().unwrap()
-  }
-
-  #[test]
-  fn url_getter_does_not_hold_the_window_lock_while_waiting_for_ui() {
-    let window_id = Arc::new(Mutex::new(WindowId::from(1)));
-    let dispatcher = Dispatcher {
-      context: Arc::clone(&window_id),
-      window_id,
-      webview_id: 1,
-    };
-    assert_eq!(
-      webview_getter!(dispatcher, Url).unwrap(),
-      "https://example.test/"
-    );
-  }
-}
-
 impl<T: UserEvent> WebviewDispatch<T> for CefWebviewDispatcher<T> {
   type Runtime = CefRuntime<T>;
 
@@ -1779,20 +1511,27 @@ impl<T: UserEvent> WebviewDispatch<T> for CefWebviewDispatcher<T> {
     &self,
     f: F,
   ) -> Result<()> {
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::WithWebview(Box::new(f)),
+    self.run_on_main_thread_with_webview_and_window(move |appwindow, index| {
+      f(native_webview(appwindow, index))
     })
   }
 
   fn open_devtools(&self) {
     #[cfg(any(debug_assertions, feature = "devtools"))]
     {
-      let _ = self.context.send_message(Message::Webview {
-        window_id: *self.window_id.lock().unwrap(),
-        webview_id: self.webview_id,
-        message: WebviewMessage::OpenDevTools,
+      let _ = self.run_on_main_thread_with_webview(|child| {
+        // Refused here rather than by Chromium: the preference that would have told
+        // Chromium to refuse it also switches off the DevTools protocol this runtime
+        // starts every webview with. See `DevToolsPolicy`.
+        if child.devtools_enabled {
+          child.host.show_dev_tools(None, None, None, None);
+        } else {
+          log::warn!(
+            "not opening devtools for webview {:?}: they are disabled for this webview \
+             or by Cef::devtools",
+            child.label
+          );
+        }
       });
     }
     #[cfg(not(any(debug_assertions, feature = "devtools")))]
@@ -1802,24 +1541,14 @@ impl<T: UserEvent> WebviewDispatch<T> for CefWebviewDispatcher<T> {
   fn close_devtools(&self) {
     #[cfg(any(debug_assertions, feature = "devtools"))]
     {
-      let _ = self.context.send_message(Message::Webview {
-        window_id: *self.window_id.lock().unwrap(),
-        webview_id: self.webview_id,
-        message: WebviewMessage::CloseDevTools,
-      });
+      let _ = self.run_on_main_thread_with_webview(|child| child.host.close_dev_tools());
     }
   }
 
   fn is_devtools_open(&self) -> Result<bool> {
     #[cfg(any(debug_assertions, feature = "devtools"))]
     {
-      let (tx, rx) = mpsc::channel();
-      self.context.send_message(Message::Webview {
-        window_id: *self.window_id.lock().unwrap(),
-        webview_id: self.webview_id,
-        message: WebviewMessage::IsDevToolsOpen(tx),
-      })?;
-      rx.recv().map_err(|_| Error::FailedToReceiveMessage)
+      self.run_on_main_thread_with_webview_blocking(|child| child.host.has_dev_tools() == 1)
     }
     #[cfg(not(any(debug_assertions, feature = "devtools")))]
     {
@@ -1828,130 +1557,127 @@ impl<T: UserEvent> WebviewDispatch<T> for CefWebviewDispatcher<T> {
   }
 
   fn url(&self) -> Result<String> {
-    webview_getter!(self, Url)
+    self.run_on_main_thread_with_webview_blocking(|child| child.url().unwrap_or_default())
   }
 
   fn bounds(&self) -> Result<Rect> {
-    webview_getter!(self, Bounds)
+    self
+      .run_on_main_thread_with_webview_blocking(|child| child.bounds())?
+      .ok_or(Error::FailedToSendMessage)
   }
 
   fn position(&self) -> Result<PhysicalPosition<i32>> {
-    webview_getter!(self, Position)
+    self
+      .run_on_main_thread_with_webview_and_window_blocking(|appwindow, index| {
+        let scale = appwindow.window.scale_factor();
+        appwindow.children[index]
+          .bounds()
+          .map(|bounds| bounds.position.to_physical::<i32>(scale))
+      })?
+      .ok_or(Error::FailedToSendMessage)
   }
 
   fn size(&self) -> Result<PhysicalSize<u32>> {
-    webview_getter!(self, Size)
+    self
+      .run_on_main_thread_with_webview_and_window_blocking(|appwindow, index| {
+        let scale = appwindow.window.scale_factor();
+        appwindow.children[index]
+          .bounds()
+          .map(|bounds| bounds.size.to_physical::<u32>(scale))
+      })?
+      .ok_or(Error::FailedToSendMessage)
   }
 
   fn navigate(&self, url: Url) -> Result<()> {
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::Navigate(url),
+    self.run_on_main_thread_with_webview(move |child| {
+      if let Some(frame) = child.browser.main_frame() {
+        frame.load_url(Some(&cef::CefString::from(url.as_str())));
+      }
     })
   }
 
   fn reload(&self) -> Result<()> {
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::Reload,
-    })
+    self.run_on_main_thread_with_webview(|child| child.browser.reload())
   }
 
   fn go_back(&self) -> Result<()> {
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::GoBack,
-    })
+    self.run_on_main_thread_with_webview(|child| child.browser.go_back())
   }
 
   fn can_go_back(&self) -> Result<bool> {
-    webview_getter!(self, CanGoBack)
+    self.run_on_main_thread_with_webview_blocking(|child| child.browser.can_go_back() == 1)
   }
 
   fn go_forward(&self) -> Result<()> {
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::GoForward,
-    })
+    self.run_on_main_thread_with_webview(|child| child.browser.go_forward())
   }
 
   fn can_go_forward(&self) -> Result<bool> {
-    webview_getter!(self, CanGoForward)
+    self.run_on_main_thread_with_webview_blocking(|child| child.browser.can_go_forward() == 1)
   }
 
   fn print(&self) -> Result<()> {
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::Print,
-    })
+    self.run_on_main_thread_with_webview(|child| child.host.print())
   }
 
   fn close(&self) -> Result<()> {
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::Close,
-    })
+    self.run_on_main_thread_with_webview(|child| child.host.close_browser(0))
   }
 
   fn set_bounds(&self, bounds: Rect) -> Result<()> {
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::SetBounds(bounds),
+    self.run_on_main_thread_with_webview_and_window(move |appwindow, index| {
+      set_child_bounds(appwindow, index, bounds)
     })
   }
 
   fn set_size(&self, size: Size) -> Result<()> {
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::SetSize(size),
+    self.run_on_main_thread_with_webview_and_window(move |appwindow, index| {
+      let bounds = appwindow.children[index].bounds().unwrap_or_default();
+      set_child_bounds(
+        appwindow,
+        index,
+        Rect {
+          position: bounds.position,
+          size,
+        },
+      );
     })
   }
 
   fn set_position(&self, position: Position) -> Result<()> {
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::SetPosition(position),
+    self.run_on_main_thread_with_webview_and_window(move |appwindow, index| {
+      let bounds = appwindow.children[index].bounds().unwrap_or_default();
+      set_child_bounds(
+        appwindow,
+        index,
+        Rect {
+          position,
+          size: bounds.size,
+        },
+      );
     })
   }
 
   fn set_focus(&self) -> Result<()> {
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::SetFocus,
-    })
+    self.run_on_main_thread_with_webview(|child| child.host.set_focus(1))
   }
 
   fn hide(&self) -> Result<()> {
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::Hide,
-    })
+    self.run_on_main_thread_with_webview(|child| child.set_visible(false))
   }
 
   fn show(&self) -> Result<()> {
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::Show,
-    })
+    self.run_on_main_thread_with_webview(|child| child.set_visible(true))
   }
 
   fn eval_script<S: Into<String>>(&self, script: S) -> Result<()> {
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::EvaluateScript(script.into()),
+    let script = script.into();
+    self.run_on_main_thread_with_webview(move |child| {
+      if let Some(frame) = child.browser.main_frame() {
+        let script = cef::CefString::from(script.as_str());
+        let url = cef::CefString::from("");
+        frame.execute_java_script(Some(&script), Some(&url), 0);
+      }
     })
   }
 
@@ -1960,90 +1686,112 @@ impl<T: UserEvent> WebviewDispatch<T> for CefWebviewDispatcher<T> {
     script: S,
     callback: impl Fn(String) + Send + 'static,
   ) -> Result<()> {
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::EvaluateScriptWithCallback(script.into(), Box::new(callback)),
+    let script = script.into();
+    self.run_on_main_thread_with_webview(move |child| {
+      evaluate_script_with_callback(child, script, Box::new(callback))
     })
   }
 
   fn reparent(&self, window_id: WindowId) -> Result<()> {
-    let (tx, rx) = mpsc::channel();
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::Reparent(window_id, tx),
-    })?;
-    let result = rx.recv().map_err(|_| Error::FailedToReceiveMessage)?;
-    if result.is_ok() {
-      *self.window_id.lock().unwrap() = window_id;
-    }
-    result
+    let current_window_id = self.window_id();
+    let webview_id = self.webview_id;
+    self
+      .context
+      .run_on_main_thread_with_app_blocking(move |app, _| {
+        app.reparent_webview(current_window_id, webview_id, window_id)
+      })??;
+    *self.window_id.lock().unwrap() = window_id;
+    Ok(())
   }
 
   fn cookies_for_url(&self, url: Url) -> Result<Vec<Cookie<'static>>> {
     let (tx, rx) = mpsc::channel();
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::CookiesForUrl(url, tx),
+    self.run_on_main_thread_with_webview(move |child| {
+      if let Some(manager) = child.cookie_manager() {
+        cookie::visit_url_cookies(manager, url, tx);
+      } else {
+        let _ = tx.send(Ok(Vec::new()));
+      }
     })?;
     rx.recv().map_err(|_| Error::FailedToReceiveMessage)?
   }
 
   fn cookies(&self) -> Result<Vec<Cookie<'static>>> {
-    webview_getter!(self, Cookies)
+    let (tx, rx) = mpsc::channel();
+    self.run_on_main_thread_with_webview(move |child| {
+      if let Some(manager) = child.cookie_manager() {
+        cookie::visit_all_cookies(manager, tx);
+      } else {
+        let _ = tx.send(Ok(Vec::new()));
+      }
+    })?;
+    rx.recv().map_err(|_| Error::FailedToReceiveMessage)?
   }
 
   fn set_cookie(&self, cookie: Cookie<'_>) -> Result<()> {
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::SetCookie(cookie.into_owned()),
+    let cookie = cookie.into_owned();
+    self.run_on_main_thread_with_webview(move |child| {
+      if let Some(manager) = child.cookie_manager() {
+        let url = child.url();
+        cookie::set_cookie(manager, url, cookie);
+      }
     })
   }
 
   fn delete_cookie(&self, cookie: Cookie<'_>) -> Result<()> {
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::DeleteCookie(cookie.into_owned()),
+    let cookie = cookie.into_owned();
+    self.run_on_main_thread_with_webview(move |child| {
+      if let Some(manager) = child.cookie_manager() {
+        let url = child.url();
+        cookie::delete_cookie(manager, url, cookie);
+      }
     })
   }
 
   fn set_auto_resize(&self, auto_resize: bool) -> Result<()> {
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::SetAutoResize(auto_resize),
+    self.run_on_main_thread_with_webview_and_window(move |appwindow, index| {
+      appwindow.children[index].bounds_rate = if auto_resize {
+        let parent_size = appwindow.safe_surface_size();
+        let scale = appwindow.window.scale_factor();
+        let bounds = appwindow.children[index].bounds();
+        compute_child_bounds_rate(bounds.as_ref(), true, parent_size, scale)
+      } else {
+        None
+      };
     })
   }
 
   fn set_zoom(&self, scale_factor: f64) -> Result<()> {
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::SetZoom(scale_factor),
+    self.run_on_main_thread_with_webview(move |child| {
+      // CEF uses a logarithmic zoom level where percentage = 1.2^level
+      // (Chromium's kTextSizeMultiplierRatio). Convert from Tauri linear
+      // scale factor (1.0 = 100%) to CEF's level (0.0 = 100%)
+      const CEF_ZOOM_BASE: f64 = 1.2;
+      let zoom_level = if scale_factor > 0.0 {
+        scale_factor.ln() / CEF_ZOOM_BASE.ln()
+      } else {
+        0.0
+      };
+      child.host.set_zoom_level(zoom_level);
     })
   }
 
   fn set_background_color(&self, color: Option<Color>) -> Result<()> {
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::SetBackgroundColor(color),
-    })
+    self.run_on_main_thread_with_webview(move |child| child.set_background_color(color))
   }
 
   fn clear_all_browsing_data(&self) -> Result<()> {
-    self.context.send_message(Message::Webview {
-      window_id: *self.window_id.lock().unwrap(),
-      webview_id: self.webview_id,
-      message: WebviewMessage::ClearAllBrowsingData,
+    self.run_on_main_thread_with_webview(|child| {
+      if let Some(manager) = child.cookie_manager() {
+        manager.delete_cookies(None, None, None);
+        manager.flush_store(None);
+      }
+      if let Some(request_context) = child.host.request_context() {
+        request_context.clear_http_cache(None);
+      }
     })
   }
 }
-
 /// Reposition every child webview to follow the parent window size.
 ///
 /// Children with a bounds rate (auto-resize / window-filling) are recomputed

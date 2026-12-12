@@ -1854,13 +1854,21 @@ where
     })
     .unwrap_or((None, false, None));
 
+  let after_window_creation: Option<AfterWindowCreationCallback> =
+    after_window_creation.map(|f| Box::new(f) as _);
   let (result_tx, result_rx) = mpsc::channel();
-  context.send_message(Message::CreateWindow {
-    window_id,
-    webview_id,
-    pending: Box::new(pending),
-    after_window_creation: after_window_creation.map(|f| Box::new(f) as _),
-    result_tx,
+  context.run_on_main_thread_with_app(move |app, event_loop| {
+    let result = app.create_window(
+      event_loop,
+      window_id,
+      webview_id,
+      Box::new(pending),
+      after_window_creation,
+    );
+    // The caller stopped waiting: see `RuntimeContext::wait_for_creation`.
+    if let Err(mpsc::SendError(Err(error))) = result_tx.send(result) {
+      log::error!("failed to create window: {error}");
+    }
   })?;
   // Wait until the event loop has created the window so a creation failure is
   // surfaced to the caller instead of leaving a detached, dead window.

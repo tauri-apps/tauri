@@ -9187,9 +9187,9 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-automation"
-version = "3.0.0-alpha.2"
+version = "3.0.0-alpha.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da5c599a6e27903f61b1078b0c614070e3a906aaac5acff37cbcb86fac3e3040"
+checksum = "4b9a9c76c4d652eedf75b0d8e29d942395c03bf89fc9e020dded69657aeaf07d"
 dependencies = [
  "libloading 0.8.9",
  "objc2-app-kit",

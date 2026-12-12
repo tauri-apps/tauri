@@ -25,19 +25,19 @@ dom_query = { version = "0.30", optional = true, default-features = false }
 proc-macro2 = { version = "1", optional = true }
 quote = { version = "1", optional = true }
 schemars = { version = "1", features = ["url2", "uuid1"], optional = true }
-serde_with = "3"
+serde_with = { version = "3", default-features = false, features = ["macros"] }
 aes-gcm = { version = "0.11", optional = true }
 getrandom = { version = "0.3", optional = true, features = ["std"] }
 serialize-to-javascript = { version = "0.1.2", optional = true }
 ctor = { version = "1.0", default-features = false }
-json5 = { version = "0.4", optional = true }
+json5 = { version = "1.0", optional = true }
 # Part of public api in error type
 toml = { version = ">=0.9, <=1", features = ["parse"] }
 json-patch = "5.0"
 # Our code requires at least 0.3.1
 glob = "0.3.1"
-urlpattern = "0.6"
-regex = "1"
+urlpattern = { version = "0.6", optional = true }
+regex = { version = "1", optional = true }
 walkdir = { version = "2", optional = true }
 memchr = "2"
 semver = "1"
@@ -48,13 +48,14 @@ cargo_metadata = { version = "0.23", optional = true }
 serde-untagged = "0.1"
 uuid = { version = "1", features = ["serde"] }
 http = "1"
-plist = "1"
 
 [target."cfg(target_os = \"macos\")".dependencies]
 swift-rs = { version = "1.0.9", optional = true, features = ["build"] }
+plist = "1"
 
 [dev-dependencies]
 getrandom = { version = "0.3", features = ["std"] }
+regex = "1"
 serial_test = "3.5"
 # For doc tests
 tauri = { path = "../tauri" }
@@ -78,7 +79,7 @@ config-toml = []
 config-v1 = []
 resources = ["walkdir"]
 html-manipulation = ["dep:dom_query"]
-url-pattern = []
+url-pattern = ["dep:urlpattern", "dep:regex"]
 
 [lints]
 workspace = true

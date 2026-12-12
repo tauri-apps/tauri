@@ -234,12 +234,19 @@ fn default_capability_local() -> bool {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct CapabilityRemote {
-  /// Remote domains this capability refers to using the [URLPattern standard](https://urlpattern.spec.whatwg.org/).
+  /// Remote URL scopes for this capability. Patterns are globs by default.
+  /// With the `url-pattern` Cargo feature enabled, they follow the
+  /// [URLPattern standard](https://urlpattern.spec.whatwg.org/).
+  ///
+  /// See [`crate::url::UrlScope`] for more about the syntax.
   ///
   /// ## Examples
   ///
+  /// In glob mode:
+  ///
   /// - "https://*.mydomain.dev": allows subdomains of mydomain.dev
-  /// - "https://mydomain.dev/api/*": allows any subpath of mydomain.dev/api
+  /// - "https://mydomain.dev/api/*": allows paths such as https://mydomain.dev/api/status but not https://mydomain.dev/api/status/some
+  /// - "https://mydomain.dev/api/**": allows any subpath of mydomain.dev/api
   pub urls: Vec<String>,
 }
 

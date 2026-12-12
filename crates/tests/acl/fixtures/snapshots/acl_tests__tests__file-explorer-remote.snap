@@ -8,169 +8,72 @@ Resolved {
         "plugin:fs|read_dir": [
             ResolvedCommand {
                 context: Remote {
-                    url: UrlPattern(
-                        UrlPattern {
-                            protocol: Component {
-                                pattern_string: "https",
-                                regexp: Ok(
-                                    Regex(
-                                        "^https$",
+                    url: UrlScope(
+                        GlobUrlPattern {
+                            pattern: Pattern {
+                                original: "https://tauri.app/**",
+                                tokens: [
+                                    Char(
+                                        'h',
                                     ),
-                                ),
-                                group_name_list: [],
-                                matcher: Matcher {
-                                    prefix: "",
-                                    suffix: "",
-                                    inner: Literal {
-                                        literal: "https",
-                                    },
-                                    ignore_case: false,
-                                },
-                                has_regexp_group: false,
-                            },
-                            username: Component {
-                                pattern_string: "*",
-                                regexp: Ok(
-                                    Regex(
-                                        "^(.*)$",
+                                    Char(
+                                        't',
                                     ),
-                                ),
-                                group_name_list: [
-                                    "0",
+                                    Char(
+                                        't',
+                                    ),
+                                    Char(
+                                        'p',
+                                    ),
+                                    Char(
+                                        's',
+                                    ),
+                                    Char(
+                                        ':',
+                                    ),
+                                    Char(
+                                        '/',
+                                    ),
+                                    Char(
+                                        '/',
+                                    ),
+                                    Char(
+                                        't',
+                                    ),
+                                    Char(
+                                        'a',
+                                    ),
+                                    Char(
+                                        'u',
+                                    ),
+                                    Char(
+                                        'r',
+                                    ),
+                                    Char(
+                                        'i',
+                                    ),
+                                    Char(
+                                        '.',
+                                    ),
+                                    Char(
+                                        'a',
+                                    ),
+                                    Char(
+                                        'p',
+                                    ),
+                                    Char(
+                                        'p',
+                                    ),
+                                    Char(
+                                        '/',
+                                    ),
+                                    AnyRecursiveSequence,
                                 ],
-                                matcher: Matcher {
-                                    prefix: "",
-                                    suffix: "",
-                                    inner: SingleCapture {
-                                        filter: None,
-                                        allow_empty: true,
-                                    },
-                                    ignore_case: false,
-                                },
-                                has_regexp_group: false,
+                                is_recursive: true,
+                                has_metachars: true,
                             },
-                            password: Component {
-                                pattern_string: "*",
-                                regexp: Ok(
-                                    Regex(
-                                        "^(.*)$",
-                                    ),
-                                ),
-                                group_name_list: [
-                                    "0",
-                                ],
-                                matcher: Matcher {
-                                    prefix: "",
-                                    suffix: "",
-                                    inner: SingleCapture {
-                                        filter: None,
-                                        allow_empty: true,
-                                    },
-                                    ignore_case: false,
-                                },
-                                has_regexp_group: false,
-                            },
-                            hostname: Component {
-                                pattern_string: "tauri.app",
-                                regexp: Ok(
-                                    Regex(
-                                        "^tauri\\.app$",
-                                    ),
-                                ),
-                                group_name_list: [],
-                                matcher: Matcher {
-                                    prefix: "",
-                                    suffix: "",
-                                    inner: Literal {
-                                        literal: "tauri.app",
-                                    },
-                                    ignore_case: false,
-                                },
-                                has_regexp_group: false,
-                            },
-                            port: Component {
-                                pattern_string: "",
-                                regexp: Ok(
-                                    Regex(
-                                        "^$",
-                                    ),
-                                ),
-                                group_name_list: [],
-                                matcher: Matcher {
-                                    prefix: "",
-                                    suffix: "",
-                                    inner: Literal {
-                                        literal: "",
-                                    },
-                                    ignore_case: false,
-                                },
-                                has_regexp_group: false,
-                            },
-                            pathname: Component {
-                                pattern_string: "*",
-                                regexp: Ok(
-                                    Regex(
-                                        "^(.*)$",
-                                    ),
-                                ),
-                                group_name_list: [
-                                    "0",
-                                ],
-                                matcher: Matcher {
-                                    prefix: "",
-                                    suffix: "",
-                                    inner: SingleCapture {
-                                        filter: None,
-                                        allow_empty: true,
-                                    },
-                                    ignore_case: false,
-                                },
-                                has_regexp_group: false,
-                            },
-                            search: Component {
-                                pattern_string: "*",
-                                regexp: Ok(
-                                    Regex(
-                                        "^(.*)$",
-                                    ),
-                                ),
-                                group_name_list: [
-                                    "0",
-                                ],
-                                matcher: Matcher {
-                                    prefix: "",
-                                    suffix: "",
-                                    inner: SingleCapture {
-                                        filter: None,
-                                        allow_empty: true,
-                                    },
-                                    ignore_case: false,
-                                },
-                                has_regexp_group: false,
-                            },
-                            hash: Component {
-                                pattern_string: "*",
-                                regexp: Ok(
-                                    Regex(
-                                        "^(.*)$",
-                                    ),
-                                ),
-                                group_name_list: [
-                                    "0",
-                                ],
-                                matcher: Matcher {
-                                    prefix: "",
-                                    suffix: "",
-                                    inner: SingleCapture {
-                                        filter: None,
-                                        allow_empty: true,
-                                    },
-                                    ignore_case: false,
-                                },
-                                has_regexp_group: false,
-                            },
+                            raw: "https://tauri.app",
                         },
-                        "https://tauri.app",
                     ),
                 },
                 windows: [
@@ -201,169 +104,72 @@ Resolved {
         "plugin:fs|read_file": [
             ResolvedCommand {
                 context: Remote {
-                    url: UrlPattern(
-                        UrlPattern {
-                            protocol: Component {
-                                pattern_string: "https",
-                                regexp: Ok(
-                                    Regex(
-                                        "^https$",
+                    url: UrlScope(
+                        GlobUrlPattern {
+                            pattern: Pattern {
+                                original: "https://tauri.app/**",
+                                tokens: [
+                                    Char(
+                                        'h',
                                     ),
-                                ),
-                                group_name_list: [],
-                                matcher: Matcher {
-                                    prefix: "",
-                                    suffix: "",
-                                    inner: Literal {
-                                        literal: "https",
-                                    },
-                                    ignore_case: false,
-                                },
-                                has_regexp_group: false,
-                            },
-                            username: Component {
-                                pattern_string: "*",
-                                regexp: Ok(
-                                    Regex(
-                                        "^(.*)$",
+                                    Char(
+                                        't',
                                     ),
-                                ),
-                                group_name_list: [
-                                    "0",
+                                    Char(
+                                        't',
+                                    ),
+                                    Char(
+                                        'p',
+                                    ),
+                                    Char(
+                                        's',
+                                    ),
+                                    Char(
+                                        ':',
+                                    ),
+                                    Char(
+                                        '/',
+                                    ),
+                                    Char(
+                                        '/',
+                                    ),
+                                    Char(
+                                        't',
+                                    ),
+                                    Char(
+                                        'a',
+                                    ),
+                                    Char(
+                                        'u',
+                                    ),
+                                    Char(
+                                        'r',
+                                    ),
+                                    Char(
+                                        'i',
+                                    ),
+                                    Char(
+                                        '.',
+                                    ),
+                                    Char(
+                                        'a',
+                                    ),
+                                    Char(
+                                        'p',
+                                    ),
+                                    Char(
+                                        'p',
+                                    ),
+                                    Char(
+                                        '/',
+                                    ),
+                                    AnyRecursiveSequence,
                                 ],
-                                matcher: Matcher {
-                                    prefix: "",
-                                    suffix: "",
-                                    inner: SingleCapture {
-                                        filter: None,
-                                        allow_empty: true,
-                                    },
-                                    ignore_case: false,
-                                },
-                                has_regexp_group: false,
+                                is_recursive: true,
+                                has_metachars: true,
                             },
-                            password: Component {
-                                pattern_string: "*",
-                                regexp: Ok(
-                                    Regex(
-                                        "^(.*)$",
-                                    ),
-                                ),
-                                group_name_list: [
-                                    "0",
-                                ],
-                                matcher: Matcher {
-                                    prefix: "",
-                                    suffix: "",
-                                    inner: SingleCapture {
-                                        filter: None,
-                                        allow_empty: true,
-                                    },
-                                    ignore_case: false,
-                                },
-                                has_regexp_group: false,
-                            },
-                            hostname: Component {
-                                pattern_string: "tauri.app",
-                                regexp: Ok(
-                                    Regex(
-                                        "^tauri\\.app$",
-                                    ),
-                                ),
-                                group_name_list: [],
-                                matcher: Matcher {
-                                    prefix: "",
-                                    suffix: "",
-                                    inner: Literal {
-                                        literal: "tauri.app",
-                                    },
-                                    ignore_case: false,
-                                },
-                                has_regexp_group: false,
-                            },
-                            port: Component {
-                                pattern_string: "",
-                                regexp: Ok(
-                                    Regex(
-                                        "^$",
-                                    ),
-                                ),
-                                group_name_list: [],
-                                matcher: Matcher {
-                                    prefix: "",
-                                    suffix: "",
-                                    inner: Literal {
-                                        literal: "",
-                                    },
-                                    ignore_case: false,
-                                },
-                                has_regexp_group: false,
-                            },
-                            pathname: Component {
-                                pattern_string: "*",
-                                regexp: Ok(
-                                    Regex(
-                                        "^(.*)$",
-                                    ),
-                                ),
-                                group_name_list: [
-                                    "0",
-                                ],
-                                matcher: Matcher {
-                                    prefix: "",
-                                    suffix: "",
-                                    inner: SingleCapture {
-                                        filter: None,
-                                        allow_empty: true,
-                                    },
-                                    ignore_case: false,
-                                },
-                                has_regexp_group: false,
-                            },
-                            search: Component {
-                                pattern_string: "*",
-                                regexp: Ok(
-                                    Regex(
-                                        "^(.*)$",
-                                    ),
-                                ),
-                                group_name_list: [
-                                    "0",
-                                ],
-                                matcher: Matcher {
-                                    prefix: "",
-                                    suffix: "",
-                                    inner: SingleCapture {
-                                        filter: None,
-                                        allow_empty: true,
-                                    },
-                                    ignore_case: false,
-                                },
-                                has_regexp_group: false,
-                            },
-                            hash: Component {
-                                pattern_string: "*",
-                                regexp: Ok(
-                                    Regex(
-                                        "^(.*)$",
-                                    ),
-                                ),
-                                group_name_list: [
-                                    "0",
-                                ],
-                                matcher: Matcher {
-                                    prefix: "",
-                                    suffix: "",
-                                    inner: SingleCapture {
-                                        filter: None,
-                                        allow_empty: true,
-                                    },
-                                    ignore_case: false,
-                                },
-                                has_regexp_group: false,
-                            },
+                            raw: "https://tauri.app",
                         },
-                        "https://tauri.app",
                     ),
                 },
                 windows: [

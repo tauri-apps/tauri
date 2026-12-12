@@ -334,7 +334,6 @@ impl<R: Runtime> AppManager<R> {
         icon: context.tray_icon,
         icons: Default::default(),
         global_event_listeners: Mutex::new(tray_icon_event_listeners),
-        event_listeners: Default::default(),
       },
       #[cfg(desktop)]
       menu: menu::MenuManager {
@@ -697,11 +696,9 @@ impl<R: Runtime> AppManager<R> {
 
   pub fn get_focused_window(&self) -> Option<Window<R>> {
     self
-      .window
-      .windows_lock()
-      .values()
+      .windows()
+      .into_values()
       .find(|w| w.is_focused().unwrap_or(false))
-      .cloned()
   }
 
   /// Note that this runs *before* [`crate::WindowEvent::Destroyed`] is dispatched, so

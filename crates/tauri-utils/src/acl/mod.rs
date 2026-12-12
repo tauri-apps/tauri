@@ -35,7 +35,7 @@ use thiserror::Error;
 use crate::{
   config::{CapabilityEntry, Config},
   platform::Target,
-  url::UrlPattern,
+  url::{UrlScope, UrlScopeError},
 };
 
 pub use self::{identifier::*, value::*};
@@ -113,6 +113,10 @@ pub enum Error {
   /// Invalid glob
   #[error("failed to run glob: {0}")]
   Glob(#[from] glob::PatternError),
+
+  /// Invalid remote URL scope.
+  #[error(transparent)]
+  UrlScope(#[from] UrlScopeError),
 
   /// Invalid TOML encountered
   #[error("failed to parse TOML: {0}")]
@@ -275,10 +279,6 @@ pub struct PermissionSet {
   pub permissions: Vec<String>,
 }
 
-/// UrlPattern for [`ExecutionContext::Remote`].
-#[deprecated(since = "2.11.0", note = "use `tauri_utils::url::UrlPattern` instead")]
-pub type RemoteUrlPattern = UrlPattern;
-
 /// Execution context of an IPC call.
 #[derive(Debug, Default, Clone, Eq, PartialEq)]
 pub enum ExecutionContext {
@@ -287,8 +287,8 @@ pub enum ExecutionContext {
   Local,
   /// Remote URL is trying to use the IPC.
   Remote {
-    /// The URL trying to access the IPC (URL pattern).
-    url: UrlPattern,
+    /// URL scope allowed to access IPC.
+    url: UrlScope,
   },
 }
 
@@ -387,8 +387,8 @@ mod build_ {
           quote! { #prefix::Local }
         }
         Self::Remote { url } => {
-          let url = url.as_str();
-          quote! { #prefix::Remote { url: #url.parse().unwrap() } }
+          let url = url_scope_lit(url);
+          quote! { #prefix::Remote { url: #url } }
         }
       });
     }

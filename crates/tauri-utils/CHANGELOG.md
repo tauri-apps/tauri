@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.11.1]
+
+### Bug Fixes
+
+- [`ea0a29571`](https://www.github.com/tauri-apps/tauri/commit/ea0a29571ea9d3ce4c5fad16395b07e9698c1ed2) ([#16763](https://www.github.com/tauri-apps/tauri/pull/16763) by [@afitzgerald](https://www.github.com/tauri-apps/tauri/../../afitzgerald)) `build::update_android_manifest` now emits `cargo:rerun-if-env-changed=TAURI_ANDROID_PROJECT_PATH`, so a plugin build script that uses it reruns for each Android project sharing a target directory and still updates that project's `AndroidManifest.xml`.
+
 ## [2.11.0]
 
 ### New Features

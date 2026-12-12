@@ -187,6 +187,43 @@ pub fn read_from(target: Target, root_dir: &Path) -> Result<(Value, Vec<PathBuf>
   Ok((config, config_paths))
 }
 
+/// Reads the configuration from the given file or directory path.
+///
+/// - If `path` is a directory or ends with `tauri.conf.json`, this delegates to
+///   [`read_from`] (preserving format fallback discovery and platform overlay merging).
+/// - If `path` ends with `tauri.conf.json5` or `Tauri.toml`, that exact file is parsed
+///   and merged with the platform-specific overlay from the same directory if present.
+/// - If `path` uses any other file name (for example `tauri.python.conf.json` or
+///   `custom.toml`), only that exact file is parsed based on its extension without
+///   fallback discovery or merging `tauri.<platform>.conf.*`.
+pub fn read_from_path(target: Target, path: &Path) -> Result<(Value, Vec<PathBuf>), ConfigError> {
+  if path.is_dir() {
+    return read_from(target, path);
+  }
+
+  let file_name = path.file_name().and_then(OsStr::to_str);
+  if file_name == Some(ConfigFormat::Json.into_file_name()) {
+    let root_dir = path.parent().unwrap_or_else(|| Path::new(""));
+    return read_from(target, root_dir);
+  }
+
+  if file_name == Some(ConfigFormat::Json5.into_file_name())
+    || file_name == Some(ConfigFormat::Toml.into_file_name())
+  {
+    let (mut config, config_file_path) = parse_exact_file_value(path.to_path_buf())?;
+    let mut config_paths = vec![config_file_path];
+    let root_dir = path.parent().unwrap_or_else(|| Path::new(""));
+    if let Some((platform_config, platform_path)) = read_platform(target, root_dir)? {
+      config_paths.push(platform_path);
+      merge(&mut config, &platform_config);
+    }
+    return Ok((config, config_paths));
+  }
+
+  let (config, config_file_path) = parse_exact_file_value(path.to_path_buf())?;
+  Ok((config, vec![config_file_path]))
+}
+
 /// Reads the platform-specific configuration file from the given root directory if it exists.
 ///
 /// Check [`read_from`] for more information.
@@ -279,27 +316,7 @@ fn do_parse<D: DeserializeOwned>(
     .unwrap_or_default();
 
   if path.exists() {
-    let raw = read_to_string(&path)?;
-
-    // to allow us to easily use the compile-time #[cfg], we always bind
-    #[allow(clippy::let_and_return)]
-    let json = do_parse_json(&raw, &path);
-
-    // we also want to support **valid** json5 in the .json extension if the feature is enabled.
-    // if the json5 is not valid the serde_json error for regular json will be returned.
-    // this could be a bit confusing, so we may want to encourage users using json5 to use the
-    // .json5 extension instead of .json
-    #[cfg(feature = "config-json5")]
-    let json = {
-      match do_parse_json5(&raw, &path) {
-        json5 @ Ok(_) => json5,
-
-        // assume any errors from json5 in a .json file is because it's not json5
-        Err(_) => json,
-      }
-    };
-
-    json.map(|j| (j, path))
+    parse_json_file(path)
   } else if json5.exists() {
     #[cfg(feature = "config-json5")]
     {
@@ -399,4 +416,230 @@ fn read_to_string(path: &Path) -> Result<String, ConfigError> {
     path: path.into(),
     error,
   })
+}
+
+fn parse_json_file<D: DeserializeOwned>(path: PathBuf) -> Result<(D, PathBuf), ConfigError> {
+  let raw = read_to_string(&path)?;
+
+  // to allow us to easily use the compile-time #[cfg], we always bind
+  #[allow(clippy::let_and_return)]
+  let json = do_parse_json(&raw, &path);
+
+  // we also want to support **valid** json5 in the .json extension if the feature is enabled.
+  // if the json5 is not valid the serde_json error for regular json will be returned.
+  // this could be a bit confusing, so we may want to encourage users using json5 to use the
+  // .json5 extension instead of .json
+  #[cfg(feature = "config-json5")]
+  let json = {
+    match do_parse_json5(&raw, &path) {
+      json5 @ Ok(_) => json5,
+
+      // assume any errors from json5 in a .json file is because it's not json5
+      Err(_) => json,
+    }
+  };
+
+  json.map(|j| (j, path))
+}
+
+fn parse_exact_file_value(path: PathBuf) -> Result<(Value, PathBuf), ConfigError> {
+  let ext = path
+    .extension()
+    .map(OsStr::to_string_lossy)
+    .unwrap_or_default();
+
+  if !EXTENSIONS_SUPPORTED.contains(&ext.as_ref()) {
+    return Err(ConfigError::UnsupportedFormat(ext.into_owned()));
+  }
+
+  if !path.exists() {
+    return Err(ConfigError::Io {
+      path,
+      error: std::io::ErrorKind::NotFound.into(),
+    });
+  }
+
+  match ext.as_ref() {
+    "json" => parse_json_file(path),
+    "json5" => {
+      #[cfg(feature = "config-json5")]
+      {
+        let raw = read_to_string(&path)?;
+        do_parse_json5(&raw, &path).map(|config| (config, path))
+      }
+      #[cfg(not(feature = "config-json5"))]
+      {
+        Err(ConfigError::DisabledFormat {
+          extension: ".json5".into(),
+          feature: "config-json5".into(),
+        })
+      }
+    }
+    "toml" => {
+      #[cfg(feature = "config-toml")]
+      {
+        let raw = read_to_string(&path)?;
+        do_parse_toml(&raw, &path).map(|config| (config, path))
+      }
+      #[cfg(not(feature = "config-toml"))]
+      {
+        Err(ConfigError::DisabledFormat {
+          extension: ".toml".into(),
+          feature: "config-toml".into(),
+        })
+      }
+    }
+    _ => unreachable!(),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn read_from_path_loads_custom_json_without_default_or_platform_leak() {
+    let dir = tempfile::tempdir().unwrap();
+    let default_path = dir.path().join("tauri.conf.json");
+    let platform_path = dir
+      .path()
+      .join(ConfigFormat::Json.into_platform_file_name(Target::Windows));
+    let custom_path = dir.path().join("tauri.python.conf.json");
+
+    std::fs::write(
+      &default_path,
+      r#"{"identifier":"com.example.default","build":{"devUrl":"http://localhost:3000"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+      &platform_path,
+      r#"{"productName":"windows-override","build":{"devUrl":"http://localhost:4000"}}"#,
+    )
+    .unwrap();
+    std::fs::write(&custom_path, r#"{"identifier":"com.example.python"}"#).unwrap();
+
+    let (value, paths) = read_from_path(Target::Windows, &custom_path).unwrap();
+    assert_eq!(paths, vec![custom_path]);
+    assert_eq!(value["identifier"], "com.example.python");
+    assert!(value.get("productName").is_none());
+    assert!(value.get("build").is_none());
+
+    let (default_value, default_paths) = read_from_path(Target::Windows, &default_path).unwrap();
+    assert_eq!(default_paths, vec![default_path, platform_path]);
+    assert_eq!(default_value["identifier"], "com.example.default");
+    assert_eq!(default_value["productName"], "windows-override");
+    assert_eq!(default_value["build"]["devUrl"], "http://localhost:4000");
+
+    let (dir_value, dir_paths) = read_from_path(Target::Windows, dir.path()).unwrap();
+    assert_eq!(dir_paths, default_paths);
+    assert_eq!(dir_value, default_value);
+  }
+
+  #[test]
+  fn read_from_path_errors_when_custom_file_missing_even_with_default_present() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+      dir.path().join("tauri.conf.json"),
+      r#"{"identifier":"com.example.default"}"#,
+    )
+    .unwrap();
+    #[cfg(feature = "config-json5")]
+    std::fs::write(
+      dir.path().join("tauri.conf.json5"),
+      r#"{ identifier: "com.example.json5" }"#,
+    )
+    .unwrap();
+    #[cfg(feature = "config-toml")]
+    std::fs::write(
+      dir.path().join("Tauri.toml"),
+      "identifier = \"com.example.toml\"\n",
+    )
+    .unwrap();
+
+    let missing = dir.path().join("tauri.missing.conf.json");
+    let err = read_from_path(Target::Windows, &missing).unwrap_err();
+    match err {
+      ConfigError::Io { path, error } => {
+        assert_eq!(path, missing);
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+      }
+      other => panic!("unexpected error: {other:?}"),
+    }
+
+    let unsupported = dir.path().join("tauri.custom.yaml");
+    let err = read_from_path(Target::Windows, &unsupported).unwrap_err();
+    assert!(matches!(err, ConfigError::UnsupportedFormat(ext) if ext == "yaml"));
+  }
+
+  #[test]
+  fn read_from_path_custom_json5_and_toml() {
+    let dir = tempfile::tempdir().unwrap();
+    let json5_path = dir.path().join("tauri.custom.conf.json5");
+    let toml_path = dir.path().join("tauri.custom.toml");
+
+    std::fs::write(
+      &json5_path,
+      "{ /* comment */ identifier: 'com.example.json5' }",
+    )
+    .unwrap();
+    std::fs::write(&toml_path, "identifier = \"com.example.toml\"\n").unwrap();
+
+    #[cfg(feature = "config-json5")]
+    {
+      let (value, paths) = read_from_path(Target::Linux, &json5_path).unwrap();
+      assert_eq!(paths, vec![json5_path]);
+      assert_eq!(value["identifier"], "com.example.json5");
+    }
+    #[cfg(not(feature = "config-json5"))]
+    {
+      let err = read_from_path(Target::Linux, &json5_path).unwrap_err();
+      assert!(
+        matches!(err, ConfigError::DisabledFormat { feature, .. } if feature == "config-json5")
+      );
+    }
+
+    #[cfg(feature = "config-toml")]
+    {
+      let (value, paths) = read_from_path(Target::Linux, &toml_path).unwrap();
+      assert_eq!(paths, vec![toml_path]);
+      assert_eq!(value["identifier"], "com.example.toml");
+    }
+    #[cfg(not(feature = "config-toml"))]
+    {
+      let err = read_from_path(Target::Linux, &toml_path).unwrap_err();
+      assert!(
+        matches!(err, ConfigError::DisabledFormat { feature, .. } if feature == "config-toml")
+      );
+    }
+  }
+
+  #[test]
+  fn read_from_path_default_json5_and_toml_merge_platform_overlay() {
+    let dir = tempfile::tempdir().unwrap();
+    let json5_path = dir.path().join("tauri.conf.json5");
+    let toml_path = dir.path().join("Tauri.toml");
+    let platform_path = dir
+      .path()
+      .join(ConfigFormat::Json.into_platform_file_name(Target::Windows));
+
+    std::fs::write(&json5_path, r#"{ identifier: "com.example.json5" }"#).unwrap();
+    std::fs::write(&toml_path, "identifier = \"com.example.toml\"\n").unwrap();
+    std::fs::write(&platform_path, r#"{"productName":"win-overlay"}"#).unwrap();
+
+    #[cfg(feature = "config-json5")]
+    {
+      let (value, paths) = read_from_path(Target::Windows, &json5_path).unwrap();
+      assert_eq!(paths, vec![json5_path, platform_path.clone()]);
+      assert_eq!(value["identifier"], "com.example.json5");
+      assert_eq!(value["productName"], "win-overlay");
+    }
+
+    #[cfg(feature = "config-toml")]
+    {
+      let (value, paths) = read_from_path(Target::Windows, &toml_path).unwrap();
+      assert_eq!(paths, vec![toml_path, platform_path]);
+      assert_eq!(value["identifier"], "com.example.toml");
+      assert_eq!(value["productName"], "win-overlay");
+    }
+  }
 }

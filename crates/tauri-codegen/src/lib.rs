@@ -66,10 +66,14 @@ pub fn get_config(path: &Path) -> Result<(Config, PathBuf), CodegenConfigError> 
   };
 
   // this should be impossible because of the use of `current_dir()` above, but handle it anyways
-  let parent = path
-    .parent()
-    .map(ToOwned::to_owned)
-    .ok_or_else(|| CodegenConfigError::Parent(path.into_owned()))?;
+  let parent = if path.is_dir() {
+    path.as_ref().to_owned()
+  } else {
+    path
+      .parent()
+      .map(ToOwned::to_owned)
+      .ok_or_else(|| CodegenConfigError::Parent(path.as_ref().to_owned()))?
+  };
 
   let target = std::env::var("TAURI_ENV_TARGET_TRIPLE")
     .as_deref()
@@ -81,7 +85,7 @@ pub fn get_config(path: &Path) -> Result<(Config, PathBuf), CodegenConfigError> 
   // already unlikely unless the developer goes out of their way to run the cli on a different
   // project than the target crate.
   let mut config =
-    serde_json::from_value(tauri_utils::config::parse::read_from(target, &parent)?.0)?;
+    serde_json::from_value(tauri_utils::config::parse::read_from_path(target, &path)?.0)?;
 
   if let Ok(env) = std::env::var("TAURI_CONFIG") {
     let merge_config: serde_json::Value =
@@ -221,5 +225,42 @@ mod tests {
     for (file, modified) in files.iter().zip(modified) {
       assert_eq!(modified, expected, "{}", file.display());
     }
+  }
+
+  #[test]
+  fn get_config_loads_custom_filename() {
+    let dir = std::env::temp_dir().join(format!(
+      "tauri-codegen-custom-config-{}",
+      std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    std::fs::write(
+      dir.join("tauri.conf.json"),
+      r#"{"identifier":"com.example.default","build":{"devUrl":"http://localhost:3000"}}"#,
+    )
+    .unwrap();
+    let custom_path = dir.join("tauri.python.conf.json");
+    std::fs::write(
+      &custom_path,
+      r#"{"identifier":"com.example.python","build":{"frontendDist":"./dist"}}"#,
+    )
+    .unwrap();
+
+    let (config, parent) = crate::get_config(&custom_path).unwrap();
+    assert_eq!(config.identifier, "com.example.python");
+    assert!(config.build.dev_url.is_none());
+    assert_eq!(parent, dir);
+
+    let (dir_config, dir_parent) = crate::get_config(&dir).unwrap();
+    assert_eq!(dir_config.identifier, "com.example.default");
+    assert_eq!(
+      dir_config.build.dev_url.as_ref().map(|u| u.as_str()),
+      Some("http://localhost:3000/")
+    );
+    assert_eq!(dir_parent, dir);
+
+    std::fs::remove_dir_all(&dir).unwrap();
   }
 }

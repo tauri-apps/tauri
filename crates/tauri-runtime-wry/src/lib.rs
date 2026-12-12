@@ -1178,6 +1178,12 @@ impl WindowBuilder for WindowBuilderWrapper {
     self
   }
 
+  #[cfg(target_os = "macos")]
+  fn nonactivating_panel(mut self, nonactivating_panel: bool) -> Self {
+    self.inner = self.inner.with_nonactivating_panel(nonactivating_panel);
+    self
+  }
+
   fn icon(mut self, icon: Icon) -> Result<Self> {
     self.inner = self
       .inner

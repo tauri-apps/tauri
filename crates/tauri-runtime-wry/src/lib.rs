@@ -1309,6 +1309,7 @@ pub enum WindowMessage {
   SetShadow(bool),
   SetFullscreen(bool),
   SetFullscreenOnMonitor(PhysicalPosition<f64>),
+  #[cfg(target_os = "macos")]
   SetTitleBarStyle(tauri_utils::TitleBarStyle),
   #[cfg(windows)]
   SetBackgroundColor(Option<Color>),
@@ -2418,11 +2419,16 @@ impl<T: UserEvent> WindowDispatch<T> for WryWindowDispatcher<T> {
     Ok(())
   }
 
-  fn set_title_bar_style(&self, style: tauri_utils::TitleBarStyle) -> Result<()> {
-    self.context.send_user_message(Message::Window(
-      self.window_id,
-      WindowMessage::SetTitleBarStyle(style),
-    ))
+  fn set_title_bar_style(&self, _style: tauri_utils::TitleBarStyle) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+      self.context.send_user_message(Message::Window(
+        self.window_id,
+        WindowMessage::SetTitleBarStyle(_style),
+      ))
+    }
+    #[cfg(not(target_os = "macos"))]
+    Ok(())
   }
 
   fn set_traffic_light_position(&self, _position: Position) -> Result<()> {
@@ -3456,9 +3462,9 @@ fn handle_user_message<T: UserEvent>(
               window.set_fullscreen(Some(Fullscreen::Borderless(Some(monitor))))
             }
           }
-          WindowMessage::SetTitleBarStyle(_style) => {
-            #[cfg(target_os = "macos")]
-            match _style {
+          #[cfg(target_os = "macos")]
+          WindowMessage::SetTitleBarStyle(style) => {
+            match style {
               TitleBarStyle::Visible => {
                 window.set_titlebar_transparent(false);
                 window.set_fullsize_content_view(true);

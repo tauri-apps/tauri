@@ -1084,6 +1084,20 @@ impl NsisInstallerTarget {
   }
 }
 
+/// Languages to include in an NSIS installer.
+#[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum NsisLanguages {
+  /// Include every language for which Tauri bundles translations.
+  #[default]
+  All,
+  /// Include an explicit list of NSIS languages, in fallback order.
+  #[serde(untagged)]
+  #[cfg_attr(feature = "schema", schemars(untagged))]
+  List(Vec<String>),
+}
+
 /// Configuration for the Installer bundle using NSIS.
 #[derive(Debug, Default, PartialEq, Eq, Clone, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(JsonSchema))]
@@ -1120,13 +1134,15 @@ pub struct NsisConfig {
   /// Whether the installation will be for all users or just the current user.
   #[serde(default, alias = "install-mode")]
   pub install_mode: NSISInstallerMode,
-  /// A list of installer languages. Default to `["English"]` if not set.
+  /// A list of installer languages, or `"all"` to include all languages with bundled Tauri translations.
+  /// Defaults to `"all"`. English is the fallback language when using `"all"`.
   ///
   /// By default the OS language is used. If the OS language is not in the list of languages, the first language will be used.
   /// To allow the user to select the language, set `displayLanguageSelector` to `true`.
   ///
   /// See <https://github.com/nsis-dev/nsis/tree/master/Contrib/Language%20files> for the complete list of languages.
-  pub languages: Option<Vec<String>>,
+  #[serde(default)]
+  pub languages: NsisLanguages,
   /// A key-value pair where the key is the language and the
   /// value is the path to a custom `.nsh` file that holds the translated text for tauri's custom messages.
   ///

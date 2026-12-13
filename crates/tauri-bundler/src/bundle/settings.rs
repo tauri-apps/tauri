@@ -5,7 +5,7 @@
 
 use super::category::AppCategory;
 use crate::{bundle::platform::target_triple, error::Context, utils::fs_utils};
-pub use tauri_utils::config::{DebCompression, RpmCompression, WebviewInstallMode};
+pub use tauri_utils::config::{DebCompression, NsisLanguages, RpmCompression, WebviewInstallMode};
 use tauri_utils::{
   config::{
     BundleType, DeepLinkProtocol, FileAssociation, NSISInstallerMode, NsisCompression,
@@ -597,13 +597,14 @@ pub struct NsisSettings {
   pub uninstaller_header_image: Option<PathBuf>,
   /// Whether the installation will be for all users or just the current user.
   pub install_mode: NSISInstallerMode,
-  /// A list of installer languages. Default to `["English"]` if not set.
+  /// A list of installer languages, or [`NsisLanguages::All`] for all bundled translations.
+  /// Defaults to all supported languages, with English as the fallback.
   ///
   /// By default the OS language is used. If the OS language is not in the list of languages, the first language will be used.
   /// To allow the user to select the language, set [`Self::display_language_selector`] to `true`.
   ///
   /// See <https://github.com/nsis-dev/nsis/tree/master/Contrib/Language%20files> for the complete list of languages.
-  pub languages: Option<Vec<String>>,
+  pub languages: NsisLanguages,
   /// An key-value pair where the key is the language and the
   /// value is the path to a custom `.nsi` file that holds the translated text for tauri's custom messages.
   ///

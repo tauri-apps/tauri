@@ -25,7 +25,7 @@ use tauri_utils::display_path;
 use crate::error::Context;
 use handlebars::{Handlebars, to_json};
 use tauri_utils::config::{
-  NSISInstallerMode, NsisCompression, NsisInstallerTarget, WebviewInstallMode,
+  NSISInstallerMode, NsisCompression, NsisInstallerTarget, NsisLanguages, WebviewInstallMode,
 };
 
 use std::{
@@ -548,15 +548,13 @@ fn build_nsis_app_installer(
     }),
   );
 
-  let languages = nsis
-    .and_then(|nsis| nsis.languages.clone())
-    .unwrap_or_else(|| vec!["English".into()]);
+  let languages = installer_languages(nsis.map(|nsis| nsis.languages.clone()).unwrap_or_default());
   data.insert(
     "languages",
     to_json(
       languages
         .iter()
-        .map(|language| nsis_language_name(language))
+        .map(|language| &language.name)
         .collect::<Vec<_>>(),
     ),
   );
@@ -573,27 +571,31 @@ fn build_nsis_app_installer(
   let custom_language_files = nsis.and_then(|nsis| nsis.custom_language_files.clone());
 
   let mut language_files_paths = Vec::new();
-  for lang in &languages {
+  for language in &languages {
     // if user provided a custom lang file, we rewrite it with BOM
-    if let Some(path) = custom_language_files.as_ref().and_then(|h| h.get(lang)) {
+    if let Some(path) = custom_language_files
+      .as_ref()
+      .and_then(|h| h.get(&language.name))
+    {
       let path = dunce::canonicalize(path)?;
       let path_with_bom = path
         .file_name()
         .map(|f| output_path.join(f))
-        .unwrap_or_else(|| output_path.join(format!("{lang}_custom.nsh")));
+        .unwrap_or_else(|| output_path.join(format!("{}_custom.nsh", language.name)));
       let content = std::fs::read(path)?;
       write_utf8_with_bom(&path_with_bom, content)?;
       language_files_paths.push(path_with_bom);
     } else {
       // if user has not provided a custom lang file,
       // we check our translated languages
-      if let Some((file_name, content)) = get_lang_data(lang) {
-        let path = output_path.join(file_name);
+      if let Some(content) = language.content {
+        let path = output_path.join(format!("{}.nsh", language.name));
         write_utf8_with_bom(&path, content)?;
         language_files_paths.push(path);
       } else {
         log::warn!(
-          "Custom tauri messages for {lang} are not translated.\nIf it is a valid language listed on <https://github.com/nsis-dev/nsis/tree/master/Contrib/Language%20files>, please open a Tauri feature request\n or you can provide a custom language file for it in `tauri.conf.json > bundle > windows > nsis > customLanguageFiles`"
+          "Custom tauri messages for {} are not translated.\nIf it is a valid language listed on <https://github.com/nsis-dev/nsis/tree/master/Contrib/Language%20files>, please open a Tauri feature request\n or you can provide a custom language file for it in `tauri.conf.json > bundle > windows > nsis > customLanguageFiles`",
+          language.name
         );
       }
     }
@@ -1084,62 +1086,47 @@ fn generate_estimated_size(
   Ok(size / 1024)
 }
 
-/// The name NSIS knows a language by, which is not always the name of the
-/// language in English.
-///
-/// `MUI_LANGUAGE` loads `Contrib/Language files/<name>.nlf` from the toolset and
-/// defines `LANG_<NAME>` from it, so a name the toolset does not ship is a
-/// language table that never loads and a `LANG_<NAME>` nothing defines.
-fn nsis_language_name(language: &str) -> &str {
-  // NSIS ships this language as `Farsi`, which is what its `Farsi.nsh` declares
-  // with `!insertmacro LANGFILE "Farsi" "Persian" ...`: `Farsi` is the
-  // identifier and `Persian` only the English name. The bundler accepted
-  // `Persian` before it shipped the translation under the right name, so it is
-  // kept as a deprecated alias rather than silently breaking those configs.
-  // TODO(v3): remove the `persian` alias
-  if language.eq_ignore_ascii_case("persian") {
-    log::warn!(
-      "`{language}` is not a language NSIS knows, it calls this language `Farsi`. Rename it to `Farsi` in `bundle > windows > nsis > languages`, the old name will stop working in the next major version."
-    );
-    "Farsi"
-  } else {
-    language
-  }
+static LANGUAGE_FILES: include_dir::Dir<'_> =
+  include_dir::include_dir!("$CARGO_MANIFEST_DIR/src/bundle/windows/nsis/languages");
+
+struct InstallerLanguage {
+  name: String,
+  content: Option<&'static [u8]>,
 }
 
-fn get_lang_data(lang: &str) -> Option<(String, &[u8])> {
-  let path = format!("{lang}.nsh");
-  let content: &[u8] = match lang.to_lowercase().as_str() {
-    "arabic" => include_bytes!("./languages/Arabic.nsh"),
-    "bulgarian" => include_bytes!("./languages/Bulgarian.nsh"),
-    "dutch" => include_bytes!("./languages/Dutch.nsh"),
-    "english" => include_bytes!("./languages/English.nsh"),
-    "german" => include_bytes!("./languages/German.nsh"),
-    "hebrew" => include_bytes!("./languages/Hebrew.nsh"),
-    "italian" => include_bytes!("./languages/Italian.nsh"),
-    "japanese" => include_bytes!("./languages/Japanese.nsh"),
-    "korean" => include_bytes!("./languages/Korean.nsh"),
-    "portuguesebr" => include_bytes!("./languages/PortugueseBR.nsh"),
-    "russian" => include_bytes!("./languages/Russian.nsh"),
-    "tradchinese" => include_bytes!("./languages/TradChinese.nsh"),
-    "simpchinese" => include_bytes!("./languages/SimpChinese.nsh"),
-    "french" => include_bytes!("./languages/French.nsh"),
-    "spanish" => include_bytes!("./languages/Spanish.nsh"),
-    "spanishinternational" => include_bytes!("./languages/SpanishInternational.nsh"),
-    // `persian` is kept as a deprecated alias so existing configurations keep
-    // building, see `nsis_language_name`
-    // TODO(v3): remove the `persian` alias
-    "farsi" | "persian" => include_bytes!("./languages/Farsi.nsh"),
-    "turkish" => include_bytes!("./languages/Turkish.nsh"),
-    "swedish" => include_bytes!("./languages/Swedish.nsh"),
-    "polish" => include_bytes!("./languages/Polish.nsh"),
-    "portuguese" => include_bytes!("./languages/Portuguese.nsh"),
-    "ukrainian" => include_bytes!("./languages/Ukrainian.nsh"),
-    "norwegian" => include_bytes!("./languages/Norwegian.nsh"),
-    "vietnamese" => include_bytes!("./languages/Vietnamese.nsh"),
-    _ => return None,
-  };
-  Some((path, content))
+fn installer_languages(languages: NsisLanguages) -> Vec<InstallerLanguage> {
+  let bundled_languages = LANGUAGE_FILES
+    .files()
+    .filter_map(|file| {
+      let name = file.path().file_stem()?.to_str()?;
+      Some((name.to_ascii_lowercase(), (name, file.contents())))
+    })
+    .collect::<std::collections::HashMap<_, _>>();
+
+  match languages {
+    NsisLanguages::List(languages) => languages
+      .into_iter()
+      .map(|name| InstallerLanguage {
+        content: bundled_languages
+          .get(&name.to_ascii_lowercase())
+          .map(|(_, content)| *content),
+        name,
+      })
+      .collect(),
+    NsisLanguages::All => {
+      let mut languages = bundled_languages
+        .into_values()
+        .map(|(name, content)| InstallerLanguage {
+          name: name.to_string(),
+          content: Some(content),
+        })
+        .collect::<Vec<_>>();
+      // Keep English first as the fallback when the OS language is not supported.
+      // Sort the remaining languages alphabetically.
+      languages.sort_by(|a, b| (a.name != "English", &a.name).cmp(&(b.name != "English", &b.name)));
+      languages
+    }
+  }
 }
 
 /// Recursively writes the contents of `dir` into `output_path`.
@@ -1398,39 +1385,6 @@ mod tests {
     path
   }
 
-  /// Every language the bundler ships a file for, so that the compiler reads all
-  /// of them rather than only the ones a default build configures.
-  fn all_languages() -> Vec<String> {
-    [
-      "Arabic",
-      "Bulgarian",
-      "Dutch",
-      "English",
-      "Farsi",
-      "French",
-      "German",
-      "Hebrew",
-      "Italian",
-      "Japanese",
-      "Korean",
-      "Norwegian",
-      "Portuguese",
-      "PortugueseBR",
-      "Russian",
-      "SimpChinese",
-      "Spanish",
-      "SpanishInternational",
-      "Swedish",
-      "TradChinese",
-      "Turkish",
-      "Ukrainian",
-      "Vietnamese",
-    ]
-    .iter()
-    .map(|language| language.to_string())
-    .collect()
-  }
-
   /// A one pixel, 32 bit icon: an icon directory with a single entry, a bitmap
   /// header, one opaque pixel and an empty mask. `MUI_ICON` becomes NSIS's
   /// `Icon` command, which reads the file and rejects anything that is not an
@@ -1578,7 +1532,11 @@ mod tests {
         install_mode: configuration.install_mode,
         compression: configuration.compression,
         display_language_selector: configuration.display_language_selector,
-        languages: configuration.all_languages.then(all_languages),
+        languages: if configuration.all_languages {
+          NsisLanguages::All
+        } else {
+          NsisLanguages::List(vec!["English".into()])
+        },
         start_menu_folder: optional_content.then(|| "Tauri Tests".to_string()),
         installer_hooks,
         installer_icon: all_but_uninstaller_header.then(|| image("icon.ico", ICON)),

@@ -3310,15 +3310,15 @@ impl<T: UserEvent> CefRuntime<T> {
       // same fallback the GTK4 X11 surface would get from `argv[0]`; an embedder that already
       // called `glib::set_prgname` keeps its value. Must run before `cef::initialize`, which
       // reads the program name as well.
-      if let Some(bin_name) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| {
-          exe
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-        })
-        .filter(|name| !name.is_empty())
-        && gtk::glib::prgname().is_none()
+      if gtk::glib::prgname().is_none()
+        && let Some(bin_name) = std::env::current_exe()
+          .ok()
+          .and_then(|exe| {
+            exe
+              .file_name()
+              .map(|name| name.to_string_lossy().into_owned())
+          })
+          .filter(|name| !name.is_empty())
       {
         gtk::glib::set_prgname(Some(&bin_name));
       }

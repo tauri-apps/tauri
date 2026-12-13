@@ -138,6 +138,7 @@ fn write_locked(lock: &Path, path: &Path, content: &[u8]) -> std::io::Result<()>
   let lock = std::fs::OpenOptions::new()
     .write(true)
     .create(true)
+    .truncate(false)
     .open(lock)?;
   lock.lock()?;
   write_if_changed(path, content)

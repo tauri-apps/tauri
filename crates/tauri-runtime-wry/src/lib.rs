@@ -135,7 +135,7 @@ use std::{
   sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicBool, AtomicU32, Ordering},
-    mpsc::{Sender, channel},
+    mpsc::channel,
   },
   thread::{ThreadId, current as current_thread},
 };
@@ -201,13 +201,6 @@ macro_rules! getter {
     $rx
       .recv()
       .map_err(|_| $crate::Error::FailedToReceiveMessage)
-  }};
-}
-
-macro_rules! window_getter {
-  ($self: ident, $message: expr) => {{
-    let (tx, rx) = channel();
-    getter!($self, rx, Message::Window($self.window_id, $message(tx)))
   }};
 }
 
@@ -466,6 +459,34 @@ pub enum ActiveTracingSpan {
 }
 
 pub struct WindowsStore(pub RefCell<BTreeMap<WindowId, WindowWrapper>>);
+
+struct WindowDispatchContext {
+  window: Arc<Window>,
+  window_event_listeners: WindowEventListeners,
+  #[cfg(windows)]
+  has_children: bool,
+  #[cfg(windows)]
+  focused_webview: Arc<Mutex<FocusState>>,
+  #[cfg(windows)]
+  is_window_transparent: bool,
+}
+
+impl WindowsStore {
+  fn window(&self, id: WindowId) -> Option<WindowDispatchContext> {
+    let windows = self.0.borrow();
+    let w = windows.get(&id)?;
+    Some(WindowDispatchContext {
+      window: w.inner.clone()?,
+      window_event_listeners: w.window_event_listeners.clone(),
+      #[cfg(windows)]
+      has_children: w.has_children.load(Ordering::Relaxed),
+      #[cfg(windows)]
+      focused_webview: w.focused_webview.clone(),
+      #[cfg(windows)]
+      is_window_transparent: w.is_window_transparent,
+    })
+  }
+}
 
 // Deliberately does not borrow the inner `RefCell`: formatting can happen re-entrantly
 // while the store is already borrowed (e.g. from an event loop callback),
@@ -1294,25 +1315,8 @@ pub struct SendRawDisplayHandle(pub raw_window_handle::RawDisplayHandle);
 unsafe impl Send for SendRawDisplayHandle {}
 
 pub enum WindowMessage {
-  AddEventListener(WindowEventId, Box<dyn Fn(&WindowEvent) + Send>),
-  IsFocused(Sender<bool>),
-  // Monitors are converted on the main thread: on iOS tao's `MonitorHandle`
-  // can only be queried (and dropped) there.
-  CurrentMonitor(Sender<Option<Monitor>>),
-  PrimaryMonitor(Sender<Option<Monitor>>),
-  MonitorFromPoint(Sender<Option<Monitor>>, (f64, f64)),
-  AvailableMonitors(Sender<Vec<Monitor>>),
-  SetResizable(bool),
   Close,
   Destroy,
-  SetDecorations(bool),
-  SetShadow(bool),
-  SetFullscreen(bool),
-  SetFullscreenOnMonitor(PhysicalPosition<f64>),
-  #[cfg(target_os = "macos")]
-  SetTitleBarStyle(tauri_utils::TitleBarStyle),
-  #[cfg(windows)]
-  SetBackgroundColor(Option<Color>),
 }
 
 #[derive(Debug, Clone)]
@@ -1424,6 +1428,7 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
   fn on_webview_event<F: Fn(&WebviewEvent) + Send + 'static>(&self, f: F) -> WindowEventId {
     let id = self.context.next_webview_event_id();
     let (window_id, webview_id) = (self.window_id(), self.webview_id);
+    // Always queue registration since a listener may hold the lock while adding another.
     let _ = self
       .context
       .proxy
@@ -1899,6 +1904,32 @@ impl<T: UserEvent> WryWindowDispatcher<T> {
   fn window(&self) -> Result<Arc<Window>> {
     self.window.upgrade().ok_or(Error::WindowNotFound)
   }
+
+  fn run_on_main_thread_with_window<F>(&self, f: F) -> Result<()>
+  where
+    F: FnOnce(WindowDispatchContext) + Send + 'static,
+  {
+    let id = self.window_id;
+    self
+      .context
+      .run_on_main_thread_with_event_loop(move |_, windows| {
+        if let Some(window) = windows.window(id) {
+          f(window);
+        }
+      })
+  }
+
+  fn run_on_main_thread_with_window_blocking<R, F>(&self, f: F) -> Result<R>
+  where
+    R: Send + 'static,
+    F: FnOnce(WindowDispatchContext) -> R + Send + 'static,
+  {
+    let (tx, rx) = channel();
+    self.run_on_main_thread_with_window(move |window| {
+      let _ = tx.send(f(window));
+    })?;
+    rx.recv().map_err(|_| Error::FailedToReceiveMessage)
+  }
 }
 
 impl<T: UserEvent> WindowDispatch<T> for WryWindowDispatcher<T> {
@@ -1911,10 +1942,19 @@ impl<T: UserEvent> WindowDispatch<T> for WryWindowDispatcher<T> {
 
   fn on_window_event<F: Fn(&WindowEvent) + Send + 'static>(&self, f: F) -> WindowEventId {
     let id = self.context.next_window_event_id();
-    let _ = self.context.proxy.send_event(Message::Window(
-      self.window_id,
-      WindowMessage::AddEventListener(id, Box::new(f)),
-    ));
+    let window_id = self.window_id;
+    // Always queue registration since a listener may hold the lock while adding another.
+    let _ = self
+      .context
+      .proxy
+      .send_event(Message::TaskWithEventLoop(Box::new(move |_, windows| {
+        if let Some(w) = windows.window(window_id) {
+          w.window_event_listeners
+            .lock()
+            .unwrap()
+            .insert(id, Box::new(f));
+        }
+      })));
     id
   }
 
@@ -1959,7 +1999,23 @@ impl<T: UserEvent> WindowDispatch<T> for WryWindowDispatcher<T> {
   }
 
   fn is_focused(&self) -> Result<bool> {
-    window_getter!(self, WindowMessage::IsFocused)
+    #[cfg(windows)]
+    {
+      self.run_on_main_thread_with_window_blocking(|ctx| {
+        if ctx.has_children {
+          // on multiwebview mode, get the focused state from cache,
+          // as the window might not have direct focus
+          matches!(
+            *ctx.focused_webview.lock().unwrap(),
+            FocusState::WindowFocused | FocusState::WebviewFocused { .. }
+          )
+        } else {
+          ctx.window.is_focused()
+        }
+      })
+    }
+    #[cfg(not(windows))]
+    Ok(self.window()?.is_focused())
   }
 
   /// Gets the window's current decoration state.
@@ -1995,27 +2051,47 @@ impl<T: UserEvent> WindowDispatch<T> for WryWindowDispatcher<T> {
     Ok(self.window()?.title())
   }
 
+  // TODO: see if we need to query monitor handles on main thread
+
   fn current_monitor(&self) -> Result<Option<Monitor>> {
-    window_getter!(self, WindowMessage::CurrentMonitor)
+    // Monitors are converted on the main thread: on iOS tao's `MonitorHandle`
+    // can only be queried (and dropped) there.
+    self.run_on_main_thread_with_window_blocking(move |WindowDispatchContext { window, .. }| {
+      window
+        .current_monitor()
+        .map(|m| MonitorHandleWrapper(m).into())
+    })
   }
 
   fn primary_monitor(&self) -> Result<Option<Monitor>> {
-    window_getter!(self, WindowMessage::PrimaryMonitor)
+    // Monitors are converted on the main thread: on iOS tao's `MonitorHandle`
+    // can only be queried (and dropped) there.
+    self.run_on_main_thread_with_window_blocking(move |WindowDispatchContext { window, .. }| {
+      window
+        .primary_monitor()
+        .map(|m| MonitorHandleWrapper(m).into())
+    })
   }
 
   fn monitor_from_point(&self, x: f64, y: f64) -> Result<Option<Monitor>> {
-    let (tx, rx) = channel();
-
-    let _ = self.context.send_user_message(Message::Window(
-      self.window_id,
-      WindowMessage::MonitorFromPoint(tx, (x, y)),
-    ));
-
-    rx.recv().map_err(|_| crate::Error::FailedToReceiveMessage)
+    // Monitors are converted on the main thread: on iOS tao's `MonitorHandle`
+    // can only be queried (and dropped) there.
+    self.run_on_main_thread_with_window_blocking(move |WindowDispatchContext { window, .. }| {
+      window
+        .monitor_from_point(x, y)
+        .map(|m| MonitorHandleWrapper(m).into())
+    })
   }
 
   fn available_monitors(&self) -> Result<Vec<Monitor>> {
-    window_getter!(self, WindowMessage::AvailableMonitors)
+    // Monitors are converted on the main thread: on iOS tao's `MonitorHandle`
+    // can only be queried (and dropped) there.
+    self.run_on_main_thread_with_window_blocking(move |WindowDispatchContext { window, .. }| {
+      window
+        .available_monitors()
+        .map(|m| MonitorHandleWrapper(m).into())
+        .collect()
+    })
   }
 
   fn theme(&self) -> Result<Theme> {
@@ -2112,10 +2188,23 @@ impl<T: UserEvent> WindowDispatch<T> for WryWindowDispatcher<T> {
   }
 
   fn set_resizable(&self, resizable: bool) -> Result<()> {
-    self.context.send_user_message(Message::Window(
-      self.window_id,
-      WindowMessage::SetResizable(resizable),
-    ))
+    #[cfg(windows)]
+    {
+      self.run_on_main_thread_with_window(move |WindowDispatchContext { window, .. }| {
+        window.set_resizable(resizable);
+        if !resizable {
+          undecorated_resizing::detach_resize_handler(window.hwnd());
+        } else if !window.is_decorated() {
+          undecorated_resizing::attach_resize_handler(
+            window.hwnd(),
+            window.has_undecorated_shadow(),
+          );
+        }
+      })?;
+    }
+    #[cfg(not(windows))]
+    self.window()?.set_resizable(resizable);
+    Ok(())
   }
 
   fn set_enabled(&self, enabled: bool) -> Result<()> {
@@ -2192,17 +2281,39 @@ impl<T: UserEvent> WindowDispatch<T> for WryWindowDispatcher<T> {
   }
 
   fn set_decorations(&self, decorations: bool) -> Result<()> {
-    self.context.send_user_message(Message::Window(
-      self.window_id,
-      WindowMessage::SetDecorations(decorations),
-    ))
+    #[cfg(windows)]
+    {
+      self.run_on_main_thread_with_window(move |WindowDispatchContext { window, .. }| {
+        window.set_decorations(decorations);
+        if decorations {
+          undecorated_resizing::detach_resize_handler(window.hwnd());
+        } else if window.is_resizable() {
+          undecorated_resizing::attach_resize_handler(
+            window.hwnd(),
+            window.has_undecorated_shadow(),
+          );
+        }
+      })?;
+    }
+    #[cfg(not(windows))]
+    self.window()?.set_decorations(decorations);
+    Ok(())
   }
 
   fn set_shadow(&self, enable: bool) -> Result<()> {
-    self.context.send_user_message(Message::Window(
-      self.window_id,
-      WindowMessage::SetShadow(enable),
-    ))
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+      self.run_on_main_thread_with_window(move |WindowDispatchContext { window, .. }| {
+        #[cfg(windows)]
+        {
+          window.set_undecorated_shadow(enable);
+          undecorated_resizing::update_drag_hwnd_rgn_for_undecorated(window.hwnd(), enable);
+        }
+        #[cfg(target_os = "macos")]
+        window.set_has_shadow(enable);
+      })?;
+    }
+    Ok(())
   }
 
   fn set_always_on_bottom(&self, always_on_bottom: bool) -> Result<()> {
@@ -2260,10 +2371,14 @@ impl<T: UserEvent> WindowDispatch<T> for WryWindowDispatcher<T> {
   }
 
   fn set_fullscreen_on_monitor(&self, position: PhysicalPosition<f64>) -> Result<()> {
-    self.context.send_user_message(Message::Window(
-      self.window_id,
-      WindowMessage::SetFullscreenOnMonitor(position),
-    ))
+    self.run_on_main_thread_with_window(move |WindowDispatchContext { window, .. }| {
+      // Not `Window::monitor_from_point`: on macOS and Linux (GTK) it takes logical
+      // coordinates, while callers pass physical ones (e.g. `Monitor::position`).
+      if let Some(monitor) = find_monitor_for_position(window.available_monitors(), position.into())
+      {
+        window.set_fullscreen(Some(Fullscreen::Borderless(Some(monitor))))
+      }
+    })
   }
 
   fn set_fullscreen(&self, fullscreen: bool) -> Result<()> {
@@ -2419,15 +2534,34 @@ impl<T: UserEvent> WindowDispatch<T> for WryWindowDispatcher<T> {
     Ok(())
   }
 
-  fn set_title_bar_style(&self, _style: tauri_utils::TitleBarStyle) -> Result<()> {
+  #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+  fn set_title_bar_style(&self, style: tauri_utils::TitleBarStyle) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-      self.context.send_user_message(Message::Window(
-        self.window_id,
-        WindowMessage::SetTitleBarStyle(_style),
-      ))
+      self.run_on_main_thread_with_window(move |WindowDispatchContext { window, .. }| {
+        match style {
+          TitleBarStyle::Visible => {
+            window.set_titlebar_transparent(false);
+            window.set_fullsize_content_view(true);
+          }
+          TitleBarStyle::Transparent => {
+            window.set_titlebar_transparent(true);
+            window.set_fullsize_content_view(false);
+          }
+          TitleBarStyle::Overlay => {
+            window.set_titlebar_transparent(true);
+            window.set_fullsize_content_view(true);
+          }
+          unknown => {
+            #[cfg(feature = "tracing")]
+            tracing::warn!("unknown title bar style applied: {unknown}");
+
+            #[cfg(not(feature = "tracing"))]
+            eprintln!("unknown title bar style applied: {unknown}");
+          }
+        };
+      })?;
     }
-    #[cfg(not(target_os = "macos"))]
     Ok(())
   }
 
@@ -2445,17 +2579,18 @@ impl<T: UserEvent> WindowDispatch<T> for WryWindowDispatcher<T> {
   fn set_background_color(&self, color: Option<Color>) -> Result<()> {
     #[cfg(windows)]
     {
-      self.context.send_user_message(Message::Window(
-        self.window_id,
-        WindowMessage::SetBackgroundColor(color),
-      ))
+      self.run_on_main_thread_with_window(move |ctx| {
+        let color = if ctx.is_window_transparent && color.is_none() {
+          Some(Color::default())
+        } else {
+          color
+        };
+        ctx.window.set_background_color(color.map(Into::into));
+      })?;
     }
-
     #[cfg(not(windows))]
-    {
-      self.window()?.set_background_color(color.map(Into::into));
-      Ok(())
-    }
+    self.window()?.set_background_color(color.map(Into::into));
+    Ok(())
   }
 }
 
@@ -3330,181 +3465,7 @@ fn handle_user_message<T: UserEvent>(
     Message::Task(task) => task(),
     Message::TaskWithEventLoop(task) => task(event_loop, windows),
     Message::RequestExit(_code) => panic!("cannot handle RequestExit on the main thread"),
-    Message::Window(id, window_message) => {
-      let window = windows.0.borrow().get(&id).map(|w| {
-        #[cfg(windows)]
-        let focused_webview = w.focused_webview.clone();
-        #[cfg(not(windows))]
-        let focused_webview = ();
-        #[cfg(windows)]
-        let has_children = w.has_children.load(Ordering::Relaxed);
-        #[cfg(not(windows))]
-        let has_children = ();
-        #[cfg(windows)]
-        let is_window_transparent = w.is_window_transparent;
-        #[cfg(not(windows))]
-        let is_window_transparent = ();
-        (
-          w.inner.clone(),
-          has_children,
-          w.window_event_listeners.clone(),
-          focused_webview,
-          is_window_transparent,
-        )
-      });
-      if let Some((
-        Some(window),
-        _has_children,
-        window_event_listeners,
-        _focused_webview,
-        _is_window_transparent,
-      )) = window
-      {
-        match window_message {
-          WindowMessage::AddEventListener(id, listener) => {
-            window_event_listeners.lock().unwrap().insert(id, listener);
-          }
-
-          // Getters
-          #[cfg(not(windows))]
-          WindowMessage::IsFocused(tx) => {
-            let _ = tx.send(window.is_focused());
-          }
-          #[cfg(windows)]
-          WindowMessage::IsFocused(tx) => {
-            let focused = if _has_children {
-              // on multiwebview mode, get the focused state from cache,
-              // as the window might not have direct focus
-              matches!(
-                *_focused_webview.lock().unwrap(),
-                FocusState::WindowFocused | FocusState::WebviewFocused { .. }
-              )
-            } else {
-              window.is_focused()
-            };
-            let _ = tx.send(focused);
-          }
-          WindowMessage::CurrentMonitor(tx) => {
-            let _ = tx.send(
-              window
-                .current_monitor()
-                .map(|m| MonitorHandleWrapper(m).into()),
-            );
-          }
-          WindowMessage::PrimaryMonitor(tx) => {
-            let _ = tx.send(
-              window
-                .primary_monitor()
-                .map(|m| MonitorHandleWrapper(m).into()),
-            );
-          }
-          WindowMessage::MonitorFromPoint(tx, (x, y)) => {
-            let _ = tx.send(
-              window
-                .monitor_from_point(x, y)
-                .map(|m| MonitorHandleWrapper(m).into()),
-            );
-          }
-          WindowMessage::AvailableMonitors(tx) => {
-            let _ = tx.send(
-              window
-                .available_monitors()
-                .map(|m| MonitorHandleWrapper(m).into())
-                .collect(),
-            );
-          }
-          // Setters
-          WindowMessage::SetResizable(resizable) => {
-            window.set_resizable(resizable);
-            #[cfg(windows)]
-            if !resizable {
-              undecorated_resizing::detach_resize_handler(window.hwnd());
-            } else if !window.is_decorated() {
-              undecorated_resizing::attach_resize_handler(
-                window.hwnd(),
-                window.has_undecorated_shadow(),
-              );
-            }
-          }
-          WindowMessage::Close => {
-            panic!("cannot handle `WindowMessage::Close` on the main thread")
-          }
-          WindowMessage::Destroy => {
-            panic!("cannot handle `WindowMessage::Destroy` on the main thread")
-          }
-          WindowMessage::SetDecorations(decorations) => {
-            window.set_decorations(decorations);
-            #[cfg(windows)]
-            if decorations {
-              undecorated_resizing::detach_resize_handler(window.hwnd());
-            } else if window.is_resizable() {
-              undecorated_resizing::attach_resize_handler(
-                window.hwnd(),
-                window.has_undecorated_shadow(),
-              );
-            }
-          }
-          WindowMessage::SetShadow(_enable) => {
-            #[cfg(windows)]
-            {
-              window.set_undecorated_shadow(_enable);
-              undecorated_resizing::update_drag_hwnd_rgn_for_undecorated(window.hwnd(), _enable);
-            }
-            #[cfg(target_os = "macos")]
-            window.set_has_shadow(_enable);
-          }
-          WindowMessage::SetFullscreenOnMonitor(position) => {
-            // Not `Window::monitor_from_point`: on macOS and Linux (GTK) it takes logical
-            // coordinates, while callers pass physical ones (e.g. `Monitor::position`).
-            if let Some(monitor) =
-              find_monitor_for_position(window.available_monitors(), position.into())
-            {
-              window.set_fullscreen(Some(Fullscreen::Borderless(Some(monitor))))
-            }
-          }
-          #[cfg(target_os = "macos")]
-          WindowMessage::SetTitleBarStyle(style) => {
-            match style {
-              TitleBarStyle::Visible => {
-                window.set_titlebar_transparent(false);
-                window.set_fullsize_content_view(true);
-              }
-              TitleBarStyle::Transparent => {
-                window.set_titlebar_transparent(true);
-                window.set_fullsize_content_view(false);
-              }
-              TitleBarStyle::Overlay => {
-                window.set_titlebar_transparent(true);
-                window.set_fullsize_content_view(true);
-              }
-              unknown => {
-                #[cfg(feature = "tracing")]
-                tracing::warn!("unknown title bar style applied: {unknown}");
-
-                #[cfg(not(feature = "tracing"))]
-                eprintln!("unknown title bar style applied: {unknown}");
-              }
-            };
-          }
-          WindowMessage::SetFullscreen(fullscreen) => {
-            if fullscreen {
-              window.set_fullscreen(Some(Fullscreen::Borderless(None)))
-            } else {
-              window.set_fullscreen(None)
-            }
-          }
-          #[cfg(windows)]
-          WindowMessage::SetBackgroundColor(color) => {
-            let color = if _is_window_transparent && color.is_none() {
-              Some(Color::default())
-            } else {
-              color
-            };
-            window.set_background_color(color.map(Into::into));
-          }
-        }
-      }
-    }
+    Message::Window(..) => panic!("window lifecycle messages must be queued"),
     Message::WebviewEvent(..) => { /* already handled */ }
     Message::SynthesizedWindowEvent(..) => { /* already handled */ }
 
@@ -4744,10 +4705,18 @@ You may have it installed on another user account, but it is not available for t
             sender
               .ok_or_else(windows::core::Error::empty)?
               .ContainsFullScreenElement(&mut contains_fullscreen_element)?;
-            let _ = proxy_clone.send_event(Message::Window(
-              *window_id.lock().unwrap(),
-              WindowMessage::SetFullscreen(contains_fullscreen_element.as_bool()),
-            ));
+            let id = *window_id.lock().unwrap();
+            let fullscreen = contains_fullscreen_element.as_bool();
+            let _ =
+              proxy_clone.send_event(Message::TaskWithEventLoop(Box::new(move |_, windows| {
+                if let Some(WindowDispatchContext { window, .. }) = windows.window(id) {
+                  if fullscreen {
+                    window.set_fullscreen(Some(Fullscreen::Borderless(None)))
+                  } else {
+                    window.set_fullscreen(None)
+                  }
+                }
+              })));
             Ok(())
           })),
           &mut token,

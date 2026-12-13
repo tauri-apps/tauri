@@ -1,5 +1,26 @@
 # Changelog
 
+## [3.0.0-alpha.7]
+
+### What's Changed
+
+- [``](https://www.github.com/tauri-apps/tauri/commit/undefined) Pulled latest Tauri v2.13 changes.
+
+### Dependencies
+
+- Upgraded to `tauri-utils@3.0.0-alpha.5`
+- Upgraded to `tauri-runtime@3.0.0-alpha.6`
+- Upgraded to `tauri-macros@3.0.0-alpha.5`
+- Upgraded to `tauri-build@3.0.0-alpha.5`
+
+### Breaking Changes
+
+- [`9efc08726`](https://www.github.com/tauri-apps/tauri/commit/9efc08726c128478506515b70a2111f9e363962b) ([#16743](https://www.github.com/tauri-apps/tauri/pull/16743) by [@github-actions](https://www.github.com/tauri-apps/tauri/../../github-actions)) **Breaking Change:** Gate the legacy `tauri_utils::config_v1` module behind the `config-v1` feature.
+- [`eeb754794`](https://www.github.com/tauri-apps/tauri/commit/eeb7547946e9807688822ebe49c298dca4800b2a) Removed `dynamic-acl` from default features.
+- [`248495ee2`](https://www.github.com/tauri-apps/tauri/commit/248495ee28bc9c58b4094cf86fc1102d98990631) ([#16747](https://www.github.com/tauri-apps/tauri/pull/16747) by [@github-actions](https://www.github.com/tauri-apps/tauri/../../github-actions)) Remote capabilities now use `UrlScope` for IPC authorization. URL scopes use glob matching by default, where `*` matches within one path segment and `**` matches nested paths. Enable the `url-pattern` Cargo feature to use the URLPattern standard.
+    
+    Rust callers constructing `ExecutionContext::Remote` now pass a `UrlScope`. The deprecated `RemoteUrlPattern` alias has been removed, and `tauri_utils::url::UrlPattern` requires the `url-pattern` feature.
+
 ## [3.0.0-alpha.6]
 
 ### Bug Fixes

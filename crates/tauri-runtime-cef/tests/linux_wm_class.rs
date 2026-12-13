@@ -7,18 +7,20 @@
 //! the way GTK3 did, so the runtime defaults it to the binary name; this test creates a real
 //! window through the runtime and reads the property back over X11.
 
-#![cfg(target_os = "linux")]
-
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
 use tauri_runtime::{
   RunEvent, Runtime, RuntimeHandle, RuntimeInitArgs,
   window::{PendingWindow, RawWindow, WindowBuilder},
 };
+#[cfg(target_os = "linux")]
 use tauri_runtime_cef::{Cef, CefRuntime, SandboxPolicy, WindowBuilderWrapper};
 
 /// Returns the `WM_CLASS` of the window owned by this process whose `_NET_WM_PID` matches, as
 /// its two NUL-separated fields, or `None` while no such window is mapped yet.
+#[cfg(target_os = "linux")]
 fn wm_class_of_process_window() -> Option<(String, String)> {
   unsafe {
     let xlib = x11_dl::xlib::Xlib::open().expect("X11 library");
@@ -144,6 +146,7 @@ fn wm_class_of_process_window() -> Option<(String, String)> {
 
 // CEF relaunches this very binary for its helper processes (GPU, renderer, ...), and the
 // default test harness would reject their `--type=` argument, so the test owns `main`.
+#[cfg(target_os = "linux")]
 fn main() {
   if std::env::args().any(|arg| arg.starts_with("--type=")) {
     tauri_runtime_cef::run_cef_helper_process();
@@ -152,6 +155,11 @@ fn main() {
   window_has_wm_class();
 }
 
+// The target has no test harness, so it still needs an entry point elsewhere.
+#[cfg(not(target_os = "linux"))]
+fn main() {}
+
+#[cfg(target_os = "linux")]
 fn window_has_wm_class() {
   if std::env::var_os("DISPLAY").is_none() {
     eprintln!("skipping: no X11 DISPLAY");

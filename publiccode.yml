@@ -21,7 +21,7 @@ fundedBy:
   - name: CrabNebula
     uri: 'https://crabnebula.dev'
 
-softwareVersion: '3.0.0-alpha.7'
+softwareVersion: '3.0.0-alpha.8'
 releaseDate: '2026-12-13'
 
 platforms:

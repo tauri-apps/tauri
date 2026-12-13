@@ -60,6 +60,7 @@
     ".changes/pull-v2.13-changes.md",
     ".changes/remove-macos-private-api.md",
     ".changes/remove-objc-exception-feature.md",
+    ".changes/remove-tauri-utils-acl-value.md",
     ".changes/run_on_main_thread_explicit-removed.md",
     ".changes/runtime-crate-features.md",
     ".changes/runtime-devtools-methods.md",

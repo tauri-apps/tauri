@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.0.0-alpha.8]
+
+### Dependencies
+
+- Upgraded to `tauri-utils@3.0.0-alpha.6`
+- Upgraded to `tauri-runtime@3.0.0-alpha.7`
+- Upgraded to `tauri@3.0.0-alpha.8`
+
 ## [3.0.0-alpha.7]
 
 ### What's Changed

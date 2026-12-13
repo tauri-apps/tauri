@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.0.0-alpha.6]
+
+### Breaking Changes
+
+- [`cb14e64e6`](https://www.github.com/tauri-apps/tauri/commit/cb14e64e6fc3ecbfa5a76d60fd888baa9bd055a0) ([#15484](https://www.github.com/tauri-apps/tauri/pull/15484) by [@Legend-Master](https://www.github.com/tauri-apps/tauri/../../Legend-Master)) Removed `acl::Value` in favor of `serde_json::Value`. `Scopes` and `ResolvedScope` now hosts `serde_json::Value` instead.
+
 ## [3.0.0-alpha.5]
 
 ### What's Changed

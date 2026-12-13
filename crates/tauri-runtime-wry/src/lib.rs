@@ -2300,6 +2300,7 @@ impl<T: UserEvent> WindowDispatch<T> for WryWindowDispatcher<T> {
     Ok(())
   }
 
+  #[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_variables))]
   fn set_shadow(&self, enable: bool) -> Result<()> {
     #[cfg(any(windows, target_os = "macos"))]
     {

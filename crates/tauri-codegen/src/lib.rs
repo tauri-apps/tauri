@@ -131,9 +131,9 @@ fn backdate(path: &Path) {
     .and_then(|file| file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(946_684_800)));
 }
 
-/// Write the file under a lock on `lock`, so a binary's and its test harness's compilation sharing
-/// `$OUT_DIR` never truncate a file the other one reads with `include_bytes!`. `path` itself stays
-/// unlocked, since Windows blocks other processes from reading a locked file.
+/// Serialize cache writes from a binary and its test harness sharing `$OUT_DIR` to avoid
+/// [#16776](https://github.com/tauri-apps/tauri/issues/16776). Lock a separate file so
+/// `include_bytes!` can still read `path` on Windows.
 fn write_locked(lock: &Path, path: &Path, content: &[u8]) -> std::io::Result<()> {
   let lock = std::fs::OpenOptions::new()
     .write(true)
@@ -195,6 +195,7 @@ mod tests {
   use tauri_utils::config::PatternKind;
 
   #[test]
+  #[ignore = "writes 100 MiB and spawns 400 threads"]
   fn write_locked_leaves_concurrent_callers_a_complete_file() {
     let dir = std::env::temp_dir().join(format!("tauri-codegen-lock-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

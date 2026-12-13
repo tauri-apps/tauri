@@ -72,15 +72,19 @@ fn wm_class_of_process_window() -> Option<(String, String)> {
         let (status, nitems, data) = property(xlib, display, window, class_atom);
         // `WM_CLASS` is a format 8 property, so the item count is its length in bytes.
         let len = nitems as usize;
-        if status != 0 || data.is_null() || len == 0 {
+        if status != 0 || data.is_null() {
           return None;
         }
-        let bytes = std::slice::from_raw_parts(data, len);
-        let value = String::from_utf8_lossy(bytes).replace('\0', "\u{1}");
-        let mut fields = value.split('\u{1}');
-        let instance = fields.next().unwrap_or_default().to_string();
-        let class = fields.next().unwrap_or_default().to_string();
-        Some((instance, class))
+        let class = (len > 0).then(|| {
+          let bytes = std::slice::from_raw_parts(data, len);
+          let value = String::from_utf8_lossy(bytes).replace('\0', "\u{1}");
+          let mut fields = value.split('\u{1}');
+          let instance = fields.next().unwrap_or_default().to_string();
+          let class = fields.next().unwrap_or_default().to_string();
+          (instance, class)
+        });
+        (xlib.XFree)(data as *mut _);
+        class
       }
     }
 

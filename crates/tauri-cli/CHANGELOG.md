@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.0.0-alpha.8]
+
+### Dependencies
+
+- Upgraded to `tauri-utils@3.0.0-alpha.6`
+- Upgraded to `tauri-bundler@3.0.0-alpha.7`
+
 ## [3.0.0-alpha.7]
 
 ### What's Changed

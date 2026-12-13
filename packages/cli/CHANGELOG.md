@@ -1,5 +1,11 @@
 # Changelog
 
+## [3.0.0-alpha.8]
+
+### Dependencies
+
+- Upgraded to `tauri-cli@3.0.0-alpha.8`
+
 ## [3.0.0-alpha.7]
 
 ### What's Changed

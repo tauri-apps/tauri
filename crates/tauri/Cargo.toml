@@ -77,16 +77,6 @@ specta = { version = "^2.0.0-rc.25", optional = true, default-features = false, 
 # WARNING: cookie::Cookie is re-exported so bumping this is a breaking change, documented to be done as a minor bump
 cookie = "0.18"
 
-# dev server proxy
-bytes = { version = "1", features = ["serde"] }
-reqwest = { version = "0.13", default-features = false, features = [
-  "json",
-  "stream",
-] }
-rustls = { version = "0.23", default-features = false, features = [
-  "ring",
-], optional = true }
-
 # desktop
 [target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "windows", target_os = "macos"))'.dependencies]
 muda = { version = "0.22", default-features = false, features = ["serde"] }
@@ -138,6 +128,17 @@ windows = { version = "0.62", features = [
 # mobile
 [target.'cfg(any(target_os = "android", all(target_vendor = "apple", not(target_os = "macos"))))'.dependencies]
 heck = "0.5"
+
+# dev server proxy
+bytes = { version = "1", features = ["serde"] }
+reqwest = { version = "0.13", default-features = false, features = [
+  "json",
+  "stream",
+] }
+rustls = { version = "0.23", default-features = false, features = [
+  "ring",
+], optional = true }
+
 # android
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"

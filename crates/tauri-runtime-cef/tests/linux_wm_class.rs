@@ -37,12 +37,12 @@ fn wm_class_of_process_window() -> Option<(String, String)> {
       display: *mut x11_dl::xlib::Display,
       window: u64,
       atom: u64,
-    ) -> (i32, i32, u64, *mut u8) {
+    ) -> (i32, u64, *mut u8) {
       unsafe {
-        let mut type_: u64 = 0;
-        let mut nitems: i32 = 0;
+        let mut actual_type: u64 = 0;
+        let mut actual_format: i32 = 0;
+        let mut nitems: u64 = 0;
         let mut bytes_after: u64 = 0;
-        let mut format: u64 = 0;
         let mut data: *mut u8 = std::ptr::null_mut();
         let status = (xlib.XGetWindowProperty)(
           display,
@@ -52,13 +52,13 @@ fn wm_class_of_process_window() -> Option<(String, String)> {
           1024,
           0,
           0,
-          &mut type_,
+          &mut actual_type,
+          &mut actual_format,
           &mut nitems,
           &mut bytes_after,
-          &mut format,
           &mut data,
         );
-        (status, nitems, bytes_after, data)
+        (status, nitems, data)
       }
     }
 
@@ -69,11 +69,10 @@ fn wm_class_of_process_window() -> Option<(String, String)> {
       class_atom: u64,
     ) -> Option<(String, String)> {
       unsafe {
-        let (status, nitems, bytes_after, data) = property(xlib, display, window, class_atom);
-        // x11-dl's `XGetWindowProperty` splits the item count across two out-parameters; the
-        // property's byte length is their sum (verified against `xprop`).
-        let len = nitems.max(0) as usize + bytes_after as usize;
-        if status != 0 || data.is_null() || len <= 1 {
+        let (status, nitems, data) = property(xlib, display, window, class_atom);
+        // `WM_CLASS` is a format 8 property, so the item count is its length in bytes.
+        let len = nitems as usize;
+        if status != 0 || data.is_null() || len == 0 {
           return None;
         }
         let bytes = std::slice::from_raw_parts(data, len);
@@ -93,8 +92,7 @@ fn wm_class_of_process_window() -> Option<(String, String)> {
       class_atom: u64,
     ) -> Option<(String, String)> {
       unsafe {
-        let (pid_status, pid_nitems, _pid_after, pid_data) =
-          property(xlib, display, window, pid_atom);
+        let (pid_status, pid_nitems, pid_data) = property(xlib, display, window, pid_atom);
         if pid_status == 0
           && pid_nitems >= 1
           && !pid_data.is_null()

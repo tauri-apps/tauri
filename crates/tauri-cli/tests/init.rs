@@ -11,7 +11,7 @@ fn init_non_interactive_works() {
   let temp_dir = tempfile::tempdir().unwrap();
   let dir = temp_dir.path();
 
-  let cargo_tauri = PathBuf::from(std::env::var_os("CARGO_BIN_EXE_cargo-tauri").unwrap());
+  let cargo_tauri = PathBuf::from(env!("CARGO_BIN_EXE_cargo-tauri"));
 
   assert!(
     cargo_tauri.exists(),

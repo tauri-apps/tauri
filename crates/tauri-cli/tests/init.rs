@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 use std::fs;
+use std::path::PathBuf;
 use std::process::Command;
 
 #[test]
@@ -10,20 +11,11 @@ fn init_non_interactive_works() {
   let temp_dir = tempfile::tempdir().unwrap();
   let dir = temp_dir.path();
 
-  // Determine the path to the cargo-tauri binary.
-  // The test binary is in target/debug/deps/, so we navigate up to target/debug/
-  let current_exe = std::env::current_exe().unwrap();
-  let target_debug = current_exe.parent().unwrap().parent().unwrap();
-  let cargo_tauri = if cfg!(windows) {
-    target_debug.join("cargo-tauri.exe")
-  } else {
-    target_debug.join("cargo-tauri")
-  };
+  let cargo_tauri = PathBuf::from(std::env::var_os("CARGO_BIN_EXE_cargo-tauri").unwrap());
 
   assert!(
     cargo_tauri.exists(),
-    "cargo-tauri binary not found at {:?}",
-    cargo_tauri
+    "cargo-tauri binary not found at {cargo_tauri:?}",
   );
 
   // Run `init` without --force or --ci; since stdin is not a terminal in tests,

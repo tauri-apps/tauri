@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 #[test]
@@ -10,15 +11,9 @@ fn init_non_interactive_works() {
   let temp_dir = tempfile::tempdir().unwrap();
   let dir = temp_dir.path();
 
-  // Determine the path to the cargo-tauri binary.
-  // The test binary is in target/debug/deps/, so we navigate up to target/debug/
-  let current_exe = std::env::current_exe().unwrap();
-  let target_debug = current_exe.parent().unwrap().parent().unwrap();
-  let cargo_tauri = if cfg!(windows) {
-    target_debug.join("cargo-tauri.exe")
-  } else {
-    target_debug.join("cargo-tauri")
-  };
+  // Cargo passes the path of the built binary to integration tests, so the test
+  // does not depend on the layout of the target directory.
+  let cargo_tauri = Path::new(env!("CARGO_BIN_EXE_cargo-tauri"));
 
   assert!(
     cargo_tauri.exists(),
@@ -28,7 +23,7 @@ fn init_non_interactive_works() {
 
   // Run `init` without --force or --ci; since stdin is not a terminal in tests,
   // it should automatically skip prompts and use defaults.
-  let output = Command::new(&cargo_tauri)
+  let output = Command::new(cargo_tauri)
     .arg("init")
     .arg("--app-name")
     .arg("testapp")

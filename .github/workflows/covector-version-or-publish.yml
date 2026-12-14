@@ -29,6 +29,11 @@ jobs:
             echo "publish=true" >> "$GITHUB_OUTPUT"
           fi
 
+  check-minor-versions:
+    needs: check-publish
+    if: needs.check-publish.outputs.publish == 'true'
+    uses: ./.github/workflows/check-minor-versions.yml
+
   # covector audits again in its prepublish step, but only after every test job above finished;
   # this fails the run within minutes instead.
   audit:
@@ -127,6 +132,7 @@ jobs:
       commandRan: ${{ steps.covector.outputs.commandRan }}
       successfulPublish: ${{ steps.covector.outputs.successfulPublish }}
     needs:
+      - check-minor-versions
       - audit
       - run-integration-tests
       - test-api-e2e

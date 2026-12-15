@@ -25,7 +25,6 @@ use std::{
   io::Cursor,
   path::{Path, PathBuf},
   process::{Command, exit},
-  sync::OnceLock,
   thread::sleep,
   time::Duration,
 };
@@ -377,12 +376,8 @@ fn set_application_id_suffix_in_single_line_block(
   suffix: Option<&str>,
   closing_indentation: &str,
 ) -> String {
-  static APPLICATION_ID_SUFFIX_STATEMENT_RE: OnceLock<regex::Regex> = OnceLock::new();
-
-  let application_id_suffix_statement_re = APPLICATION_ID_SUFFIX_STATEMENT_RE.get_or_init(|| {
-    regex::Regex::new(r#"^applicationIdSuffix\s*="#)
-      .expect("valid applicationIdSuffix statement regex")
-  });
+  let application_id_suffix_statement_re = regex::Regex::new(r#"^applicationIdSuffix\s*="#)
+    .expect("valid applicationIdSuffix statement regex");
 
   let statements = split_kotlin_statements(&debug_block[1..]);
   let has_application_id_suffix = statements

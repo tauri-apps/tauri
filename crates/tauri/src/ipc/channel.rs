@@ -39,7 +39,11 @@ const MAX_JSON_DIRECT_EXECUTE_THRESHOLD: usize = 65536;
 // On WKWebView and WebKitGTK, arrays of objects become faster through fetch close to this size
 #[cfg(not(any(target_os = "android", windows)))]
 const MAX_JSON_DIRECT_EXECUTE_THRESHOLD: usize = 8192;
+// Eval of raw bytes stays faster than fetch up to this size on Android System WebView and WebView2
+#[cfg(any(target_os = "android", windows))]
+const MAX_RAW_DIRECT_EXECUTE_THRESHOLD: usize = 16384;
 // 1024 byte payload runs  roughly 30% faster through eval than through fetch on macOS
+#[cfg(not(any(target_os = "android", windows)))]
 const MAX_RAW_DIRECT_EXECUTE_THRESHOLD: usize = 1024;
 
 static CHANNEL_COUNTER: AtomicU32 = AtomicU32::new(0);

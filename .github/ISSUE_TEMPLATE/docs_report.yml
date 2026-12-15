@@ -11,9 +11,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        This form is for documentation maintained in this repository (Rust API docs, JS API docs, crate READMEs, and repo docs) or related plugins.
+        This form is for documentation maintained in this repository (Rust API docs, JS API docs, crate READMEs, and repo docs).
         For website guides and general documentation on [v2.tauri.app](https://v2.tauri.app/), please open an issue in [tauri-apps/tauri-docs](https://github.com/tauri-apps/tauri-docs/issues).
-        For official plugin documentation issues, you can also open an issue in [tauri-apps/plugins-workspace](https://github.com/tauri-apps/plugins-workspace/issues).
+        For issues in the API docs of an official plugin, you can open an issue in [tauri-apps/plugins-workspace](https://github.com/tauri-apps/plugins-workspace/issues).
 
   - type: dropdown
     id: area
@@ -24,7 +24,6 @@ body:
         - Rust API docs (docs.rs / rustdoc)
         - JS API docs (@tauri-apps/api)
         - Crate README or repository docs
-        - Plugin docs
         - Other
     validations:
       required: true

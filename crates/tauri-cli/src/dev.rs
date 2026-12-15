@@ -99,9 +99,10 @@ impl BeforeDev {
     }
     #[cfg(windows)]
     {
-      let powershell_path = std::env::var("SYSTEMROOT").map_or_else(
-        |_| "powershell.exe".to_string(),
-        |p| format!("{p}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+      use std::path::Path;
+      let powershell_path = std::env::var_os("SYSTEMROOT").map_or_else(
+        || "powershell.exe".into(),
+        |p| Path::new(&p).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
       );
       let _ = Command::new(powershell_path)
       .arg("-NoProfile")

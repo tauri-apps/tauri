@@ -328,12 +328,9 @@ fn set_application_id_suffix_in_block(
     );
   }
 
-  static APPLICATION_ID_SUFFIX_RE: OnceLock<regex::Regex> = OnceLock::new();
-
-  let application_id_suffix_re = APPLICATION_ID_SUFFIX_RE.get_or_init(|| {
+  let application_id_suffix_re =
     regex::Regex::new(r#"(?m)^[ \t]*applicationIdSuffix\s*=.*(?:\r?\n)?"#)
-      .expect("valid applicationIdSuffix regex")
-  });
+      .expect("valid applicationIdSuffix regex");
 
   if let Some(application_id_suffix_match) = application_id_suffix_re.find(debug_block) {
     let mut updated_debug_block = String::with_capacity(debug_block.len());

@@ -1791,11 +1791,24 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
     self
       .context
       .run_on_main_thread_with_event_loop_blocking(move |_, windows| {
-        let mut windows = windows.0.borrow_mut();
-        let new_parent = windows
-          .get(&new_parent_window_id)
-          .ok_or(Error::FailedToSendMessage)?;
-        let new_parent_window = new_parent.inner.clone().ok_or(Error::FailedToSendMessage)?;
+        // Read what the native call needs, then release the store borrow before making it:
+        // reparenting can dispatch window messages whose handlers borrow the store again.
+        let (new_parent_window, webview) = {
+          let windows = windows.0.borrow();
+          let new_parent = windows
+            .get(&new_parent_window_id)
+            .ok_or(Error::FailedToSendMessage)?;
+          let new_parent_window = new_parent.inner.clone().ok_or(Error::FailedToSendMessage)?;
+          let webview = windows
+            .get(&window_id_before_reparent)
+            .ok_or(Error::FailedToSendMessage)?
+            .webviews
+            .iter()
+            .find(|webview| webview.id == webview_id)
+            .map(|webview| webview.inner.clone())
+            .ok_or(Error::FailedToSendMessage)?;
+          (new_parent_window, webview)
+        };
         #[cfg(any(
           target_os = "linux",
           target_os = "dragonfly",
@@ -1803,25 +1816,19 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
           target_os = "netbsd",
           target_os = "openbsd"
         ))]
-        let new_parent_gtk_fixed = new_parent.gtk_fixed.clone();
-
-        let webviews = &mut windows
-          .get_mut(&window_id_before_reparent)
-          .ok_or(Error::FailedToSendMessage)?
-          .webviews;
-        let index = webviews
-          .iter()
-          .position(|webview| webview.id == webview_id)
-          .ok_or(Error::FailedToSendMessage)?;
-        let webview = &webviews[index];
+        let new_parent_gtk_fixed = windows
+          .0
+          .borrow()
+          .get(&new_parent_window_id)
+          .and_then(|new_parent| new_parent.gtk_fixed.clone());
 
         #[cfg(target_os = "macos")]
         let reparent_result = {
           use wry::WebViewExtMacOS;
-          webview.inner.reparent(new_parent_window.ns_window() as _)
+          webview.reparent(new_parent_window.ns_window() as _)
         };
         #[cfg(windows)]
-        let reparent_result = { webview.inner.reparent(new_parent_window.hwnd()) };
+        let reparent_result = { webview.reparent(new_parent_window.hwnd()) };
 
         #[cfg(any(
           target_os = "linux",
@@ -1832,9 +1839,9 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
         ))]
         let reparent_result = {
           if let Some(fixed) = &new_parent_gtk_fixed {
-            webview.inner.reparent(fixed)
+            webview.reparent(fixed)
           } else if let Some(container) = new_parent_window.default_vbox() {
-            webview.inner.reparent(container)
+            webview.reparent(container)
           } else {
             Err(wry::Error::MessageSender)
           }
@@ -1843,6 +1850,20 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
           log::error!("failed to reparent webview: {e}");
           Error::FailedToSendMessage
         })?;
+        drop(webview);
+
+        let mut windows = windows.0.borrow_mut();
+        if !windows.contains_key(&new_parent_window_id) {
+          return Err(Error::FailedToSendMessage);
+        }
+        let webviews = &mut windows
+          .get_mut(&window_id_before_reparent)
+          .ok_or(Error::FailedToSendMessage)?
+          .webviews;
+        let index = webviews
+          .iter()
+          .position(|webview| webview.id == webview_id)
+          .ok_or(Error::FailedToSendMessage)?;
         let webview = webviews.remove(index);
         windows
           .get_mut(&new_parent_window_id)
@@ -3944,16 +3965,27 @@ fn handle_event_loop<T: UserEvent>(
         match event {
           #[cfg(windows)]
           TaoWindowEvent::ThemeChanged(theme) => {
-            if let Some(window) = windows.0.borrow().get(&window_id) {
-              for webview in &window.webviews {
-                let theme = match theme {
-                  TaoTheme::Dark => wry::Theme::Dark,
-                  TaoTheme::Light => wry::Theme::Light,
-                  _ => wry::Theme::Light,
-                };
-                if let Err(e) = webview.set_theme(theme) {
-                  log::error!("failed to set theme: {e}");
-                }
+            // collect the webviews first so the store is not borrowed while WebView2 runs
+            let webviews = windows
+              .0
+              .borrow()
+              .get(&window_id)
+              .map(|window| {
+                window
+                  .webviews
+                  .iter()
+                  .map(|webview| webview.inner.clone())
+                  .collect::<Vec<_>>()
+              })
+              .unwrap_or_default();
+            for webview in webviews {
+              let theme = match theme {
+                TaoTheme::Dark => wry::Theme::Dark,
+                TaoTheme::Light => wry::Theme::Light,
+                _ => wry::Theme::Light,
+              };
+              if let Err(e) = webview.set_theme(theme) {
+                log::error!("failed to set theme: {e}");
               }
             }
           }
@@ -3961,8 +3993,7 @@ fn handle_event_loop<T: UserEvent>(
             on_close_requested(callback, window_id, windows);
           }
           TaoWindowEvent::Destroyed => {
-            let removed = windows.0.borrow_mut().remove(&window_id).is_some();
-            if removed {
+            if remove_window(windows, window_id) {
               let is_empty = windows.0.borrow().is_empty();
               if is_empty {
                 let (tx, rx) = channel();
@@ -4092,9 +4123,24 @@ fn on_close_requested<'a, T: UserEvent>(
 }
 
 fn on_window_close(window_id: WindowId, windows: &WindowsStore) {
-  if let Some(window_wrapper) = windows.0.borrow_mut().get_mut(&window_id) {
-    window_wrapper.inner = None;
-  }
+  // Take the window out under the borrow and drop it once the borrow has ended:
+  // destroying the native window can run code that borrows the store again.
+  let window = windows
+    .0
+    .borrow_mut()
+    .get_mut(&window_id)
+    .and_then(|window_wrapper| window_wrapper.inner.take());
+  drop(window);
+}
+
+/// Removes a window from the store and returns whether it was there.
+///
+/// The removed [`WindowWrapper`] is dropped after the store borrow has ended.
+/// Dropping it closes its webviews (on Windows, `ICoreWebView2Controller::Close`
+/// dispatches pending window messages), and code run from there may borrow the store again.
+fn remove_window(windows: &WindowsStore, window_id: WindowId) -> bool {
+  let removed = windows.0.borrow_mut().remove(&window_id);
+  removed.is_some()
 }
 
 fn parse_proxy_url(url: &Url) -> Result<ProxyConfig> {
@@ -5229,5 +5275,81 @@ fn add_focus_change_listeners<T: UserEvent>(
     log::error!(
       "Failed to attach WebView2 `add_LostFocus` handler, `WindowEvent::Focused` will not be sent: {error}"
     );
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use std::cell::Cell;
+
+  thread_local! {
+    static STORE: RefCell<Option<Rc<WindowsStore>>> = const { RefCell::new(None) };
+    static STORE_FREE_ON_DROP: Cell<Option<bool>> = const { Cell::new(None) };
+  }
+
+  /// Records whether the windows store could be mutably borrowed when the window owning it was dropped.
+  struct StoreProbe;
+
+  impl Drop for StoreProbe {
+    fn drop(&mut self) {
+      let free = STORE.with(|store| {
+        store
+          .borrow()
+          .as_ref()
+          .map(|store| store.0.try_borrow_mut().is_ok())
+      });
+      STORE_FREE_ON_DROP.with(|result| result.set(free));
+    }
+  }
+
+  fn window_with_probe(label: &str) -> WindowWrapper {
+    let window_event_listeners = WindowEventListeners::default();
+    let probe = StoreProbe;
+    window_event_listeners.lock().unwrap().insert(
+      0,
+      Box::new(move |_| {
+        let _ = &probe;
+      }),
+    );
+    WindowWrapper {
+      label: label.into(),
+      inner: None,
+      has_children: AtomicBool::new(false),
+      webviews: Vec::new(),
+      window_event_listeners,
+      #[cfg(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+      ))]
+      gtk_fixed: None,
+      #[cfg(windows)]
+      is_window_transparent: false,
+      #[cfg(windows)]
+      focused_webview: Arc::new(Mutex::new(FocusState::WindowFocused)),
+    }
+  }
+
+  #[test]
+  fn remove_window_drops_the_window_after_releasing_the_store() {
+    let windows = Rc::new(WindowsStore(RefCell::new(BTreeMap::new())));
+    let id = WindowId::from(1);
+    windows.0.borrow_mut().insert(id, window_with_probe("main"));
+    STORE.with(|store| *store.borrow_mut() = Some(windows.clone()));
+    STORE_FREE_ON_DROP.with(|result| result.set(None));
+
+    assert!(remove_window(&windows, id));
+    assert_eq!(
+      STORE_FREE_ON_DROP.with(Cell::get),
+      Some(true),
+      "the removed window must be dropped after the store borrow ends"
+    );
+    assert!(windows.0.borrow().is_empty());
+    assert!(!remove_window(&windows, id));
+
+    STORE.with(|store| store.borrow_mut().take());
   }
 }

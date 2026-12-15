@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 use regex::Regex;
-use std::{collections::BTreeSet, path::Path, process::Command, sync::OnceLock};
+use std::{collections::BTreeSet, path::Path, process::Command};
 use x509_certificate::certificate::X509Certificate;
 
 use crate::{Error, Result};
@@ -33,7 +33,11 @@ pub struct Team {
 }
 
 impl Team {
-  fn from_x509(cert_prefix: &'static str, cert: X509Certificate) -> Result<Self> {
+  fn from_x509(
+    cert_prefix: &'static str,
+    cert: X509Certificate,
+    apple_dev_re: &Regex,
+  ) -> Result<Self> {
     let common_name = cert
       .subject_common_name()
       .ok_or(Error::CertificateMissingCommonName)?;
@@ -51,14 +55,13 @@ impl Team {
       println!(
         "found cert {common_name:?} but failed to get organization; falling back to displaying common name"
       );
-      static APPLE_DEV: OnceLock<Regex> = OnceLock::new();
-      APPLE_DEV.get_or_init(|| Regex::new(r"(?:Apple|iPhone) Develop\w+: (.*) \(.+\)").unwrap())
-                .captures(&common_name)
-                .map(|caps| caps[1].to_owned())
-                .unwrap_or_else(|| {
-                    println!("regex failed to capture nice part of name in cert {common_name:?}; falling back to displaying full name");
-                    common_name.clone()
-                })
+      apple_dev_re
+        .captures(&common_name)
+        .map(|caps| caps[1].to_owned())
+        .unwrap_or_else(|| {
+          println!("regex failed to capture nice part of name in cert {common_name:?}; falling back to displaying full name");
+          common_name.clone()
+        })
     };
 
     let id = cert
@@ -84,6 +87,7 @@ impl Team {
 }
 
 pub fn list(keychain_path: &Path) -> Result<Vec<Team>> {
+  let apple_dev_re = Regex::new(r"(?:Apple|iPhone) Develop\w+: (.*) \(.+\)").unwrap();
   let certs = {
     let mut certs = Vec::new();
     for cert_prefix in [
@@ -108,7 +112,7 @@ pub fn list(keychain_path: &Path) -> Result<Vec<Team>> {
     certs
       .into_iter()
       .flat_map(|(cert_prefix, cert)| {
-        Team::from_x509(cert_prefix, cert).map_err(|err| {
+        Team::from_x509(cert_prefix, cert, &apple_dev_re).map_err(|err| {
           log::error!("{err}");
           err
         })

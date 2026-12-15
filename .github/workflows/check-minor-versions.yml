@@ -1,0 +1,23 @@
+# Copyright 2019-2024 Tauri Programme within The Commons Conservancy
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
+
+name: Check minor versions
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled]
+  workflow_dispatch:
+  # run before publishing, see covector-version-or-publish.yml
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check-minor-versions:
+    if: contains(github.event.pull_request.labels.*.name, 'version updates')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: node .scripts/ci/check-minor-versions.js

@@ -55,14 +55,13 @@ impl BeforeDev {
   /// Spawn `command` as the `beforeDevCommand` process, publish it in the
   /// global slot, and wire up everything that must reach it afterwards:
   /// the waiter thread and the Ctrl+C handler.
-  fn start(command: &mut Command) -> std::io::Result<&'static Self> {
-    let child = SharedChild::spawn(command)?;
+  fn start(mut command: Command) -> std::io::Result<&'static Self> {
+    let child = SharedChild::spawn(&mut command)?;
     let before_dev = BEFORE_DEV.get_or_init(|| Self {
       child,
       killed: AtomicBool::new(false),
     });
 
-    before_dev.spawn_waiter();
     before_dev.install_ctrlc_handler();
 
     Ok(before_dev)
@@ -71,17 +70,15 @@ impl BeforeDev {
   /// Watch the process from a background thread: if it exits on its own with
   /// a non-zero status - i.e. not because [`Self::kill`] tore it down - fail
   /// the dev session with its exit code.
-  fn spawn_waiter(&'static self) {
-    std::thread::spawn(move || {
-      let status = self
-        .child
-        .wait()
-        .expect("failed to wait on \"beforeDevCommand\"");
-      if !(status.success() || self.killed.load(Ordering::SeqCst)) {
-        log::error!("The \"beforeDevCommand\" terminated with a non-zero status code.");
-        exit(status.code().unwrap_or(1));
-      }
-    });
+  fn wait(&'static self) {
+    let status = self
+      .child
+      .wait()
+      .expect("failed to wait on \"beforeDevCommand\"");
+    if !(status.success() || self.killed.load(Ordering::SeqCst)) {
+      log::error!("The \"beforeDevCommand\" terminated with a non-zero status code.");
+      exit(status.code().unwrap_or(1));
+    }
   }
 
   /// Tear the process tree down on Ctrl+C, then exit like a terminated process.
@@ -304,13 +301,15 @@ pub fn setup(
         command.stdout(os_pipe::dup_stdout().unwrap());
         command.stderr(os_pipe::dup_stderr().unwrap());
 
-        BeforeDev::start(&mut command).map_err(|error| Error::CommandFailed {
-          command: format!(
-            "`{before_dev}` with `{}`",
-            if cfg!(windows) { "cmd /S /C" } else { "sh -c" }
-          ),
-          error,
-        })?;
+        BeforeDev::start(command)
+          .map_err(|error| Error::CommandFailed {
+            command: format!(
+              "`{before_dev}` with `{}`",
+              if cfg!(windows) { "cmd /S /C" } else { "sh -c" }
+            ),
+            error,
+          })?
+          .wait();
       }
     }
   }

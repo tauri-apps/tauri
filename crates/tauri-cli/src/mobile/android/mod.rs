@@ -270,11 +270,9 @@ fn sync_debug_application_id_suffix(
 }
 
 fn set_debug_application_id_suffix(build_gradle: &str, suffix: Option<&str>) -> Option<String> {
-  static BUILD_TYPES_RE: OnceLock<regex::Regex> = OnceLock::new();
   static DEBUG_BUILD_TYPE_RE: OnceLock<regex::Regex> = OnceLock::new();
 
-  let build_types_re = BUILD_TYPES_RE
-    .get_or_init(|| regex::Regex::new(r#"\bbuildTypes\s*\{"#).expect("valid build types regex"));
+  let build_types_re = regex::Regex::new(r#"\bbuildTypes\s*\{"#).expect("valid build types regex");
   let debug_build_type_re = DEBUG_BUILD_TYPE_RE.get_or_init(|| {
     regex::Regex::new(r#"(?m)(?:\bgetByName\(\s*"debug"\s*\)|\bdebug\b)\s*\{"#)
       .expect("valid debug build type regex")

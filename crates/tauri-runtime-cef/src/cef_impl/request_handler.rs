@@ -12,7 +12,7 @@ use cef::{rc::*, *};
 use dioxus_debug_cell::RefCell;
 use http::{
   HeaderMap, HeaderName, HeaderValue,
-  header::{CONTENT_SECURITY_POLICY, CONTENT_TYPE, ORIGIN},
+  header::{CONTENT_RANGE, CONTENT_SECURITY_POLICY, CONTENT_TYPE, ORIGIN},
 };
 use tauri_runtime::{
   UserEvent,
@@ -421,6 +421,35 @@ wrap_with_args! {
       }
     }
 
+    /// CEF serves a `Range` request itself: after `process_request` it skips to the first
+    /// requested byte and fails the request with `ERR_REQUEST_RANGE_NOT_SATISFIABLE` unless
+    /// exactly that many bytes are reported skipped. See `skip_body` for partial bodies.
+    fn skip(
+      &self,
+      bytes_to_skip: i64,
+      bytes_skipped: Option<&mut i64>,
+      _callback: Option<&mut ResourceSkipCallback>,
+    ) -> ::std::os::raw::c_int {
+      let Some(bytes_skipped) = bytes_skipped else {
+        return 0;
+      };
+      let skipped = self
+        .response
+        .borrow_mut()
+        .as_mut()
+        .and_then(|response| skip_body(response, bytes_to_skip));
+      match skipped {
+        Some(count) => {
+          *bytes_skipped = count;
+          1
+        }
+        None => {
+          *bytes_skipped = sys::cef_errorcode_t::ERR_REQUEST_RANGE_NOT_SATISFIABLE as i64;
+          0
+        }
+      }
+    }
+
     fn read(
       &self,
       data_out: *mut u8,
@@ -486,7 +515,7 @@ wrap_with_args! {
       response.set_mime_type(Some(&mime_type.into()));
 
       if let Some(length) = response_length {
-        *length = -1;
+        *length = body_length(response_data);
       }
 
       if let Some(redirect_url) = redirect_url {
@@ -587,6 +616,48 @@ impl<T> ThreadSafe<T> {
 unsafe impl<T> Send for ThreadSafe<T> {}
 unsafe impl<T> Sync for ThreadSafe<T> {}
 
+/// Skips `bytes_to_skip` bytes of the resource and returns that count, or `None` when the
+/// body does not reach that far.
+///
+/// The app's protocol handler also sees the `Range` header and may already answer with the
+/// partial body (`206` with `Content-Range: bytes <start>-<end>/<total>`, as
+/// `examples/streaming` does). That body begins at `<start>`, so only the bytes between
+/// `<start>` and the requested offset are dropped.
+fn skip_body(response: &mut http::Response<Cursor<Vec<u8>>>, bytes_to_skip: i64) -> Option<i64> {
+  // CEF only asks for a positive count, and reads `1` with zero bytes skipped as "pending".
+  let offset = u64::try_from(bytes_to_skip)
+    .ok()
+    .filter(|&offset| offset > 0)?;
+  let body_start = content_range_start(response.headers()).unwrap_or(0);
+  let body = response.body_mut();
+  let position = body
+    .position()
+    .checked_add(offset.checked_sub(body_start)?)?;
+  if position > body.get_ref().len() as u64 {
+    return None;
+  }
+  body.set_position(position);
+  Some(bytes_to_skip)
+}
+
+/// The first byte of `Content-Range: bytes <start>-<end>/<total>`.
+fn content_range_start(headers: &HeaderMap) -> Option<u64> {
+  let value = headers.get(CONTENT_RANGE)?.to_str().ok()?;
+  let (start, _) = value.trim().strip_prefix("bytes ")?.split_once('-')?;
+  start.trim().parse().ok()
+}
+
+/// The bytes `read` will deliver. An empty body reports an unknown length so the app's
+/// `Content-Length` header stands, which keeps HEAD responses intact.
+fn body_length(response: &http::Response<Cursor<Vec<u8>>>) -> i64 {
+  let body = response.body();
+  let len = body.get_ref().len() as u64;
+  if len == 0 {
+    return -1;
+  }
+  i64::try_from(len.saturating_sub(body.position())).unwrap_or(-1)
+}
+
 fn read_request_body(request: &mut Request) -> Vec<u8> {
   let mut body = Vec::new();
 
@@ -685,5 +756,83 @@ mod termination_tests {
     ] {
       assert_eq!(termination_reason(status), expected);
     }
+  }
+}
+
+#[cfg(test)]
+mod range_tests {
+  use super::*;
+
+  fn resource(content_range: Option<&str>, len: usize) -> http::Response<Cursor<Vec<u8>>> {
+    let mut builder = http::Response::builder();
+    if let Some(content_range) = content_range {
+      builder = builder.status(206).header(CONTENT_RANGE, content_range);
+    }
+    builder
+      .body(Cursor::new((0..len).map(|i| i as u8).collect()))
+      .unwrap()
+  }
+
+  #[test]
+  fn skips_into_a_whole_resource() {
+    let mut response = resource(None, 20);
+    assert_eq!(body_length(&response), 20);
+    assert_eq!(skip_body(&mut response, 5), Some(5));
+    assert_eq!(body_length(&response), 15);
+    let mut rest = Vec::new();
+    response.body_mut().read_to_end(&mut rest).unwrap();
+    assert_eq!(rest[0], 5);
+  }
+
+  #[test]
+  fn skips_to_the_end_but_not_past_it() {
+    let mut response = resource(None, 20);
+    assert_eq!(skip_body(&mut response, 21), None);
+    assert_eq!(response.body().position(), 0);
+    assert_eq!(skip_body(&mut response, 20), Some(20));
+    assert_eq!(body_length(&response), 0);
+  }
+
+  #[test]
+  fn partial_body_starts_at_its_content_range() {
+    let mut response = resource(Some("bytes 1000-1999/5000"), 1000);
+    assert_eq!(skip_body(&mut response, 1000), Some(1000));
+    assert_eq!(response.body().position(), 0);
+    assert_eq!(body_length(&response), 1000);
+
+    let mut response = resource(Some("bytes 1000-1999/5000"), 1000);
+    assert_eq!(skip_body(&mut response, 1300), Some(1300));
+    assert_eq!(response.body().position(), 300);
+    assert_eq!(body_length(&response), 700);
+  }
+
+  #[test]
+  fn rejects_offsets_outside_a_partial_body() {
+    let mut response = resource(Some("bytes 1000-1999/5000"), 1000);
+    assert_eq!(skip_body(&mut response, 999), None);
+    assert_eq!(skip_body(&mut response, 2001), None);
+    assert_eq!(response.body().position(), 0);
+  }
+
+  #[test]
+  fn rejects_counts_cef_never_asks_for() {
+    let mut response = resource(None, 20);
+    assert_eq!(skip_body(&mut response, 0), None);
+    assert_eq!(skip_body(&mut response, -1), None);
+  }
+
+  #[test]
+  fn skips_after_a_partial_read() {
+    let mut response = resource(None, 20);
+    let mut head = [0; 4];
+    response.body_mut().read_exact(&mut head).unwrap();
+    assert_eq!(skip_body(&mut response, 6), Some(6));
+    assert_eq!(response.body().position(), 10);
+    assert_eq!(body_length(&response), 10);
+  }
+
+  #[test]
+  fn empty_body_keeps_an_unknown_length() {
+    assert_eq!(body_length(&resource(None, 0)), -1);
   }
 }

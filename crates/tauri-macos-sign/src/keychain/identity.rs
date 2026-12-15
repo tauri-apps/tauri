@@ -81,8 +81,8 @@ impl Team {
     })
   }
 
-  pub fn certificate_name(&self) -> String {
-    self.certificate_name.clone()
+  pub fn certificate_name(&self) -> &str {
+    &self.certificate_name
   }
 }
 

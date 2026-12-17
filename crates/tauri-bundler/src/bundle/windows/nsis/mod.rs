@@ -1312,19 +1312,16 @@ mod tests {
     ]
   }
 
-  /// Writes the template the bundler ships with the `!pragma`s that turn a
-  /// reference to a variable that was never declared (warning 6000) and a
-  /// variable nothing reads or writes (warning 6001) into errors, and returns it
-  /// as a custom template. NSIS prints the name instead of a value for the first
-  /// one, so without this the installer ships a broken string.
-  fn template_with_fatal_warnings(dir: &Path) -> PathBuf {
+  /// Writes `template` with the `!pragma`s that turn a reference to a variable
+  /// that was never declared (warning 6000) and a variable nothing reads or
+  /// writes (warning 6001) into errors, and returns it as a custom template.
+  /// NSIS prints the name instead of a value for the first one, so without this
+  /// the installer ships a broken string.
+  fn template_with_fatal_warnings(dir: &Path, template: &str) -> PathBuf {
     let path = dir.join("template.nsi");
     fs::write(
       &path,
-      format!(
-        "!pragma warning error 6000\n!pragma warning error 6001\n{}",
-        include_str!("./installer.nsi")
-      ),
+      format!("!pragma warning error 6000\n!pragma warning error 6001\n{template}"),
     )
     .unwrap();
     path
@@ -1400,7 +1397,7 @@ mod tests {
     Ok(tools)
   }
 
-  fn compile(configuration: &Configuration) -> crate::Result<()> {
+  fn compile(configuration: &Configuration, template: &str) -> crate::Result<()> {
     // The name goes in the directory makensis prints as it compiles, which is
     // the only thing tying its output to a configuration
     let dir = tempfile::Builder::new()
@@ -1506,7 +1503,7 @@ mod tests {
         args: vec!["/c".into(), "exit".into(), "0".into()],
       }),
       nsis: Some(NsisSettings {
-        template: Some(template_with_fatal_warnings(dir.path())),
+        template: Some(template_with_fatal_warnings(dir.path(), template)),
         install_mode: configuration.install_mode,
         compression: configuration.compression,
         display_language_selector: configuration.display_language_selector,
@@ -1574,7 +1571,7 @@ mod tests {
     let failures = configurations
       .iter()
       .filter_map(|configuration| {
-        compile(configuration)
+        compile(configuration, include_str!("./installer.nsi"))
           .err()
           .map(|error| format!("  `{}`: {error}", configuration.name))
       })
@@ -1588,6 +1585,59 @@ mod tests {
       failures.len(),
       configurations.len(),
       failures.join("\n")
+    );
+  }
+
+  /// Custom templates written against the legacy `utils.nsh` layout or
+  /// templates that include `process.nsh` directly may not explicitly include
+  /// `Win\RestartManager.nsh` (introduced in #14479). `process.nsh` must pull
+  /// it in so `CheckIfAppIsRunning` compiles on its own.
+  #[test]
+  #[serial_test::serial]
+  fn custom_templates_compile_without_restart_manager_include() {
+    const UTILS_INCLUDES: &[&str] = &[
+      "!include \"console.nsh\"",
+      "!include \"context.nsh\"",
+      "!include \"dpi.nsh\"",
+      "!include \"process.nsh\"",
+      "!include \"shell.nsh\"",
+    ];
+
+    let template = include_str!("./installer.nsi").replace("\r\n", "\n");
+    let without_restart_manager = template.replace("!include \"Win\\RestartManager.nsh\"\n", "");
+    assert_ne!(
+      without_restart_manager, template,
+      "installer.nsi no longer contains `!include \"Win\\RestartManager.nsh\"`"
+    );
+
+    let mut replaced = 0;
+    let mut legacy_lines = Vec::new();
+    for line in without_restart_manager.lines() {
+      if UTILS_INCLUDES.contains(&line.trim()) {
+        if replaced == 0 {
+          legacy_lines.push("!include \"utils.nsh\"");
+        }
+        replaced += 1;
+      } else {
+        legacy_lines.push(line);
+      }
+    }
+    assert_eq!(
+      replaced,
+      UTILS_INCLUDES.len(),
+      "installer.nsi no longer contains all expected split utility includes"
+    );
+    let legacy_template = format!("{}\n", legacy_lines.join("\n"));
+
+    let configuration = configurations()
+      .into_iter()
+      .find(|configuration| configuration.name == "minimal")
+      .expect("missing minimal NSIS test configuration");
+    compile(&configuration, &without_restart_manager).expect(
+      "custom template using `process.nsh` without `Win\\RestartManager.nsh` failed to compile",
+    );
+    compile(&configuration, &legacy_template).expect(
+      "legacy custom template using `utils.nsh` without `Win\\RestartManager.nsh` failed to compile",
     );
   }
 }

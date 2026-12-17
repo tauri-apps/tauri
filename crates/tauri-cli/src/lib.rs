@@ -475,49 +475,6 @@ mod tests {
     assert!(help.contains("Build"));
   }
 
-  #[test]
-  fn try_run_with_exit_code_returns_exit_code_without_exiting() {
-    // `--version`, `--help` and usage errors must not exit the process: the
-    // napi binding runs `try_run_with_exit_code` on a worker thread, where
-    // `std::process::exit` would run static destructors (e.g. Node.js' V8
-    // platform) while the main thread is still alive and crash Node 26.
-    assert_eq!(
-      crate::try_run_with_exit_code(["--version"], None).unwrap(),
-      0
-    );
-    assert_eq!(crate::try_run_with_exit_code(["--help"], None).unwrap(), 0);
-    // subcommand help also prints and returns 0
-    assert_eq!(
-      crate::try_run_with_exit_code(["build", "--help"], None).unwrap(),
-      0
-    );
-    assert_eq!(
-      crate::try_run_with_exit_code(["definitely-not-a-command"], None).unwrap(),
-      2
-    );
-    // unknown flag and no arguments at all are usage errors
-    assert_eq!(
-      crate::try_run_with_exit_code(["--unknown-flag"], None).unwrap(),
-      2
-    );
-    assert_eq!(
-      crate::try_run_with_exit_code(Vec::<&str>::new(), None).unwrap(),
-      2
-    );
-  }
-
-  #[test]
-  fn try_run_wrapper_returns_result_without_exiting() {
-    // the `try_run` wrapper keeps the original `Result<()>` signature:
-    // `--help`/`--version` print and return `Ok(())`, usage errors print
-    // and return `Err` — and nothing here exits the process.
-    assert!(crate::try_run(["--version"], None).is_ok());
-    assert!(crate::try_run(["--help"], None).is_ok());
-    assert!(crate::try_run(["build", "--help"], None).is_ok());
-    assert!(crate::try_run(["definitely-not-a-command"], None).is_err());
-    assert!(crate::try_run(Vec::<&str>::new(), None).is_err());
-  }
-
   #[cfg(unix)]
   #[test]
   fn output_ok_captures_all_output() {

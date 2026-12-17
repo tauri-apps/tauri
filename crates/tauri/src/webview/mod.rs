@@ -474,6 +474,10 @@ async fn create_window(app: tauri::AppHandle) {
   /// On Windows, this function deadlocks when used in a synchronous command or event handlers, see [the Webview2 issue].
   /// You should use `async` commands and separate threads when creating webviews.
   ///
+  /// # Platform-specific
+  ///
+  /// - **Android / iOS:** Unsupported.
+  ///
   /// # Examples
   ///
   /// - Create a webview in a command:

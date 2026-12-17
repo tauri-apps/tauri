@@ -260,6 +260,13 @@ export class Submenu extends MenuItemBase {
    * This will cause macOS to automatically add window-switching items and
    * certain other items to the menu.
    *
+   * This must be called after the menu containing this submenu has been set as
+   * the application menu with {@linkcode Menu.setAsAppMenu}, otherwise it has
+   * no effect.
+   *
+   * A submenu with the `__tauri_window_menu__` id is set as the Window menu
+   * automatically when its menu is set as the application menu.
+   *
    * #### Platform-specific:
    *
    * - **Windows / Linux**: Unsupported.
@@ -274,6 +281,13 @@ export class Submenu extends MenuItemBase {
    * Set this submenu as the Help menu for the application on macOS.
    *
    * This will cause macOS to automatically add a search box to the menu.
+   *
+   * This must be called after the menu containing this submenu has been set as
+   * the application menu with {@linkcode Menu.setAsAppMenu}, otherwise it has
+   * no effect.
+   *
+   * A submenu with the `__tauri_help_menu__` id is set as the Help menu
+   * automatically when its menu is set as the application menu.
    *
    * If no menu is set as the Help menu, macOS will automatically use any menu
    * which has a title matching the localized word "Help".

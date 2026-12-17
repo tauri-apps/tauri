@@ -3,6 +3,8 @@
 ; The restart manager reports every process that has the executable open,
 ; including processes running as a different user.
 
+!include "Win\RestartManager.nsh"
+
 !define /ifndef ERROR_MORE_DATA 234
 
 ; Messages shown to the user, with the `{{product_name}}`

@@ -59,10 +59,6 @@ jobs:
           cache: gradle
 
       - name: use the preinstalled NDK
-        # All three runner images ship an up-to-date NDK under ANDROID_NDK_LATEST_HOME (matching
-        # test-api-e2e-mobile.yml). setup-ndk downloads it again on every new PR and stores a
-        # 700-930 MB copy per platform in the repository's 10 GB cache (evicting `dev` rust-cache
-        # entries), and its symlinks need patching up.
         shell: bash
         run: echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
 

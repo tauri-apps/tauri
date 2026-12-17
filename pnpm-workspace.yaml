@@ -40,5 +40,30 @@ audit:
     - GHSA-fc5q-39xc-vjpf
 
 minimumReleaseAgeExclude:
-  - appium-uiautomator2-driver@9.2.2
-  - appium-xcuitest-driver@13.1.3
+  - rollup@5.0.0
+  - '@rollup/rollup-android-arm-eabi@5.0.0'
+  - '@rollup/rollup-android-arm64@5.0.0'
+  - '@rollup/rollup-android-x64@5.0.0'
+  - '@rollup/rollup-darwin-arm64@5.0.0'
+  - '@rollup/rollup-darwin-x64@5.0.0'
+  - '@rollup/rollup-freebsd-arm64@5.0.0'
+  - '@rollup/rollup-freebsd-x64@5.0.0'
+  - '@rollup/rollup-linux-arm-gnueabihf@5.0.0'
+  - '@rollup/rollup-linux-arm-musleabihf@5.0.0'
+  - '@rollup/rollup-linux-arm64-gnu@5.0.0'
+  - '@rollup/rollup-linux-arm64-musl@5.0.0'
+  - '@rollup/rollup-linux-loong64-gnu@5.0.0'
+  - '@rollup/rollup-linux-loong64-musl@5.0.0'
+  - '@rollup/rollup-linux-ppc64-gnu@5.0.0'
+  - '@rollup/rollup-linux-ppc64-musl@5.0.0'
+  - '@rollup/rollup-linux-riscv64-gnu@5.0.0'
+  - '@rollup/rollup-linux-riscv64-musl@5.0.0'
+  - '@rollup/rollup-linux-s390x-gnu@5.0.0'
+  - '@rollup/rollup-linux-x64-gnu@5.0.0'
+  - '@rollup/rollup-linux-x64-musl@5.0.0'
+  - '@rollup/rollup-openbsd-x64@5.0.0'
+  - '@rollup/rollup-openharmony-arm64@5.0.0'
+  - '@rollup/rollup-win32-arm64-msvc@5.0.0'
+  - '@rollup/rollup-win32-ia32-msvc@5.0.0'
+  - '@rollup/rollup-win32-x64-gnu@5.0.0'
+  - '@rollup/rollup-win32-x64-msvc@5.0.0'

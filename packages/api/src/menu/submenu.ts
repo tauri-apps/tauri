@@ -270,6 +270,21 @@ export class Submenu extends MenuItemBase {
    * #### Platform-specific:
    *
    * - **Windows / Linux**: Unsupported.
+   *
+   * @example
+   * ```typescript
+   * import { Menu, Submenu } from '@tauri-apps/api/menu';
+   *
+   * const windowMenu = await Submenu.new({
+   *   text: 'Window',
+   *   items: [{ id: 'zoom', text: 'Zoom' }]
+   * });
+   * const menu = await Menu.new({ items: [windowMenu] });
+   *
+   * // set the app menu first, then mark the submenu as the Window menu
+   * await menu.setAsAppMenu();
+   * await windowMenu.setAsWindowsMenuForNSApp();
+   * ```
    */
   async setAsWindowsMenuForNSApp(): Promise<void> {
     return invoke('plugin:menu|set_as_windows_menu_for_nsapp', {
@@ -295,6 +310,21 @@ export class Submenu extends MenuItemBase {
    * #### Platform-specific:
    *
    * - **Windows / Linux**: Unsupported.
+   *
+   * @example
+   * ```typescript
+   * import { Menu, Submenu } from '@tauri-apps/api/menu';
+   *
+   * const help = await Submenu.new({
+   *   text: 'Help',
+   *   items: [{ id: 'docs', text: 'Documentation' }]
+   * });
+   * const menu = await Menu.new({ items: [help] });
+   *
+   * // set the app menu first, then mark the submenu as the Help menu
+   * await menu.setAsAppMenu();
+   * await help.setAsHelpMenuForNSApp();
+   * ```
    */
   async setAsHelpMenuForNSApp(): Promise<void> {
     return invoke('plugin:menu|set_as_help_menu_for_nsapp', {

@@ -898,7 +898,9 @@ interface WebviewOptions {
    * #### Platform-specific
    *
    * - **macOS**: Requires the `macos-proxy` feature flag and only compiles for macOS 14+.
-   * */
+   * - **Windows**: Implemented via the `--proxy-server` browser argument; webview instances with different
+   *   proxy URLs must also have different `dataDirectory` values.
+   */
   proxyUrl?: string
   /**
    * Whether page zooming by hotkeys is enabled
@@ -995,7 +997,7 @@ interface WebviewOptions {
    *
    * #### Platform-specific:
    *
-   * - **Windows**: WebViews with different values for settings like `additionalBrowserArgs`, `browserExtensionsEnabled` or `scrollBarStyle` must have different data directories.
+   * - **Windows**: WebViews with different values for settings like `additionalBrowserArgs`, `proxyUrl`, `browserExtensionsEnabled` or `scrollBarStyle` must have different data directories.
    * - **macOS / iOS**: Unsupported, use `profileIdentifier` instead.
    * - **Android**: Unsupported.
    *

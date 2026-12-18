@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.8.2]
+
+### Bug Fixes
+
+- [`e2192d1ba`](https://www.github.com/tauri-apps/tauri/commit/e2192d1bab757c45c24cd16113ccf0fadd53982b) ([#16816](https://www.github.com/tauri-apps/tauri/pull/16816) by [@vasfvitor](https://www.github.com/tauri-apps/tauri/../../vasfvitor)) On Windows, a sidecar with the same name as the Cargo package now fails the build instead of being overwritten by the app.
+
+### Dependencies
+
+- Upgraded to `tauri-codegen@2.8.2`
+
 ## [2.8.1]
 
 ### Dependencies

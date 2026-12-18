@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.8.2]
+
+### Bug Fixes
+
+- [`f5702eddf`](https://www.github.com/tauri-apps/tauri/commit/f5702eddfb05dd99207091e3e2ff562f322f93d7) ([#16778](https://www.github.com/tauri-apps/tauri/pull/16778) by [@stickerdaniel](https://www.github.com/tauri-apps/tauri/../../stickerdaniel)) Fix `cargo test` sometimes embedding an empty window icon or `include_image!` icon when the binary and its test harness compile in parallel.
+
 ## [2.8.1]
 
 ### Dependencies

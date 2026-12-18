@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.11.2]
+
+### Bug Fixes
+
+- [`c19b6530b`](https://www.github.com/tauri-apps/tauri/commit/c19b6530bc058a03bd470470cc59b1760c234c8c) ([#16819](https://www.github.com/tauri-apps/tauri/pull/16819) by [@hhelibeb](https://www.github.com/tauri-apps/tauri/../../hhelibeb)) Fix a compilation error in custom NSIS templates that use `utils.nsh` or `process.nsh` without explicitly including `Win\RestartManager.nsh`.
+
 ## [2.11.1]
 
 ### Enhancements

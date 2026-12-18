@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.13.2]
+
+### Bug Fixes
+
+- [`f5702eddf`](https://www.github.com/tauri-apps/tauri/commit/f5702eddfb05dd99207091e3e2ff562f322f93d7) ([#16778](https://www.github.com/tauri-apps/tauri/pull/16778) by [@stickerdaniel](https://www.github.com/tauri-apps/tauri/../../stickerdaniel)) Fix `cargo test` sometimes embedding an empty window icon or `include_image!` icon when the binary and its test harness compile in parallel.
+- [`acbafd457`](https://www.github.com/tauri-apps/tauri/commit/acbafd457c499f61f1dab258b9c25838f2389164) ([#16834](https://www.github.com/tauri-apps/tauri/pull/16834) by [@FabianLars](https://www.github.com/tauri-apps/tauri/../../FabianLars)) Fix a panic when handling an IPC message with an invalid URL.
+
+### Performance Improvements
+
+- [`af4e56ebd`](https://www.github.com/tauri-apps/tauri/commit/af4e56ebd66b61f1280c1f6bd912b2796b302afa) ([#16786](https://www.github.com/tauri-apps/tauri/pull/16786) by [@polw1](https://www.github.com/tauri-apps/tauri/../../polw1)) On Android and Windows (Chromium-based WebViews), deliver JSON channel messages smaller than 64 KiB through `eval` instead of a fetch request, up from 8 KiB, and raw channel messages smaller than 16 KiB, up from 1 KiB. On Android this also applies to command responses. Other platforms keep the 8 KiB and 1 KiB thresholds.
+
+### Dependencies
+
+- Upgraded to `tauri-build@2.8.2`
+- Upgraded to `tauri-macros@2.8.2`
+
 ## [2.13.1]
 
 ### Bug Fixes

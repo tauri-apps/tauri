@@ -104,6 +104,7 @@ impl ValidByte {
     match (self, next) {
       (ValidByte::Byte(b'-'), IDENTIFIER_SEPARATOR) => None,
       (ValidByte::Separator, b'-') => None,
+      (ValidByte::Separator, IDENTIFIER_SEPARATOR) => None,
 
       (_, IDENTIFIER_SEPARATOR) => Some(ValidByte::Separator),
       (ValidByte::Separator, next) => ValidByte::alpha_numeric(next),
@@ -269,6 +270,9 @@ mod tests {
     assert!(ident("pre--fix:base").is_ok());
 
     assert!(ident("prefix::base").is_err());
+    assert!(ident("core::default").is_err());
+    assert!(ident("core:::default").is_err());
+    assert!(ident("core:window::allow-set-focus").is_err());
     assert!(ident(":base").is_err());
     assert!(ident("prefix:").is_err());
     assert!(ident(":prefix:base:").is_err());
@@ -278,6 +282,16 @@ mod tests {
     assert!(ident("💩").is_err());
 
     assert!(ident("a".repeat(MAX_LEN_IDENTIFIER + 1)).is_err());
+  }
+
+  #[test]
+  fn core_identifiers_allow_multiple_segments() {
+    assert!(ident("core:default").is_ok());
+    assert!(ident("core:window:allow-set-focus").is_ok());
+    assert_eq!(
+      ident("core:window:allow-set-focus").unwrap().get_base(),
+      "allow-set-focus"
+    );
   }
 
   #[test]

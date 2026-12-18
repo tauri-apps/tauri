@@ -1359,10 +1359,19 @@ impl Settings {
 
   /// Copies resources to a path.
   pub fn copy_resources(&self, path: &Path) -> crate::Result<()> {
+    #[cfg(unix)]
+    if self.target_platform == TargetPlatform::MacOS && self.bundle_settings.resources_map.is_none()
+    {
+      return copy_resources_with_symlinks(self.resource_files(), path);
+    }
     for resource in self.resource_files().iter() {
       let resource = resource?;
-      let dest = path.join(resource.target());
-      fs_utils::copy_file(resource.path(), &dest)?;
+      #[cfg(unix)]
+      if self.target_platform == TargetPlatform::MacOS {
+        copy_mapped_resource(resource.path(), path, resource.target())?;
+        continue;
+      }
+      fs_utils::copy_file(resource.path(), &path.join(resource.target()))?;
     }
     Ok(())
   }
@@ -1511,5 +1520,530 @@ impl Settings {
   /// Set whether to patch the main binary with bundle type information.
   pub fn set_binary_patching(&mut self, binary_patching: bool) {
     self.binary_patching = binary_patching;
+  }
+}
+
+#[cfg(unix)]
+fn copy_mapped_resource(source: &Path, output: &Path, target: &Path) -> crate::Result<()> {
+  let dest = output.join(target);
+  let mut component_path = output.to_path_buf();
+  for component in target.components() {
+    component_path.push(component.as_os_str());
+    match component_path.symlink_metadata() {
+      Ok(metadata) if metadata.is_symlink() => {
+        if component_path != dest {
+          return Err(crate::Error::GenericError(format!(
+            "cannot copy resource to {dest:?} through symlinked parent {component_path:?}"
+          )));
+        }
+
+        // The source may use this link, so replace it only after copying.
+        let parent = dest.parent().expect("resource destination has a parent");
+        let temp = tempfile::NamedTempFile::new_in(parent)?;
+        fs_utils::copy_file(source, temp.path())?;
+        temp.persist(&dest).map_err(|error| error.error)?;
+        return Ok(());
+      }
+      Ok(_) => (),
+      Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+      Err(error) => return Err(error.into()),
+    }
+  }
+  fs_utils::copy_file(source, &dest)
+}
+
+// The macOS application bundle preserves relative links only when their original
+// targets are also present at the same relative location in the staged tree.
+#[cfg(unix)]
+fn copy_resources_with_symlinks(resources: ResourcePaths<'_>, path: &Path) -> crate::Result<()> {
+  use std::{collections::HashSet, fs, os::unix::fs::symlink, path::Component};
+  use tauri_utils::resources::resource_relpath;
+
+  let cwd = std::env::current_dir()?.canonicalize()?;
+  let unaliased_target = |source: &Path| {
+    let target = source.canonicalize().ok()?;
+    if source.is_absolute() {
+      Some(resource_relpath(&target))
+    } else {
+      Some(resource_relpath(target.strip_prefix(&cwd).ok()?))
+    }
+  };
+
+  let mut entries = Vec::new();
+  let mut directory_links = HashSet::new();
+  for resource in resources.iter().include_symlink_dirs() {
+    let resource = resource?;
+    let source = resource.path();
+    let link = fs::read_link(source)
+      .ok()
+      .filter(|link| link.is_relative() && !source.components().any(|c| c == Component::ParentDir));
+    if link.is_some() && source.is_dir() {
+      directory_links.insert(resource.target().to_owned());
+    }
+    entries.push((resource, link));
+  }
+
+  // Revalidate old links against this copy's selection. Unlink them before
+  // staging, so neither file copies nor pending links use a stale target.
+  if let Ok(output) = path.canonicalize() {
+    for (resource, link) in &entries {
+      let dest = output.join(resource.target());
+      if (link.is_some() || !resource.path().is_dir())
+        && dest.is_symlink()
+        && let Some(parent) = dest.parent()
+        && parent.canonicalize().ok().as_deref() == Some(parent)
+      {
+        fs::remove_file(dest)?;
+      }
+    }
+  }
+
+  // Globs can select files twice: at their real paths and through a directory
+  // alias. Only defer the alias copy when the real path is also selected.
+  let mut real_files = HashSet::new();
+  if !directory_links.is_empty() {
+    for (resource, link) in &entries {
+      if link.is_none()
+        && resource.path().is_file()
+        && unaliased_target(resource.path()).as_deref() == Some(resource.target())
+      {
+        real_files.insert(resource.target().to_owned());
+      }
+    }
+  }
+
+  // Index the source identities at the paths we actually materialize, including
+  // implicit directories created for selected resources.
+  let has_links = entries.iter().any(|(_, link)| link.is_some());
+  let mut staged_sources = HashMap::new();
+  let mut record_staged = |source: &Path, target: &Path| {
+    if has_links {
+      for (source, target) in source.ancestors().zip(target.ancestors()) {
+        let source = if source.as_os_str().is_empty() {
+          Path::new(".")
+        } else {
+          source
+        };
+        if let Some(previous) = staged_sources.insert(target.to_owned(), source.to_owned())
+          && previous == source
+        {
+          break;
+        }
+      }
+    }
+  };
+
+  let mut pending = Vec::new();
+  let mut deferred = Vec::new();
+  for (resource, link) in entries {
+    let source = resource.path();
+    let dest = path.join(resource.target());
+    if let Some(link) = link {
+      if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+        if let (Some(source_parent), Some(target_parent)) =
+          (source.parent(), resource.target().parent())
+        {
+          record_staged(source_parent, target_parent);
+        }
+      }
+      let expected = source.canonicalize().ok();
+      pending.push((resource, link, expected));
+    } else if source.is_file()
+      && resource
+        .target()
+        .ancestors()
+        .skip(1)
+        .any(|p| directory_links.contains(p))
+      && let Some(expected) = unaliased_target(source)
+      && real_files.contains(&expected)
+    {
+      deferred.push((resource, expected));
+    } else if !source.is_dir() {
+      fs_utils::copy_file(source, &dest)?;
+      record_staged(source, resource.target());
+    }
+  }
+
+  if pending.is_empty() {
+    return Ok(());
+  }
+  let output = path.canonicalize()?;
+  let mut preserved_directories = HashSet::new();
+
+  // A link may point through another link that has not been staged yet.
+  while !pending.is_empty() {
+    let mut remaining = Vec::new();
+    let mut staged = false;
+    for (resource, link, expected) in pending {
+      let dest = output.join(resource.target());
+      let parent = dest.parent().expect("resource destination has a parent");
+      let target = if parent.canonicalize().ok().as_deref() == Some(parent) {
+        link
+          .components()
+          .try_fold(parent.to_path_buf(), |dir, component| {
+            let next = dir.join(component.as_os_str());
+            let resolved = next.canonicalize().map_err(|_| next)?;
+            if resolved.starts_with(&output) {
+              Ok(resolved)
+            } else {
+              Err(resolved)
+            }
+          })
+      } else {
+        Err(parent.to_owned())
+      };
+      if let Some(ref expected) = expected
+        && target
+          .as_ref()
+          .ok()
+          .and_then(|target| {
+            staged_sources
+              .get(target.strip_prefix(&output).ok()?)?
+              .canonicalize()
+              .ok()
+          })
+          .as_ref()
+          == Some(expected)
+        && dest
+          .symlink_metadata()
+          .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+      {
+        symlink(link, dest)?;
+        if directory_links.contains(resource.target()) {
+          preserved_directories.insert(resource.target().to_owned());
+        }
+        staged = true;
+      } else {
+        let dependency = target.unwrap_or_else(|unresolved| unresolved);
+        remaining.push(((resource, link, expected), dependency));
+      }
+    }
+
+    if !staged {
+      // Copy the file links that cannot be preserved, then retry links that
+      // point at those destinations (even if an old file already exists there).
+      let copy_targets: HashSet<_> = remaining
+        .iter()
+        .filter_map(|((resource, _, _), _)| {
+          let dest = output.join(resource.target());
+          (resource.path().is_file() && !dest.is_symlink()).then_some(dest)
+        })
+        .collect();
+      if copy_targets.is_empty() {
+        break;
+      }
+      let can_copy = |resource_target: &Path, dependency: &Path| {
+        copy_targets.contains(&output.join(resource_target)) && !copy_targets.contains(dependency)
+      };
+      // Conflicting destinations can make every candidate appear blocked.
+      // Keep copying files in that case so the existing fallback still works.
+      let copy_all = !remaining
+        .iter()
+        .any(|((resource, _, _), dependency)| can_copy(resource.target(), dependency));
+      for ((resource, _, _), _) in remaining.extract_if(.., |((resource, _, _), dependency)| {
+        resource.path().is_file()
+          && if copy_all {
+            copy_targets.contains(&output.join(resource.target()))
+          } else {
+            can_copy(resource.target(), dependency)
+          }
+      }) {
+        let dest = output.join(resource.target());
+        fs_utils::copy_file(resource.path(), &dest)?;
+        staged_sources.insert(resource.target().to_owned(), resource.path().to_owned());
+      }
+    }
+    pending = remaining.into_iter().map(|(entry, _)| entry).collect();
+  }
+
+  // A preserved directory link may still lead to a missing nested entry.
+  for (resource, expected) in deferred {
+    let dest = output.join(resource.target());
+    if resource
+      .target()
+      .ancestors()
+      .skip(1)
+      .any(|p| preserved_directories.contains(p))
+      && dest.is_file()
+      && dest.canonicalize().ok() == Some(output.join(expected))
+    {
+      continue;
+    }
+    fs_utils::copy_file(resource.path(), &dest)?;
+  }
+  Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+  use super::*;
+  use std::{fs, os::unix::fs::symlink};
+  use tauri_utils::resources::resource_relpath;
+
+  fn settings(output: &Path, bundle: BundleSettings) -> Settings {
+    SettingsBuilder::new()
+      .target("aarch64-apple-darwin".into())
+      .project_out_directory(output)
+      .package_settings(PackageSettings {
+        product_name: "fixture".into(),
+        version: "0.1.0".into(),
+        description: String::new(),
+        homepage: None,
+        authors: None,
+        default_run: None,
+      })
+      .bundle_settings(bundle)
+      .build()
+      .unwrap()
+  }
+
+  #[test]
+  fn copy_resources_preserves_relative_framework_links() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let source = root.join("framework");
+    fs::create_dir_all(source.join("Versions/A")).unwrap();
+    fs::write(source.join("Versions/A/binary"), b"app").unwrap();
+    symlink("A", source.join("Versions/Current")).unwrap();
+    symlink("Versions/Current/binary", source.join("binary")).unwrap();
+    fs::create_dir(source.join("bin")).unwrap();
+    symlink("../binary", source.join("bin/tool")).unwrap();
+
+    // The target of this link is not selected by the resource pattern.
+    fs::write(root.join("notes.txt"), b"notes").unwrap();
+    symlink("../notes.txt", source.join("notes")).unwrap();
+
+    let output = root.join("out");
+    let settings = settings(
+      &output,
+      BundleSettings {
+        resources: Some(vec![source.to_string_lossy().into_owned()]),
+        ..Default::default()
+      },
+    );
+
+    settings.copy_resources(&output).unwrap();
+    let bundled = output.join(resource_relpath(&source));
+    assert_eq!(
+      fs::read_link(bundled.join("Versions/Current")).unwrap(),
+      Path::new("A")
+    );
+    assert_eq!(
+      fs::read_link(bundled.join("binary")).unwrap(),
+      Path::new("Versions/Current/binary")
+    );
+    assert_eq!(
+      fs::read_link(bundled.join("bin/tool")).unwrap(),
+      Path::new("../binary")
+    );
+    assert_eq!(fs::read(bundled.join("bin/tool")).unwrap(), b"app");
+    assert!(!bundled.join("notes").is_symlink());
+    assert_eq!(fs::read(bundled.join("notes")).unwrap(), b"notes");
+  }
+
+  #[test]
+  fn copy_resources_keeps_existing_behavior_for_remapped_links() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    fs::write(root.join("original"), b"app").unwrap();
+    symlink("original", root.join("alias")).unwrap();
+    let output = root.join("out");
+    let settings = settings(
+      &output,
+      BundleSettings {
+        resources_map: Some(HashMap::from([(
+          root.join("alias").to_string_lossy().into_owned(),
+          "renamed".into(),
+        )])),
+        ..Default::default()
+      },
+    );
+    settings.copy_resources(&output).unwrap();
+    assert!(!output.join("renamed").is_symlink());
+    assert_eq!(fs::read(output.join("renamed")).unwrap(), b"app");
+  }
+
+  #[test]
+  fn copy_mapped_resources_replaces_staged_file_symlinks() {
+    for (original_contents, input) in [
+      (Some(b"original"), "replacement"),
+      (None, "replacement"),
+      (Some(b"original"), "out/alias"),
+    ] {
+      let temp = tempfile::tempdir().unwrap();
+      let output = temp.path().join("out");
+      fs::create_dir(&output).unwrap();
+      let original = output.join("original");
+      if let Some(contents) = original_contents {
+        fs::write(&original, contents).unwrap();
+      }
+      let alias = output.join("alias");
+      symlink("original", &alias).unwrap();
+
+      fs::write(temp.path().join("replacement"), b"replacement").unwrap();
+      let source = temp.path().join(input);
+      let expected = fs::read(&source).unwrap();
+      let settings = settings(
+        &output,
+        BundleSettings {
+          resources_map: Some(HashMap::from([(
+            source.to_str().unwrap().into(),
+            "alias".into(),
+          )])),
+          ..Default::default()
+        },
+      );
+
+      settings.copy_resources(&output).unwrap();
+      match original_contents {
+        Some(contents) => assert_eq!(fs::read(&original).unwrap(), contents, "{input}"),
+        None => assert!(!original.exists(), "{input}"),
+      }
+      assert!(fs::symlink_metadata(&alias).unwrap().is_file(), "{input}");
+      assert_eq!(fs::read(alias).unwrap(), expected, "{input}");
+    }
+  }
+
+  #[test]
+  fn copy_mapped_resources_rejects_a_staged_symlink_parent() {
+    let temp = tempfile::tempdir().unwrap();
+    let output = temp.path().join("out");
+    let original = output.join("original");
+    fs::create_dir_all(&original).unwrap();
+    fs::write(original.join("file"), b"original").unwrap();
+    let alias = output.join("alias");
+    symlink("original", &alias).unwrap();
+
+    let settings = settings(
+      &output,
+      BundleSettings {
+        resources_map: Some(HashMap::from([(
+          alias.join("file").to_str().unwrap().into(),
+          "alias/copied".into(),
+        )])),
+        ..Default::default()
+      },
+    );
+
+    let result = settings.copy_resources(&output);
+    assert_eq!(fs::read_link(&alias).unwrap(), Path::new("original"));
+    assert!(!original.join("copied").exists());
+    assert!(result.unwrap_err().to_string().contains("symlinked parent"));
+  }
+
+  #[test]
+  fn copy_resources_replaces_a_staged_link_when_the_source_becomes_a_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let source = root.join("resources");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("original"), b"original").unwrap();
+    symlink("original", source.join("alias")).unwrap();
+
+    let output = root.join("out");
+    let settings = settings(
+      &output,
+      BundleSettings {
+        resources: Some(vec![source.to_str().unwrap().to_owned()]),
+        ..Default::default()
+      },
+    );
+    let staged = output.join(resource_relpath(&source));
+    settings.copy_resources(&output).unwrap();
+    assert_eq!(
+      fs::read_link(staged.join("alias")).unwrap(),
+      Path::new("original")
+    );
+
+    fs::remove_file(source.join("alias")).unwrap();
+    fs::write(source.join("alias"), b"replacement").unwrap();
+    settings.copy_resources(&output).unwrap();
+
+    assert!(
+      fs::symlink_metadata(staged.join("alias"))
+        .unwrap()
+        .is_file()
+    );
+    assert_eq!(fs::read(staged.join("alias")).unwrap(), b"replacement");
+    assert_eq!(fs::read(staged.join("original")).unwrap(), b"original");
+  }
+
+  #[test]
+  fn copy_resources_refreshes_an_existing_fallback_before_linking_to_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let source = root.join("resources");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("data"), b"old").unwrap();
+    symlink("data", source.join("fallback")).unwrap();
+    symlink("fallback", source.join("alias")).unwrap();
+
+    let output = root.join("out");
+    let settings = settings(
+      &output,
+      BundleSettings {
+        // Select the dependent first and leave the final target unbundled.
+        resources: Some(
+          ["alias", "fallback"]
+            .map(|name| source.join(name).to_str().unwrap().to_owned())
+            .to_vec(),
+        ),
+        ..Default::default()
+      },
+    );
+    let staged = output.join(resource_relpath(&source));
+    settings.copy_resources(&output).unwrap();
+    assert_eq!(fs::read(staged.join("fallback")).unwrap(), b"old");
+
+    fs::write(source.join("data"), b"new").unwrap();
+    settings.copy_resources(&output).unwrap();
+
+    assert_eq!(
+      fs::read_link(staged.join("alias")).unwrap(),
+      Path::new("fallback")
+    );
+    assert!(
+      fs::symlink_metadata(staged.join("fallback"))
+        .unwrap()
+        .is_file()
+    );
+    assert_eq!(fs::read(staged.join("alias")).unwrap(), b"new");
+    assert!(!staged.join("data").exists());
+  }
+
+  #[test]
+  fn copy_resources_skips_a_directory_link_whose_target_is_not_selected() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let source = root.join("resources");
+    fs::create_dir_all(source.join("real")).unwrap();
+    fs::write(source.join("real/data"), b"unselected").unwrap();
+    symlink("real", source.join("alias")).unwrap();
+    fs::write(source.join("selected"), b"selected").unwrap();
+
+    let output = root.join("out");
+    let settings = settings(
+      &output,
+      BundleSettings {
+        resources: Some(
+          ["ali*", "selected"]
+            .map(|name| source.join(name).to_str().unwrap().to_owned())
+            .to_vec(),
+        ),
+        ..Default::default()
+      },
+    );
+    settings.copy_resources(&output).unwrap();
+
+    let staged = output.join(resource_relpath(&source));
+    assert_eq!(fs::read(staged.join("selected")).unwrap(), b"selected");
+    for name in ["alias", "real"] {
+      // Unlike exists(), symlink_metadata also detects a dangling link.
+      assert_eq!(
+        fs::symlink_metadata(staged.join(name)).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+      );
+    }
   }
 }

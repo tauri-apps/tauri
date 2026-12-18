@@ -7,7 +7,7 @@
  *
  * #### Webview events
  *
- * Events can be listened to using {@link Webview.listen}:
+ * Events can be listened to using {@linkcode Webview.listen}:
  * ```typescript
  * import { getCurrentWebview } from "@tauri-apps/api/webview";
  * getCurrentWebview().listen("my-webview-event", ({ event, payload }) => { });
@@ -16,7 +16,7 @@
  * #### The `unstable` Cargo feature
  *
  * Creating *child webviews* — several webviews inside one window, via
- * {@link Webview | `new Webview(...)`} — is an unstable API. It requires the
+ * {@linkcode Webview | `new Webview(...)`} — is an unstable API. It requires the
  * `unstable` feature of the `tauri` crate:
  *
  * ```toml
@@ -26,9 +26,9 @@
  *
  * Without it the `plugin:webview|create_webview` command returns an
  * "unstable feature not supported" error. Everything else in this module —
- * {@link getCurrentWebview}, {@link getAllWebviews} and the methods of an existing
+ * {@linkcode getCurrentWebview}, {@linkcode getAllWebviews} and the methods of an existing
  * webview — works without the feature, and so does
- * {@link WebviewWindow | `new WebviewWindow(...)`}, which creates a window with a
+ * {@linkcode WebviewWindow | `new WebviewWindow(...)`}, which creates a window with a
  * single webview.
  *
  * This package is also accessible with `window.__TAURI__.webview` when [`app.withGlobalTauri`](https://v2.tauri.app/reference/config/#withglobaltauri) in `tauri.conf.json` is set to `true`.
@@ -65,7 +65,7 @@ import {
 import { WebviewWindow } from './webviewWindow'
 
 /**
- * The payload of a drag and drop event, see {@link Webview.onDragDropEvent}.
+ * The payload of a drag and drop event, see {@linkcode Webview.onDragDropEvent}.
  *
  * - `enter`: the user dragged files over the webview; `paths` holds the dragged files.
  * - `over`: the cursor moved while dragging; only `position` changes.
@@ -149,10 +149,10 @@ export type WebviewLabel = string
  * ```
  *
  * Without it the call rejects with an "unstable feature not supported" error.
- * Getting a handle to an existing webview (`Webview.getByLabel`,
- * {@link getCurrentWebview}, {@link getAllWebviews}) and every method on this class
+ * Getting a handle to an existing webview ({@linkcode Webview.getByLabel},
+ * {@linkcode getCurrentWebview}, {@linkcode getAllWebviews}) and every method on this class
  * work without the feature. To create a window that hosts a single webview, use
- * {@link WebviewWindow} instead, which is stable.
+ * {@linkcode WebviewWindow} instead, which is stable.
  *
  * @example
  * ```typescript
@@ -241,10 +241,14 @@ class Webview {
    * });
    * ```
    *
+   * #### Platform-specific:
+   *
+   * - **Android / iOS:** Unsupported.
+   *
    * @param window the window to add this webview to.
    * @param label The unique webview label. Must be alphanumeric: `a-zA-Z-/:_`.
-   * @param options The webview configuration, see {@link WebviewOptions}.
-   * @returns The {@link Webview} instance to communicate with the webview.
+   * @param options The webview configuration, see {@linkcode WebviewOptions}.
+   * @returns The {@linkcode Webview} instance to communicate with the webview.
    *
    * @remarks Requires the `unstable` Cargo feature on the `tauri` crate
    * (`tauri = { version = "2", features = ["unstable"] }`), otherwise the call

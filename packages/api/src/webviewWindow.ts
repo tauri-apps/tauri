@@ -205,11 +205,7 @@ class WebviewWindow {
     handler: EventCallback<T>
   ): Promise<UnlistenFn> {
     if (this._handleTauriEvent(event, handler)) {
-      return () => {
-        // eslint-disable-next-line security/detect-object-injection
-        const listeners = this.listeners[event]
-        listeners.splice(listeners.indexOf(handler), 1)
-      }
+      return () => this._removeTauriEvent(event, handler)
     }
     return listen(event, handler, {
       target: { kind: 'WebviewWindow', label: this.label }
@@ -242,11 +238,22 @@ class WebviewWindow {
     event: EventName,
     handler: EventCallback<T>
   ): Promise<UnlistenFn> {
-    if (this._handleTauriEvent(event, handler)) {
+    let active = true
+    const onceHandler: EventCallback<T> = (eventData) => {
+      if (!active) {
+        return
+      }
+      active = false
+      this._removeTauriEvent(event, onceHandler)
+      handler(eventData)
+    }
+    if (this._handleTauriEvent(event, onceHandler)) {
       return () => {
-        // eslint-disable-next-line security/detect-object-injection
-        const listeners = this.listeners[event]
-        listeners.splice(listeners.indexOf(handler), 1)
+        if (!active) {
+          return
+        }
+        active = false
+        this._removeTauriEvent(event, onceHandler)
       }
     }
     return once(event, handler, {

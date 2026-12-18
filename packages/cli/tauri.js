@@ -51,7 +51,17 @@ else if (/(nodejs|node|bun|electron)-?[0-9]*$/.test(binStem)) {
   args.unshift(bin)
 }
 
-cli.run(args, binName).catch((err) => {
-  cli.logError(err.message)
-  process.exit(1)
-})
+cli
+  .run(args, binName)
+  .then((code) => {
+    // exit on Node.js' main thread: the CLI runs on a worker thread, where
+    // exiting would run the process's static destructors (e.g. Node.js' V8
+    // platform) while the main thread is still alive and crash Node 26.
+    if (code !== 0) {
+      process.exit(code)
+    }
+  })
+  .catch((err) => {
+    cli.logError(err.message)
+    process.exit(1)
+  })

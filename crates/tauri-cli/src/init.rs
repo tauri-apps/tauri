@@ -186,7 +186,7 @@ fn default_build_command(pm: PackageManager) -> &'static str {
     PackageManager::YarnBerry => "yarn build",
     PackageManager::Npm => "npm run build",
     PackageManager::Pnpm => "pnpm build",
-    PackageManager::Bun => "bun build",
+    PackageManager::Bun => "bun run build",
     PackageManager::Deno => "deno task build",
   }
 }
@@ -372,6 +372,12 @@ mod tests {
       config["build"]["beforeBuildCommand"],
       r"npm run build -- -D ..\dist"
     );
+  }
+
+  #[test]
+  fn bun_default_build_command_runs_the_build_script() {
+    // `bun build` is Bun's bundler, not the package.json `build` script
+    assert_eq!(default_build_command(PackageManager::Bun), "bun run build");
   }
 
   /// The version metadata shipped with the CLI, the same source `command` uses.

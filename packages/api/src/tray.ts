@@ -305,23 +305,24 @@ export class TrayIcon extends Resource {
    * ```
    */
   static async new(options?: TrayIconOptions): Promise<TrayIcon> {
-    if (options?.menu) {
+    const trayOptions: TrayIconOptions = options ? { ...options } : {}
+    if (trayOptions.menu) {
       // @ts-expect-error we only need the rid and kind
-      options.menu = [options.menu.rid, options.menu.kind]
+      trayOptions.menu = [trayOptions.menu.rid, trayOptions.menu.kind]
     }
-    if (options?.icon) {
-      options.icon = transformImage(options.icon)
+    if (trayOptions.icon) {
+      trayOptions.icon = transformImage(trayOptions.icon)
     }
 
     const handler = new Channel<RustTrayIconEvent>()
-    if (options?.action) {
-      const action = options.action
+    if (trayOptions.action) {
+      const action = trayOptions.action
       handler.onmessage = (e) => action(mapEvent(e))
-      delete options.action
+      delete trayOptions.action
     }
 
     return invoke<[number, string]>('plugin:tray|new', {
-      options: options ?? {},
+      options: trayOptions,
       handler
     }).then(([rid, id]) => new TrayIcon(rid, id))
   }

@@ -36,16 +36,19 @@ function injectChannel(i: MenuItemOptionsAlias): MenuItemOptionsAlias & {
   handler?: Channel<string>
 } {
   if ('items' in i) {
-    i.items = i.items?.map((item) =>
-      'rid' in item ? item : injectChannel(item)
-    )
+    return {
+      ...i,
+      items: i.items?.map((item) =>
+        'rid' in item ? item : injectChannel(item)
+      )
+    }
   } else if ('action' in i && i.action) {
     const handler = new Channel<string>()
     handler.onmessage = i.action
-    delete i.action
-    return { ...i, handler }
+    const { action: _action, ...rest } = i
+    return { ...rest, handler }
   }
-  return i
+  return { ...i }
 }
 
 /**
@@ -60,21 +63,35 @@ export function prepareItem(
     return [i.rid, i.kind]
   }
 
-  if ('item' in i && typeof i.item === 'object' && i.item.About?.icon) {
-    i.item.About.icon = transformImage(i.item.About.icon)
+  let prepared = i
+
+  if ('item' in prepared && typeof prepared.item === 'object' && prepared.item.About?.icon) {
+    prepared = {
+      ...prepared,
+      item: {
+        ...prepared.item,
+        About: {
+          ...prepared.item.About,
+          icon: transformImage(prepared.item.About.icon)
+        }
+      }
+    }
   }
 
-  if ('icon' in i && i.icon) {
-    i.icon = transformImage(i.icon)
+  if ('icon' in prepared && prepared.icon) {
+    prepared = { ...prepared, icon: transformImage(prepared.icon) }
   }
 
-  if ('items' in i && i.items) {
-    // @ts-expect-error the `prepareItem` return doesn't exactly match
-    // this is fine, because the difference is in `[number, string]` variant
-    i.items = i.items.map(prepareItem)
+  if ('items' in prepared && prepared.items) {
+    prepared = {
+      ...prepared,
+      // @ts-expect-error the `prepareItem` return doesn't exactly match
+      // this is fine, because the difference is in `[number, string]` variant
+      items: prepared.items.map(prepareItem)
+    }
   }
 
-  return injectChannel(i)
+  return injectChannel(prepared)
 }
 
 /**
@@ -94,43 +111,57 @@ export async function newMenu(
     | IconMenuItemOptions
 ): Promise<[number, string]> {
   const handler = new Channel<string>()
+  let options = opts
 
   if (opts && typeof opts === 'object') {
-    if ('action' in opts && opts.action) {
-      handler.onmessage = opts.action
-      delete opts.action
+    options = { ...opts }
+    if ('action' in options && options.action) {
+      handler.onmessage = options.action
+      delete options.action
     }
 
     // about predefined menu item icon
     if (
-      'item' in opts
-      && opts.item
-      && typeof opts.item === 'object'
-      && 'About' in opts.item
-      && opts.item.About
-      && typeof opts.item.About === 'object'
-      && 'icon' in opts.item.About
-      && opts.item.About.icon
+      'item' in options
+      && options.item
+      && typeof options.item === 'object'
+      && 'About' in options.item
+      && options.item.About
+      && typeof options.item.About === 'object'
+      && 'icon' in options.item.About
+      && options.item.About.icon
     ) {
-      opts.item.About.icon = transformImage(opts.item.About.icon)
+      options = {
+        ...options,
+        item: {
+          ...options.item,
+          About: {
+            ...options.item.About,
+            icon: transformImage(options.item.About.icon)
+          }
+        }
+      }
     }
 
     // icon menu item icon
-    if ('icon' in opts && opts.icon) {
-      opts.icon = transformImage(opts.icon)
+    if ('icon' in options && options.icon) {
+      options = { ...options, icon: transformImage(options.icon) }
     }
 
     // submenu items
-    if ('items' in opts && opts.items) {
-      // @ts-expect-error the `prepareItem` return doesn't exactly match
-      // this is fine, because the difference is in `[number, string]` variant
-      opts.items = opts.items.map(prepareItem)
+    if ('items' in options && options.items) {
+      options = {
+        ...options,
+        // @ts-expect-error the `prepareItem` return doesn't exactly match
+        // this is fine, because the difference is in `[number, string]` variant
+        items: options.items.map(prepareItem)
+      }
     }
   }
 
   return invoke('plugin:menu|new', {
     kind,
-    options: opts,
+    options,
     handler
   })
 }

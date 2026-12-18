@@ -31,8 +31,107 @@ use std::{
 
 mod builtin_dev_server;
 
-static BEFORE_DEV: OnceLock<SharedChild> = OnceLock::new();
-static KILL_BEFORE_DEV_FLAG: AtomicBool = AtomicBool::new(false);
+/// The `beforeDevCommand` child process together with the flag that records
+/// whether its process tree was torn down on purpose.
+///
+/// Stored in a single [`OnceLock`] because the process is reached from the
+/// waiter thread, the Ctrl+C handler, and every dev-session exit path
+/// (desktop and mobile), none of which can own it.
+struct BeforeDev {
+  child: SharedChild,
+  /// Set by [`BeforeDev::kill`] so the waiter thread does not mistake an
+  /// intentional teardown for `beforeDevCommand` failing on its own.
+  killed: AtomicBool,
+}
+
+static BEFORE_DEV: OnceLock<BeforeDev> = OnceLock::new();
+
+impl BeforeDev {
+  /// The published instance, if a `beforeDevCommand` was spawned.
+  fn get() -> Option<&'static Self> {
+    BEFORE_DEV.get()
+  }
+
+  /// Spawn `command` as the `beforeDevCommand` process, publish it in the
+  /// global slot, and wire up everything that must reach it afterwards:
+  /// the waiter thread and the Ctrl+C handler.
+  fn start(mut command: Command) -> std::io::Result<&'static Self> {
+    let child = SharedChild::spawn(&mut command)?;
+    let before_dev = BEFORE_DEV.get_or_init(|| Self {
+      child,
+      killed: AtomicBool::new(false),
+    });
+
+    before_dev.install_ctrlc_handler();
+
+    Ok(before_dev)
+  }
+
+  /// Watch the process from a background thread: if it exits on its own with
+  /// a non-zero status - i.e. not because [`Self::kill`] tore it down - fail
+  /// the dev session with its exit code.
+  fn wait(&'static self) {
+    let status = self
+      .child
+      .wait()
+      .expect("failed to wait on \"beforeDevCommand\"");
+    if !(status.success() || self.killed.load(Ordering::SeqCst)) {
+      log::error!("The \"beforeDevCommand\" terminated with a non-zero status code.");
+      exit(status.code().unwrap_or(1));
+    }
+  }
+
+  /// Tear the process tree down on Ctrl+C, then exit like a terminated process.
+  fn install_ctrlc_handler(&'static self) {
+    let _ = ctrlc::set_handler(move || {
+      self.kill();
+      exit(130);
+    });
+  }
+
+  /// Kill the child's process tree. The first caller does the work (e.g. the
+  /// Ctrl+C handler or `on_app_exit`); later calls are no-ops, and the flag
+  /// also tells the waiter that a non-zero exit was intentional.
+  fn kill(&self) {
+    // swap so only the first caller kills the process
+    if self.killed.swap(true, Ordering::SeqCst) {
+      return;
+    }
+    #[cfg(windows)]
+    {
+      use std::path::Path;
+      let powershell_path = std::env::var_os("SYSTEMROOT").map_or_else(
+        || "powershell.exe".into(),
+        |p| Path::new(&p).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+      );
+      let _ = Command::new(powershell_path)
+      .arg("-NoProfile")
+      .arg("-Command")
+      .arg(format!("function Kill-Tree {{ Param([int]$ppid); Get-CimInstance Win32_Process | Where-Object {{ $_.ParentProcessId -eq $ppid }} | ForEach-Object {{ Kill-Tree $_.ProcessId }}; Stop-Process -Id $ppid -ErrorAction SilentlyContinue }}; Kill-Tree {}", self.child.id()))
+      .status();
+    }
+    #[cfg(unix)]
+    {
+      use std::io::Write;
+      let mut kill_children_script_path = std::env::temp_dir();
+      kill_children_script_path.push("tauri-stop-dev-processes.sh");
+
+      if !kill_children_script_path.exists() {
+        if let Ok(mut file) = std::fs::File::create(&kill_children_script_path) {
+          use std::os::unix::fs::PermissionsExt;
+          let _ = file.write_all(KILL_CHILDREN_SCRIPT);
+          let mut permissions = file.metadata().unwrap().permissions();
+          permissions.set_mode(0o770);
+          let _ = file.set_permissions(permissions);
+        }
+      }
+      let _ = Command::new(&kill_children_script_path)
+        .arg(self.child.id().to_string())
+        .output();
+    }
+    let _ = self.child.kill();
+  }
+}
 
 #[cfg(unix)]
 const KILL_CHILDREN_SCRIPT: &[u8] = include_bytes!("../scripts/kill-children.sh");
@@ -203,29 +302,15 @@ pub fn setup(
         command.stdout(os_pipe::dup_stdout().unwrap());
         command.stderr(os_pipe::dup_stderr().unwrap());
 
-        let child = SharedChild::spawn(&mut command).map_err(|error| Error::CommandFailed {
-          command: format!(
-            "`{before_dev}` with `{}`",
-            if cfg!(windows) { "cmd /S /C" } else { "sh -c" }
-          ),
-          error,
-        })?;
-
-        let child = BEFORE_DEV.get_or_init(move || child);
-        std::thread::spawn(move || {
-          let status = child
-            .wait()
-            .expect("failed to wait on \"beforeDevCommand\"");
-          if !(status.success() || KILL_BEFORE_DEV_FLAG.load(Ordering::SeqCst)) {
-            log::error!("The \"beforeDevCommand\" terminated with a non-zero status code.");
-            exit(status.code().unwrap_or(1));
-          }
-        });
-
-        let _ = ctrlc::set_handler(move || {
-          kill_before_dev_process();
-          exit(130);
-        });
+        BeforeDev::start(command)
+          .map_err(|error| Error::CommandFailed {
+            command: format!(
+              "`{before_dev}` with `{}`",
+              if cfg!(windows) { "cmd /S /C" } else { "sh -c" }
+            ),
+            error,
+          })?
+          .wait();
       }
     }
   }
@@ -339,42 +424,7 @@ pub fn on_app_exit(code: Option<i32>, reason: ExitReason, exit_on_panic: bool, n
 }
 
 pub fn kill_before_dev_process() {
-  if let Some(child) = BEFORE_DEV.get() {
-    // swap so only the first caller (e.g. the Ctrl+C handler or `on_app_exit`) kills the process
-    if KILL_BEFORE_DEV_FLAG.swap(true, Ordering::SeqCst) {
-      return;
-    }
-    #[cfg(windows)]
-    {
-      let powershell_path = std::env::var("SYSTEMROOT").map_or_else(
-        |_| "powershell.exe".to_string(),
-        |p| format!("{p}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
-      );
-      let _ = Command::new(powershell_path)
-      .arg("-NoProfile")
-      .arg("-Command")
-      .arg(format!("function Kill-Tree {{ Param([int]$ppid); Get-CimInstance Win32_Process | Where-Object {{ $_.ParentProcessId -eq $ppid }} | ForEach-Object {{ Kill-Tree $_.ProcessId }}; Stop-Process -Id $ppid -ErrorAction SilentlyContinue }}; Kill-Tree {}", child.id()))
-      .status();
-    }
-    #[cfg(unix)]
-    {
-      use std::io::Write;
-      let mut kill_children_script_path = std::env::temp_dir();
-      kill_children_script_path.push("tauri-stop-dev-processes.sh");
-
-      if !kill_children_script_path.exists() {
-        if let Ok(mut file) = std::fs::File::create(&kill_children_script_path) {
-          use std::os::unix::fs::PermissionsExt;
-          let _ = file.write_all(KILL_CHILDREN_SCRIPT);
-          let mut permissions = file.metadata().unwrap().permissions();
-          permissions.set_mode(0o770);
-          let _ = file.set_permissions(permissions);
-        }
-      }
-      let _ = Command::new(&kill_children_script_path)
-        .arg(child.id().to_string())
-        .output();
-    }
-    let _ = child.kill();
+  if let Some(before_dev) = BeforeDev::get() {
+    before_dev.kill();
   }
 }

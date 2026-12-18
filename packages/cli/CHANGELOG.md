@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.13.2]
+
+### Dependencies
+
+- Upgraded to `tauri-cli@2.13.2`
+
 ## [2.13.1]
 
 ### Enhancements

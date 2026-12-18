@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.13.2]
+
+### Security fixes
+
+- [`5595c0470`](https://www.github.com/tauri-apps/tauri/commit/5595c04701ad0041d885dc799ed117c77db7abb8) ([#16835](https://www.github.com/tauri-apps/tauri/pull/16835) by [@FabianLars](https://www.github.com/tauri-apps/tauri/../../FabianLars)) Reject path separators in `tauri plugin new` names.
+
+### Dependencies
+
+- Upgraded to `tauri-bundler@2.11.2`
+
 ## [2.13.1]
 
 ### Enhancements

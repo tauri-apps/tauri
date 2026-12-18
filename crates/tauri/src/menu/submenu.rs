@@ -62,6 +62,15 @@ impl<R: Runtime> ContextMenuBase for Submenu<R> {
           inner.show_context_menu_for_hwnd(hwnd.0 as _, position);
         }
       }
+
+      #[cfg(target_os = "ios")]
+      if let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(&window) {
+        if let raw_window_handle::RawWindowHandle::UiKit(handle) = handle.as_raw() {
+          unsafe {
+            inner.show_context_menu_for_uiview(handle.ui_view.as_ptr(), position);
+          }
+        }
+      }
     })
   }
 

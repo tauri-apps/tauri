@@ -112,6 +112,7 @@ pub fn nsis_settings(config: NsisConfig) -> tauri_bundler::NsisSettings {
     display_language_selector: config.display_language_selector,
     compression: config.compression,
     start_menu_folder: config.start_menu_folder,
+    show_version_in_caption: config.show_version_in_caption,
     installer_hooks: config.installer_hooks,
     #[allow(deprecated)]
     minimum_webview2_version: config.minimum_webview2_version,

@@ -69,6 +69,7 @@ ${StrLoc}
 !define ARCH "{{arch}}"
 !define ALLOWDOWNGRADES "{{allow_downgrades}}"
 !define DISPLAYLANGUAGESELECTOR "{{display_language_selector}}"
+!define SHOWVERSIONINCAPTION "{{show_version_in_caption}}"
 !define INSTALLWEBVIEW2MODE "{{install_webview2_mode}}"
 !define WEBVIEW2INSTALLERARGS "{{webview2_installer_args}}"
 !define WEBVIEW2BOOTSTRAPPERPATH "{{webview2_bootstrapper_path}}"
@@ -133,7 +134,16 @@ Var VersionCompareResult
 ; Functions built on top of the macros above
 !include "shortcuts.nsh"
 
-Name "${PRODUCTNAME}"
+!if "${SHOWVERSIONINCAPTION}" == "true"
+  ; The first name is the one NSIS puts in the window caption, e.g. `My App 1.2.3 Setup`,
+  ; this way the caption keeps its translation.
+  ; The second one is used in the texts of the pages, so it stays the product name
+  ; and since we set it ourselves, we also have to escape its ampersands
+  !searchreplace PRODUCTNAMEDA "${PRODUCTNAME}" "&" "&&"
+  Name "${PRODUCTNAME} ${VERSION}" "${PRODUCTNAMEDA}"
+!else
+  Name "${PRODUCTNAME}"
+!endif
 BrandingText "${COPYRIGHT}"
 OutFile "${OUTFILE}"
 
@@ -254,6 +264,8 @@ Page custom PageReinstall PageLeaveReinstall
   !define MUI_STARTMENUPAGE_DEFAULTFOLDER "${STARTMENUFOLDER}"
 !else
   !define MUI_PAGE_CUSTOMFUNCTION_PRE Skip
+  ; Defaults to `$(^Name)`, which has the version in it with `showVersionInCaption`
+  !define MUI_STARTMENUPAGE_DEFAULTFOLDER "${PRODUCTNAME}"
 !endif
 !insertmacro MUI_PAGE_STARTMENU Application $AppStartMenuFolder
 

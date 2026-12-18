@@ -95,6 +95,8 @@ pub use url::Url;
 
 pub(crate) mod app;
 pub mod async_runtime;
+#[cfg(target_os = "linux")]
+mod embedded_media;
 mod error;
 mod event;
 pub mod ipc;

@@ -78,7 +78,7 @@ impl NsisToolchain {
       .parent()
       .context("missing NSIS compiler directory")?
       .to_path_buf();
-    #[cfg(target_os = "linux")]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let resource_path = PathBuf::from("/usr/share/nsis");
     #[cfg(target_os = "macos")]
     let resource_path = {

@@ -189,6 +189,12 @@ pub enum Error {
   FailedToRemoveProfile(std::io::Error),
   #[error("Could not find the webview runtime, make sure it is installed")]
   WebviewRuntimeNotInstalled,
+  /// The operation is not supported by the backend.
+  #[error("The operation is not supported by the backend")]
+  NotSupported,
+  /// The OS cannot perform the operation.
+  #[error("The OS cannot perform the operation: {0}")]
+  Os(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
 /// Result type.

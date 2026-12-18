@@ -47,6 +47,7 @@ mod android_studio_script;
 mod build;
 mod check_java_gradle_versions;
 mod dev;
+pub(super) mod manifest;
 pub(crate) mod project;
 mod run;
 
@@ -77,7 +78,10 @@ pub struct Cli {
 }
 
 #[derive(Debug, Parser)]
-#[clap(about = "Initialize Android target in the project")]
+#[clap(
+  about = "Initialize Android target in the project",
+  long_about = "Initialize Android target in the project. An optional AndroidManifest.xml next to your Tauri configuration is merged over the generated Android manifest using Android's manifest merger. Rerun this command after first adding the overlay when building directly from Android Studio or with Gradle."
+)]
 pub struct InitOptions {
   /// Skip prompting for values
   #[clap(long, env = "CI")]

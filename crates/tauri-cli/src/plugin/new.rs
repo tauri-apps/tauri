@@ -73,6 +73,10 @@ impl From<Options> for super::init::Options {
 }
 
 pub fn command(mut options: Options) -> Result<()> {
+  if options.plugin_name.contains('/') || options.plugin_name.contains('\\') {
+    crate::error::bail!("plugin name must not contain path separators");
+  }
+
   let cwd = std::env::current_dir().context("failed to get current directory")?;
   if let Some(dir) = &options.directory {
     std::fs::create_dir_all(cwd.join(dir))

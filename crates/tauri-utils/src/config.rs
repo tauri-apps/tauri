@@ -3451,8 +3451,22 @@ pub struct SecurityConfig {
   /// The Content Security Policy that will be injected on all HTML files on the built application.
   /// If `devCsp` is not specified, this value is also injected on dev.
   ///
+  /// When this option is set, Tauri parses all the frontend assets, and changes the Content Security Policy
+  /// to only allow loading of your own scripts and styles by injecting nonce and hash sources in addition to this setting.
+  ///
   /// This is a really important part of the configuration since it helps you ensure your WebView is secured.
   /// See <https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP>.
+  ///
+  /// ## Common mistakes
+  ///
+  /// Avoid allowing `data:` and `blob:` scheme URLs in `script-src` like `script-src data: blob: ...`,
+  /// this will allow attackers to bypass the protection from the nonces and hashes we inject.
+  /// For example, these will execute when the CSP looks something like `script-src data: blob: 'nonce-rAnd0m';`:
+  ///
+  /// ```html
+  /// <script src="data:text/javascript,alert(document.cookie)"></script>
+  /// <script src="blob:https://app.localhost/abc-123"></script>
+  /// ```
   pub csp: Option<Csp>,
   /// The Content Security Policy that will be injected on all HTML files on development.
   ///

@@ -6,7 +6,9 @@
 
 use std::{
   collections::{BTreeMap, HashMap},
-  env, fs,
+  env,
+  ffi::OsStr,
+  fs,
   path::{Path, PathBuf},
 };
 
@@ -51,10 +53,17 @@ const CAPABILITIES_SCHEMA_FOLDER_NAME: &str = "schemas";
 
 const CORE_PLUGIN_PERMISSIONS_TOKEN: &str = "__CORE_PLUGIN__";
 
+fn is_in_folder(path: &Path, folder: &str) -> bool {
+  path.parent().and_then(Path::file_name) == Some(OsStr::new(folder))
+}
+
 fn parse_permissions(paths: Vec<PathBuf>) -> Result<Vec<PermissionFile>, Error> {
   let mut permissions = Vec::new();
   for path in paths {
-    let ext = path.extension().unwrap().to_string_lossy().to_string();
+    let ext = path
+      .extension()
+      .map(|e| e.to_string_lossy().to_string())
+      .unwrap_or_default();
     let permission_file = fs::read_to_string(&path).map_err(|e| Error::ReadFile(e, path))?;
     let permission: PermissionFile = match ext.as_str() {
       "toml" => toml::from_str(&permission_file)?,
@@ -85,7 +94,7 @@ pub fn define_permissions<F: Fn(&Path) -> bool>(
     })
     .filter(|p| filter_fn(p))
     // filter schemas
-    .filter(|p| p.parent().unwrap().file_name().unwrap() != PERMISSION_SCHEMAS_FOLDER_NAME)
+    .filter(|p| !is_in_folder(p, PERMISSION_SCHEMAS_FOLDER_NAME))
     .collect::<Vec<PathBuf>>();
 
   // Files inside `out_dir` are listed relative to it so the list survives the target dir being
@@ -232,7 +241,7 @@ pub fn parse_capabilities(pattern: &str) -> Result<BTreeMap<String, Capability>,
     })
     // filter schema files
     // TODO: remove this before stable
-    .filter(|p| p.parent().unwrap().file_name().unwrap() != CAPABILITIES_SCHEMA_FOLDER_NAME)
+    .filter(|p| !is_in_folder(p, CAPABILITIES_SCHEMA_FOLDER_NAME))
   {
     match CapabilityFile::load(&path)? {
       CapabilityFile::Capability(capability) => {
@@ -554,5 +563,33 @@ mod tests {
         "deny-custom"
       ]
     );
+  }
+
+  #[test]
+  fn is_in_folder_handles_unnamed_parents() {
+    assert!(!is_in_folder(Path::new("main.json"), "schemas"));
+    assert!(!is_in_folder(Path::new("../main.json"), "schemas"));
+    assert!(!is_in_folder(Path::new("/main.json"), "schemas"));
+    assert!(!is_in_folder(
+      Path::new("capabilities/main.json"),
+      "schemas"
+    ));
+    assert!(is_in_folder(Path::new("schemas/main.json"), "schemas"));
+    assert!(!is_in_folder(
+      Path::new("schemas/nested/main.json"),
+      "schemas"
+    ));
+  }
+
+  #[test]
+  fn parse_permissions_file_without_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("permission");
+    fs::write(&path, "").unwrap();
+
+    assert!(matches!(
+      parse_permissions(vec![path]),
+      Err(Error::UnknownPermissionFormat(_))
+    ));
   }
 }

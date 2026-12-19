@@ -11,11 +11,11 @@ use crate::{
 use shared_child::SharedChild;
 use std::{
   fs,
-  io::{BufReader, ErrorKind, Write},
+  io::{BufRead, BufReader, ErrorKind, Write},
   path::{Path, PathBuf},
   process::{Command, ExitStatus, Stdio},
   sync::{
-    Arc, Mutex,
+    Arc, LazyLock,
     atomic::{AtomicBool, Ordering},
   },
   time::Duration,
@@ -99,24 +99,17 @@ pub fn run_dev<F: Fn(Option<i32>, ExitReason) + Send + Sync + 'static>(
   }?;
   let dev_child = Arc::new(dev_child);
   let dev_child_stderr = dev_child.take_stderr().unwrap();
-  let mut stderr = BufReader::new(dev_child_stderr);
-  // only the last line is needed to detect cargo compilation errors
-  let last_stderr_line = Arc::new(Mutex::new(None::<String>));
-  let last_stderr_line_ = last_stderr_line.clone();
+  let cargo_compile_error = Arc::new(AtomicBool::default());
+  let cargo_compile_error_ = cargo_compile_error.clone();
   // dropped when the reader thread finishes
   let (stderr_done_tx, stderr_done_rx) = std::sync::mpsc::channel::<()>();
   std::thread::spawn(move || {
     let _stderr_done_tx = stderr_done_tx;
-    let mut buf = Vec::new();
-    let mut io_stderr = std::io::stderr();
-    loop {
-      buf.clear();
-      if let Ok(0) = tauri_utils::io::read_line(&mut stderr, &mut buf) {
-        break;
-      }
-      let _ = io_stderr.write_all(&buf);
-      *last_stderr_line_.lock().unwrap() = Some(String::from_utf8_lossy(&buf).into_owned());
-    }
+    forward_dev_stderr(
+      BufReader::new(dev_child_stderr),
+      std::io::stderr(),
+      &cargo_compile_error_,
+    );
   });
   let dev_child_ = dev_child.clone();
   std::thread::spawn(move || {
@@ -128,22 +121,13 @@ pub fn run_dev<F: Fn(Option<i32>, ExitReason) + Send + Sync + 'static>(
       // give the reader a moment to consume the remaining output,
       // without blocking forever if a grandchild process keeps stderr open
       let _ = stderr_done_rx.recv_timeout(Duration::from_secs(1));
-      let is_cargo_compile_error = last_stderr_line
-        .lock()
-        .unwrap()
-        .take()
-        .map(|l| l.contains("could not compile"))
-        .unwrap_or_default();
-
       on_exit(
         status.code(),
-        if status.code() == Some(101) && is_cargo_compile_error {
-          ExitReason::CompilationFailed
-        } else if manually_killed_app_.load(Ordering::SeqCst) {
-          ExitReason::TriggeredKill
-        } else {
-          ExitReason::NormalExit
-        },
+        dev_failure_reason(
+          status.code(),
+          cargo_compile_error.load(Ordering::SeqCst),
+          manually_killed_app_.load(Ordering::SeqCst),
+        ),
       );
     }
   });
@@ -152,6 +136,34 @@ pub fn run_dev<F: Fn(Option<i32>, ExitReason) + Send + Sync + 'static>(
     manually_killed_app,
     dev_child,
   })
+}
+
+fn forward_dev_stderr(mut stderr: impl BufRead, mut output: impl Write, cargo_error: &AtomicBool) {
+  static CARGO_ERROR: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+    regex::bytes::Regex::new(
+      r"(?:^|\r)(?:\x1b\[[0-9;]*[Km])*error(?:\x1b\[[0-9;]*m)*: (?:could not compile |failed to run custom build command for )",
+    )
+    .unwrap()
+  });
+
+  let mut buf = Vec::new();
+  while matches!(tauri_utils::io::read_line(&mut stderr, &mut buf), Ok(n) if n != 0) {
+    let _ = output.write_all(&buf);
+    if CARGO_ERROR.is_match(&buf) {
+      cargo_error.store(true, Ordering::SeqCst);
+    }
+    buf.clear();
+  }
+}
+
+fn dev_failure_reason(code: Option<i32>, cargo_error: bool, manually_killed: bool) -> ExitReason {
+  if code == Some(101) && cargo_error {
+    ExitReason::CompilationFailed
+  } else if manually_killed {
+    ExitReason::TriggeredKill
+  } else {
+    ExitReason::NormalExit
+  }
 }
 
 pub fn build(
@@ -435,7 +447,49 @@ mod terminal {
 
 #[cfg(test)]
 mod tests {
-  use super::{Options, cargo_command};
+  use super::{
+    AtomicBool, ExitReason, Options, Ordering, cargo_command, dev_failure_reason,
+    forward_dev_stderr,
+  };
+
+  fn dev_exit_reason(code: i32, stderr: &[u8]) -> ExitReason {
+    let cargo_error = AtomicBool::default();
+    forward_dev_stderr(stderr, std::io::sink(), &cargo_error);
+    dev_failure_reason(Some(code), cargo_error.load(Ordering::SeqCst), false)
+  }
+
+  #[test]
+  fn dev_detects_build_script_failure_before_trailing_output() {
+    let stderr = b"\x1b[1m\x1b[96m    Building\x1b[0m [=======> ] 10/12: app\r\
+      \x1b[K\x1b[1m\x1b[91merror\x1b[0m: failed to run custom build command for `app`\n\n\
+      Caused by:\n  process didn't exit successfully (exit status: 1)\n  --- stdout\n\
+      failed to parse JSON: EOF while parsing an object at line 2 column 0\n";
+
+    assert!(matches!(
+      dev_exit_reason(101, stderr),
+      ExitReason::CompilationFailed
+    ));
+  }
+
+  #[test]
+  fn dev_detects_rust_compilation_failure() {
+    let stderr = b"error: could not compile `app` due to 1 previous error\n";
+
+    assert!(matches!(
+      dev_exit_reason(101, stderr),
+      ExitReason::CompilationFailed
+    ));
+    assert!(matches!(dev_exit_reason(1, stderr), ExitReason::NormalExit));
+  }
+
+  #[test]
+  fn dev_does_not_treat_app_stderr_as_compilation_failure() {
+    assert!(matches!(
+      dev_exit_reason(101, b"app: could not compile a report\n"),
+      ExitReason::NormalExit
+    ));
+    assert!(matches!(dev_exit_reason(101, b""), ExitReason::NormalExit));
+  }
 
   fn release_args(args: &[&str]) -> Vec<String> {
     let options = Options {

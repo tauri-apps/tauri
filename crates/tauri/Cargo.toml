@@ -164,7 +164,7 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
 [build-dependencies]
 glob = "0.3"
 heck = "0.5"
-tauri-utils = { workspace = true, features = ["build-2"] }
+tauri-utils = { workspace = true, features = ["build-core"] }
 
 # never built, only here so apps resolve a tauri-build version compatible with this tauri
 [target.'cfg(false)'.build-dependencies]
@@ -208,7 +208,8 @@ objc-exception = []
 # TODO: Remove in v3 - muda does not have this feature anymore
 linux-libxdo = []
 linux-ksni = ["tray-icon?/ksni"]
-isolation = ["tauri-utils/isolation", "tauri-macros/isolation", "uuid"]
+csp-manipulation = ["tauri-macros/csp-manipulation"]
+isolation = ["csp-manipulation", "tauri-utils/isolation", "tauri-macros/isolation", "uuid"]
 custom-protocol = ["tauri-macros/custom-protocol"]
 # TODO: Remove these flags in v3 and/or enable them by default behind a mobile flag https://github.com/tauri-apps/tauri/issues/12384
 native-tls = ["reqwest/native-tls"]

@@ -4,7 +4,7 @@
 
 use anyhow::{Result, anyhow};
 use cargo_toml::{Dependency, Manifest};
-use tauri_utils::config::{AppConfig, Config, PatternKind};
+use tauri_utils::config::{AppConfig, Config};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Diff {
@@ -33,11 +33,13 @@ pub fn check(config: &Config, manifest: &mut Manifest) -> Result<()> {
       name: "tauri-build".into(),
       alias: None,
       kind: DependencyKind::Build,
-      all_cli_managed_features: vec!["isolation"],
-      expected_features: match config.app.security.pattern {
-        PatternKind::Isolation { .. } => vec!["isolation".to_string()],
-        _ => vec![],
-      },
+      all_cli_managed_features: AppConfig::BUILD_FEATURES.to_vec(),
+      expected_features: config
+        .app
+        .build_features()
+        .into_iter()
+        .map(String::from)
+        .collect(),
     },
     AllowlistedDependency {
       name: "tauri".into(),

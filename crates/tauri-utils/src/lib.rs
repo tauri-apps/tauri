@@ -35,11 +35,11 @@ pub mod plugin;
 /// Prepare application resources and sidecars.
 #[cfg(feature = "resources")]
 pub mod resources;
-#[cfg(any(feature = "build", feature = "build-2"))]
+#[cfg(feature = "build-core")]
 pub mod tokens;
 pub mod url;
 
-#[cfg(any(feature = "build", feature = "build-2"))]
+#[cfg(feature = "build-core")]
 pub mod build;
 
 /// Application pattern.

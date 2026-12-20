@@ -83,7 +83,7 @@ pub(crate) enum SandboxDisableReason {
   AppImageUserNamespacesRestricted,
   /// AppImage, no setuid helper, and user namespaces are unavailable altogether.
   AppImageUserNamespacesUnavailable,
-  /// Windows, where this runtime cannot supply CEF with a sandbox broker.
+  /// A Windows build launched without the CEF sandbox bootstrap.
   WindowsBrokerUnavailable,
 }
 
@@ -103,7 +103,7 @@ impl SandboxDisableReason {
          (/proc/sys/user/max_user_namespaces is 0)"
       }
       Self::WindowsBrokerUnavailable => {
-        "the Windows sandbox needs a broker this runtime cannot supply: CEF requires the \
+        "the Windows sandbox broker is missing: CEF requires the \
          application to be hosted by its bootstrap executable as a DLL, and a Tauri \
          application is built as an executable"
       }

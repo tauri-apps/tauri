@@ -7,6 +7,11 @@ rust-version = "1.95"
 license = "Apache-2.0 OR MIT"
 publish = false
 
+[lib]
+name = "cef_example"
+path = "src/main.rs"
+crate-type = ["cdylib"]
+
 [build-dependencies]
 tauri-build = { workspace = true, default-features = true }
 

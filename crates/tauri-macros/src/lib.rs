@@ -162,6 +162,9 @@ pub fn mobile_entry_point(attributes: TokenStream, item: TokenStream) -> TokenSt
 /// }
 /// ```
 ///
+/// Use `#[cef_entry_point(windows_bootstrap)]` on a synchronous `fn()` in a
+/// Windows cdylib loaded by CEF's matching sandbox bootstrap executable.
+///
 /// # Stability
 /// The output of this macro is managed internally by Tauri,
 /// and should not be accessed directly on normal applications.

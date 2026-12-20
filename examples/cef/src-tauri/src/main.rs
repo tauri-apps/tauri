@@ -49,7 +49,7 @@ use runtime_config::RuntimeConfig;
 /// network and utility process. This attribute runs the helper side of that and
 /// returns before the Tauri application is ever built, for any process Chromium
 /// launched with a `--type=` switch.
-#[tauri_runtime_cef::cef_entry_point]
+#[tauri_runtime_cef::cef_entry_point(windows_bootstrap)]
 fn main() {
   let config = RuntimeConfig::from_env();
 

@@ -41,6 +41,10 @@ pub use frame_navigation::{FrameNavigationState, NativeDocumentToken};
 mod window;
 mod window_builder;
 mod window_handle;
+#[cfg(windows)]
+mod windows_bootstrap;
+#[cfg(windows)]
+pub use windows_bootstrap::with_windows_bootstrap;
 
 pub use cef::sys::CEF_API_VERSION_LAST;
 #[cfg(target_os = "macos")]

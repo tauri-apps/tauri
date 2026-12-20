@@ -38,22 +38,21 @@
 //!
 //! # The Windows case
 //!
-//! **Windows currently runs unsandboxed, whatever the policy says.** Chromium's Windows
-//! sandbox is brokered by the executable rather than by the library: CEF wants a
+//! Chromium's Windows sandbox is brokered by the executable rather than by the library:
+//! CEF wants a
 //! `sandbox_info` pointer from `cef_sandbox_info_create()` passed into both
 //! `CefExecuteProcess` and `CefInitialize`, and when it gets a null one it sets
 //! `CefSettings.no_sandbox` itself and appends `--no-sandbox`
-//! (`libcef/browser/main_runner.cc`). This runtime passes null.
+//! (`libcef/browser/main_runner.cc`).
 //!
-//! Fixing that is a packaging change, not a code change: since Chromium M138 the sandbox
+//! Since Chromium M138 the sandbox
 //! entry point can only be linked by a binary built with Chromium's own toolchain, so CEF
 //! ships prebuilt `bootstrap.exe` / `bootstrapc.exe` hosts that load the application as a
-//! DLL exporting `RunWinMain` or `RunConsoleMain` and hand it the pointer. A Tauri
-//! application is built as an executable, so until it can be built and bundled as a
-//! bootstrap-hosted DLL there is nothing to pass.
+//! DLL exporting `RunWinMain` or `RunConsoleMain` and hand it the pointer. The runtime
+//! passes that pointer when entered through the bootstrap.
 //!
-//! Until then the honest thing is to say so: [`windows_sandbox_unavailable`] reports the
-//! gap so [`SandboxPolicy::Auto`] logs it like any other lost sandbox, and
+//! [`windows_sandbox_unavailable`] reports a missing bootstrap so [`SandboxPolicy::Auto`]
+//! logs it like any other lost sandbox, and
 //! [`SandboxPolicy::Required`] fails loudly instead of quietly returning a promise the
 //! platform cannot keep.
 //!
@@ -67,10 +66,12 @@ use crate::runtime::SandboxPolicy;
 
 /// Whether this platform can actually sandbox, given how the runtime initializes CEF.
 ///
-/// Windows cannot yet: see the module docs. Kept as a function of a `cfg` rather than a
-/// `cfg` at every use site so the decision table stays testable on one platform.
-pub(crate) const fn windows_sandbox_unavailable() -> bool {
-  cfg!(windows)
+/// Windows requires sandbox information from the matching CEF bootstrap executable.
+pub(crate) fn windows_sandbox_unavailable() -> bool {
+  #[cfg(windows)]
+  return crate::windows_bootstrap::broker().is_null();
+  #[cfg(not(windows))]
+  false
 }
 
 /// Why the sandbox is being turned off.
@@ -82,7 +83,7 @@ pub(crate) enum SandboxDisableReason {
   AppImageUserNamespacesRestricted,
   /// AppImage, no setuid helper, and user namespaces are unavailable altogether.
   AppImageUserNamespacesUnavailable,
-  /// Windows, where this runtime cannot supply CEF with a sandbox broker.
+  /// A Windows build launched without the CEF sandbox bootstrap.
   WindowsBrokerUnavailable,
 }
 
@@ -102,7 +103,7 @@ impl SandboxDisableReason {
          (/proc/sys/user/max_user_namespaces is 0)"
       }
       Self::WindowsBrokerUnavailable => {
-        "the Windows sandbox needs a broker this runtime cannot supply: CEF requires the \
+        "the Windows sandbox broker is missing: CEF requires the \
          application to be hosted by its bootstrap executable as a DLL, and a Tauri \
          application is built as an executable"
       }
@@ -260,8 +261,8 @@ pub(crate) fn resolve_sandbox_decision(policy: SandboxPolicy) -> SandboxDecision
 }
 
 /// The policy's own answer, with nothing to probe: neither Windows nor macOS has an
-/// equivalent of the AppImage case. macOS therefore keeps the sandbox under
-/// [`SandboxPolicy::Auto`]; Windows cannot, for the reason in the module docs.
+/// equivalent of the AppImage case. macOS keeps the sandbox under
+/// [`SandboxPolicy::Auto`], and Windows keeps it when the bootstrap provides it.
 #[cfg(not(any(
   target_os = "linux",
   target_os = "dragonfly",

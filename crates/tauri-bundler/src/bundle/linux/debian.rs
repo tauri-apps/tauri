@@ -64,7 +64,7 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
   };
   let package_base_name = format!(
     "{}_{}_{}",
-    settings.product_name(),
+    heck::AsKebabCase(settings.product_name()),
     settings.version_string(),
     arch
   );
@@ -460,4 +460,36 @@ fn create_archive(srcs: Vec<PathBuf>, dest: &Path) -> crate::Result<()> {
   }
   builder.into_inner()?.flush()?;
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::bundle::{BundleBinary, PackageSettings, SettingsBuilder};
+
+  #[test]
+  fn deb_filename_uses_package_name() -> crate::Result<()> {
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("example"), b"")?;
+    let settings = SettingsBuilder::new()
+      .project_out_directory(dir.path())
+      .package_settings(PackageSettings {
+        product_name: "TestApp Pro".into(),
+        version: "1.0.0-RC1".into(),
+        description: "test".into(),
+        homepage: None,
+        authors: None,
+        default_run: None,
+      })
+      .binaries(vec![BundleBinary::new("example".into(), true)])
+      .target("x86_64-unknown-linux-gnu".into())
+      .build()?;
+
+    let paths = bundle_project(&settings)?;
+    assert_eq!(
+      paths[0].file_name().unwrap(),
+      "test-app-pro_1.0.0-RC1_amd64.deb"
+    );
+    Ok(())
+  }
 }

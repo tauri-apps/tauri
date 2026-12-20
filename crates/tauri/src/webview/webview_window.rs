@@ -1102,6 +1102,11 @@ impl<R: Runtime, M: Manager<R>> WebviewWindowBuilder<'_, R, M> {
 
   /// Enables clipboard access for the page rendered on **Linux** and **Windows**.
   ///
+  /// On **Windows**, this also lets the page read the clipboard with `navigator.clipboard.read()`
+  /// and `navigator.clipboard.readText()` without WebView2's permission prompt. To allow only
+  /// clipboard reads, answer [`PermissionKind::ClipboardRead`](crate::webview::PermissionKind::ClipboardRead)
+  /// in [`Self::on_permission_request`] instead.
+  ///
   /// **macOS** doesn't provide such method and is always enabled by default,
   /// but you still need to add menu item accelerators to use shortcuts.
   #[must_use]

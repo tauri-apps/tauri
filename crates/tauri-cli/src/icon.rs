@@ -13,7 +13,6 @@ use std::{
   io::{BufWriter, Write},
   path::{Path, PathBuf},
   str::FromStr,
-  sync::Arc,
 };
 
 use clap::{Parser, ValueEnum};
@@ -171,20 +170,22 @@ fn read_source(path: PathBuf) -> Result<Source> {
   if let Some(extension) = path.extension() {
     if extension == "svg" {
       let rtree = {
-        let mut fontdb = usvg::fontdb::Database::new();
-        fontdb.load_system_fonts();
+        let font_resolver = usvg::FontdbResolver::system();
+        let resolvers = usvg::Resolvers {
+          font: &font_resolver,
+          ..usvg::Resolvers::default()
+        };
 
         let opt = usvg::Options {
           // Get file's absolute directory.
           resources_dir: std::fs::canonicalize(&path)
             .ok()
             .and_then(|p| p.parent().map(|p| p.to_path_buf())),
-          fontdb: Arc::new(fontdb),
           ..Default::default()
         };
 
         let svg_data = std::fs::read(&path).fs_context("Failed to read source icon", &path)?;
-        usvg::Tree::from_data(&svg_data, &opt).context(format!(
+        usvg::Tree::from_data(&svg_data, &opt, &resolvers).context(format!(
           "failed to parse SVG source icon {}",
           path.display()
         ))?
@@ -1102,7 +1103,7 @@ mod tests {
   fn svg_landscape() -> usvg::Tree {
     // 40x20 opaque red rectangle
     let data = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="red"/></svg>"#;
-    usvg::Tree::from_data(data, &usvg::Options::default()).unwrap()
+    usvg::Tree::from_data(data, &usvg::Options::default(), &usvg::Resolvers::default()).unwrap()
   }
 
   #[test]

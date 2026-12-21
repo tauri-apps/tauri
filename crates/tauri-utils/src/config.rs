@@ -2918,7 +2918,7 @@ impl CspDirectiveSources {
   /// Whether the given source is configured on this directive or not.
   pub fn contains(&self, source: &str) -> bool {
     match self {
-      Self::Inline(s) => s.contains(&format!("{source} ")) || s.contains(&format!(" {source}")),
+      Self::Inline(s) => s.split_whitespace().any(|token| token == source),
       Self::List(l) => l.contains(&source.into()),
     }
   }
@@ -6317,6 +6317,29 @@ mod test {
       HeaderSource::List(vec!["https://a.example".into(), "https://b.example".into()]).to_string(),
       "https://a.example, https://b.example"
     );
+  }
+
+  #[test]
+  fn csp_directive_sources_contains() {
+    let inline = CspDirectiveSources::Inline("self".into());
+    assert!(inline.contains("self"));
+    assert!(!inline.contains("sel"));
+
+    let inline_multi = CspDirectiveSources::Inline("'self' https://tauri.app".into());
+    assert!(inline_multi.contains("'self'"));
+    assert!(inline_multi.contains("https://tauri.app"));
+    assert!(!inline_multi.contains("https://tauri.app.example"));
+    assert!(!inline_multi.contains("tauri.app"));
+
+    let inline_whitespace = CspDirectiveSources::Inline("  'self'\thttps://tauri.app  \n".into());
+    assert!(inline_whitespace.contains("'self'"));
+    assert!(inline_whitespace.contains("https://tauri.app"));
+    assert!(!inline_whitespace.contains("https://tauri.app.example"));
+    assert!(!inline_whitespace.contains("tauri.app"));
+
+    let list = CspDirectiveSources::List(vec!["'self'".into()]);
+    assert!(list.contains("'self'"));
+    assert!(!list.contains("sel"));
   }
 
   #[test]

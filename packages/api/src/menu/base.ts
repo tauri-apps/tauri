@@ -65,7 +65,11 @@ export function prepareItem(
 
   let prepared = i
 
-  if ('item' in prepared && typeof prepared.item === 'object' && prepared.item.About?.icon) {
+  if (
+    'item' in prepared
+    && typeof prepared.item === 'object'
+    && prepared.item.About?.icon
+  ) {
     prepared = {
       ...prepared,
       item: {

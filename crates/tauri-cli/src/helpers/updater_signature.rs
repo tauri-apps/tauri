@@ -4,7 +4,7 @@
 
 use base64::Engine;
 use minisign::{
-  KeyPair as KP, KeyAlgorithm, PublicKey, PublicKeyBox, SecretKey, SecretKeyBox, SignatureBox, sign,
+  KeyAlgorithm, KeyPair as KP, PublicKey, PublicKeyBox, SecretKey, SecretKeyBox, SignatureBox, sign,
 };
 use std::{
   fs::{self, File, OpenOptions},
@@ -45,8 +45,8 @@ fn write_secret_key(path: &Path, contents: &str) -> std::io::Result<()> {
 
 /// Generate base64 encoded keypair
 pub fn generate_key(password: Option<String>) -> crate::Result<KeyPair> {
-  let KP { pk, sk } =
-    KP::generate_encrypted_keypair(KeyAlgorithm::Ed25519, password).context("failed to generate key pair")?;
+  let KP { pk, sk } = KP::generate_encrypted_keypair(KeyAlgorithm::Ed25519, password)
+    .context("failed to generate key pair")?;
 
   let pk_box_str = pk
     .to_box()

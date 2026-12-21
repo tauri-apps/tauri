@@ -250,9 +250,13 @@ fn generate_control_file(
   if !replaces.is_empty() {
     writeln!(file, "Replaces: {}", replaces.join(", "))?;
   }
-  let mut short_description = settings.short_description().trim();
+  // the synopsis is a single line, a line break would start a new (invalid) field
+  let mut short_description = settings
+    .short_description()
+    .trim()
+    .replace(['\r', '\n'], " ");
   if short_description.is_empty() {
-    short_description = "(none)";
+    short_description = "(none)".to_string();
   }
   let mut long_description = settings.long_description().unwrap_or("").trim();
   if long_description.is_empty() {
@@ -460,4 +464,38 @@ fn create_archive(srcs: Vec<PathBuf>, dest: &Path) -> crate::Result<()> {
   }
   builder.into_inner()?.flush()?;
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::bundle::{BundleBinary, PackageSettings, SettingsBuilder};
+
+  #[test]
+  fn control_file_keeps_multiline_description_on_one_line() {
+    let tmp_dir = tempfile::tempdir().expect("failed to create temp dir");
+    let settings = SettingsBuilder::new()
+      .project_out_directory(tmp_dir.path())
+      .package_settings(PackageSettings {
+        product_name: "TestApp".into(),
+        version: "0.1.0".into(),
+        description: "An app\nthat does things\r\n".into(),
+        homepage: None,
+        authors: None,
+        default_run: None,
+      })
+      .binaries(vec![BundleBinary::new("test-app".into(), true)])
+      .target("x86_64-unknown-linux-gnu".into())
+      .build()
+      .expect("failed to build settings");
+
+    generate_control_file(&settings, "amd64", tmp_dir.path(), tmp_dir.path())
+      .expect("failed to generate control file");
+
+    let control = fs::read_to_string(tmp_dir.path().join("control")).unwrap();
+    assert!(
+      control.ends_with("\nDescription: An app that does things\n (none)\n"),
+      "{control}"
+    );
+  }
 }

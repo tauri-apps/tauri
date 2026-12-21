@@ -4,6 +4,10 @@
 ; write its output into the `$0`-`$9`/`$R0`-`$R9` registers (`.r0` syntax),
 ; so unlike the rest of the installer they can't use named variables.
 ; Each macro documents which registers it uses and clobbers.
+;
+; Paths are pushed on the stack and read with `s` instead of being written into
+; the single quoted parameter string, since a quote in them (e.g. `Bob's App`
+; as the product name) would end that string early and break the build.
 
 ; Sets AppUserModelId on a shortcut
 !macro SetLnkAppUserModelId shortcut
@@ -11,7 +15,8 @@
   ${If} $0 P<> 0
     ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}",.r1)'
     ${If} $1 P<> 0
-      ${IPersistFile::Load} $1 '("${shortcut}", ${STGM_READWRITE})'
+      Push "${shortcut}"
+      ${IPersistFile::Load} $1 '(s, ${STGM_READWRITE})'
       ${IUnknown::QueryInterface} $0 '("${IID_IPropertyStore}",.r2)'
       ${If} $2 P<> 0
         System::Call 'Oleaut32::SysAllocString(w "${BUNDLEID}") p.r3'
@@ -24,7 +29,8 @@
         System::Free $5
         ${IPropertyStore::Commit} $2 ""
         ${IUnknown::Release} $2 ""
-        ${IPersistFile::Save} $1 '("${shortcut}",1)'
+        Push "${shortcut}"
+        ${IPersistFile::Save} $1 '(s,1)'
       ${EndIf}
       ${IUnknown::Release} $1 ""
     ${EndIf}
@@ -70,9 +76,12 @@
   ${If} $0 P<> 0
     ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}",.r1)'
     ${If} $1 P<> 0
-      ${IPersistFile::Load} $1 '("${shortcut}", ${STGM_READWRITE})'
-      ${IShellLink::SetPath} $0 '(w "${target}")'
-      ${IPersistFile::Save} $1 '("${shortcut}",1)'
+      Push "${shortcut}"
+      ${IPersistFile::Load} $1 '(s, ${STGM_READWRITE})'
+      Push "${target}"
+      ${IShellLink::SetPath} $0 '(s)'
+      Push "${shortcut}"
+      ${IPersistFile::Save} $1 '(s,1)'
       ${IUnknown::Release} $1 ""
     ${EndIf}
     ${IUnknown::Release} $0 ""
@@ -103,7 +112,8 @@
   ${If} $0 P<> 0
     ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}", .r1)'
     ${If} $1 P<> 0
-      ${IPersistFile::Load} $1 '("${shortcut}", ${STGM_READ})'
+      Push "${shortcut}"
+      ${IPersistFile::Load} $1 '(s, ${STGM_READ})'
       System::Alloc MAX_PATH
       Pop $2
       ${IShellLink::GetPath} $0 '(.r2, ${MAX_PATH}, 0, ${SLGP_RAWPATH})'

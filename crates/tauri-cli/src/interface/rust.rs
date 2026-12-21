@@ -40,6 +40,8 @@ use tauri_utils::{display_path, platform::Target as TargetPlatform};
 
 mod cargo_config;
 mod desktop;
+#[cfg(target_os = "linux")]
+mod gst_plugin;
 pub mod installation;
 pub mod manifest;
 use crate::helpers::config::custom_sign_settings;
@@ -209,6 +211,15 @@ impl Rust {
       &mut run_args,
       &mut options.features,
       &self.app_settings,
+    );
+
+    // Done once here rather than in `run_dev` so that watcher rebuilds don't repeat it.
+    #[cfg(target_os = "linux")]
+    gst_plugin::install(
+      &self.app_settings,
+      &options,
+      config.bundle.use_local_tools_dir,
+      dirs.tauri,
     );
 
     if options.no_watch {
@@ -919,19 +930,12 @@ impl AppSettings for RustAppSettings {
       .out_dir(options, tauri_dir)
       .context("failed to get project out directory")?;
 
-    let mut path = out_dir.join(bin_name);
-    if matches!(self.target_platform, TargetPlatform::Windows) {
-      // Append the `.exe` extension without overriding the existing extensions
-      let extension = if let Some(extension) = path.extension() {
-        let mut extension = extension.to_os_string();
-        extension.push(".exe");
-        extension
-      } else {
-        "exe".into()
-      };
-      path.set_extension(extension);
-    };
-    Ok(path)
+    let path = out_dir.join(bin_name);
+    Ok(if matches!(self.target_platform, TargetPlatform::Windows) {
+      path.with_added_extension("exe")
+    } else {
+      path
+    })
   }
 
   fn get_binaries(&self, options: &Options, tauri_dir: &Path) -> crate::Result<Vec<BundleBinary>> {

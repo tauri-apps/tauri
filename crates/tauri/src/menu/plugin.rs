@@ -9,7 +9,7 @@ use tauri_runtime::dpi::Position;
 
 use super::{sealed::ContextMenuBase, *};
 use crate::{
-  Manager, ResourceTable, RunEvent, Runtime, State, Webview, Window, command,
+  AppHandle, Manager, ResourceTable, RunEvent, Runtime, State, Webview, Window, command,
   image::JsImage,
   ipc::{Channel, channel::JavaScriptChannelId},
   plugin::{Builder, TauriPlugin},
@@ -710,14 +710,13 @@ async fn popup<R: Runtime>(
     .unwrap_or(Some(current_window));
 
   if let Some(window) = window {
-    let resources_table = webview.resources_table();
     match kind {
       ItemKind::Menu => {
-        let menu = resources_table.get::<Menu<R>>(rid)?;
+        let menu = webview.resources_table().get::<Menu<R>>(rid)?;
         menu.popup_inner(window, at)?;
       }
       ItemKind::Submenu => {
-        let submenu = resources_table.get::<Submenu<R>>(rid)?;
+        let submenu = webview.resources_table().get::<Submenu<R>>(rid)?;
         submenu.popup_inner(window, at)?;
       }
       _ => return Err(crate::Error::UnexpectedMenuKind),

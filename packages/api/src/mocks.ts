@@ -83,7 +83,7 @@ export interface MockIPCOptions {
  *  mockIPC((cmd, payload) => {
  *   switch (cmd) {
  *     case "add":
- *       return (payload.a as number) + (payload.b as number);
+ *       return (payload as { a: number; b: number }).a + (payload as { a: number; b: number }).b;
  *     default:
  *       break;
  *     }

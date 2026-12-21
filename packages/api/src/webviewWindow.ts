@@ -130,7 +130,11 @@ class WebviewWindow {
             typeof options.parent === 'string'
               ? options.parent
               : options.parent?.label,
-          label
+          label,
+          onNewWindow:
+            typeof options?.onNewWindow === 'string'
+              ? { action: options.onNewWindow }
+              : options?.onNewWindow
         }
       })
         .then(async () => this.emit('tauri://created'))
@@ -180,7 +184,7 @@ class WebviewWindow {
    * ```typescript
    * import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
    * const unlisten = await WebviewWindow.getCurrent().listen<string>('state-changed', (event) => {
-   *   console.log(`Got error: ${payload}`);
+   *   console.log(`Got payload: ${event.payload}`);
    * });
    *
    * // call unlisten when your handler goes out of scope e.g. the component is unmounted

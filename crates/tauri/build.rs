@@ -19,6 +19,7 @@ const PLUGINS: &[(&str, &[(&str, bool)])] = &[
     "core:path",
     &[
       ("resolve_directory", true),
+      ("resolve_external_bin", true),
       ("resolve", true),
       ("normalize", true),
       ("join", true),
@@ -289,6 +290,12 @@ fn main() {
         panic!("`{var}` is not set, which is needed to generate the kotlin files for android.")
       })
     }
+
+    println!("cargo:rerun-if-env-changed=WRY_ANDROID_PACKAGE");
+    println!("cargo:rerun-if-env-changed=WRY_ANDROID_LIBRARY");
+    println!("cargo:rerun-if-env-changed=WRY_ANDROID_KOTLIN_FILES_OUT_DIR");
+    println!("cargo:rerun-if-env-changed=TAURI_ANDROID_PROJECT_PATH");
+    println!("cargo:rerun-if-env-changed=TAURI_ANDROID_PACKAGE_UNESCAPED");
 
     if let Some(kotlin_out_dir) = std::env::var_os("WRY_ANDROID_KOTLIN_FILES_OUT_DIR") {
       let package = env_var("WRY_ANDROID_PACKAGE");

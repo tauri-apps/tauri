@@ -520,7 +520,7 @@ impl WindowBuilder for MockWindowBuilder {
     target_os = "netbsd",
     target_os = "openbsd"
   ))]
-  fn transient_for(self, parent: &impl gtk::glib::IsA<gtk::Window>) -> Self {
+  fn transient_for(self, parent: &impl gtk::prelude::IsA<gtk::Window>) -> Self {
     self
   }
 
@@ -572,6 +572,11 @@ impl WindowBuilder for MockWindowBuilder {
 
   #[cfg(target_os = "android")]
   fn created_by_activity_name<S: Into<String>>(self, _class_name: S) -> Self {
+    self
+  }
+
+  #[cfg(target_os = "android")]
+  fn activity_id(self, _activity_id: i32) -> Self {
     self
   }
 

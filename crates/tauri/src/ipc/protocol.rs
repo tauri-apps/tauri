@@ -294,15 +294,21 @@ fn handle_ipc_message<R: Runtime>(request: Request<String>, manager: &AppManager
     serde_json::from_str::<Message>(request.body()).map_err(Into::into)
   });
 
+  let message = message.and_then(|message| {
+    Url::parse(&request.uri().to_string())
+      .map(|url| (message, url))
+      .map_err(crate::Error::InvalidUrl)
+  });
+
   match message {
-    Ok(message) => {
+    Ok((message, url)) => {
       let options = message.options.unwrap_or_default();
 
       let request = InvokeRequest {
         cmd: message.cmd,
         callback: message.callback,
         error: message.error,
-        url: Url::parse(&request.uri().to_string()).expect("invalid IPC request URL"),
+        url,
         body: message.payload.into(),
         headers: options.headers.0,
         invoke_key: message.invoke_key,

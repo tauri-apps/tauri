@@ -21,7 +21,8 @@ pub struct Options {
     short = 'k',
     long,
     conflicts_with("private_key_path"),
-    env = "TAURI_SIGNING_PRIVATE_KEY"
+    env = "TAURI_SIGNING_PRIVATE_KEY",
+    hide_env_values = true
   )]
   private_key: Option<String>,
   /// Load the private key from a file
@@ -33,7 +34,12 @@ pub struct Options {
   )]
   private_key_path: Option<PathBuf>,
   /// Set private key password when signing
-  #[clap(short, long, env = "TAURI_SIGNING_PRIVATE_KEY_PASSWORD")]
+  #[clap(
+    short,
+    long,
+    env = "TAURI_SIGNING_PRIVATE_KEY_PASSWORD",
+    hide_env_values = true
+  )]
   password: Option<String>,
   /// Bind the signature to this app version.
   ///

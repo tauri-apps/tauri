@@ -8,12 +8,11 @@ use crate::{
 };
 
 use std::{
-  collections::HashMap,
+  collections::BTreeMap,
   fs::{File, create_dir_all},
   io::{BufWriter, Write},
   path::{Path, PathBuf},
   str::FromStr,
-  sync::Arc,
 };
 
 use clap::{Parser, ValueEnum};
@@ -171,20 +170,22 @@ fn read_source(path: PathBuf) -> Result<Source> {
   if let Some(extension) = path.extension() {
     if extension == "svg" {
       let rtree = {
-        let mut fontdb = usvg::fontdb::Database::new();
-        fontdb.load_system_fonts();
+        let font_resolver = usvg::FontdbResolver::system();
+        let resolvers = usvg::Resolvers {
+          font: &font_resolver,
+          ..usvg::Resolvers::default()
+        };
 
         let opt = usvg::Options {
           // Get file's absolute directory.
           resources_dir: std::fs::canonicalize(&path)
             .ok()
             .and_then(|p| p.parent().map(|p| p.to_path_buf())),
-          fontdb: Arc::new(fontdb),
           ..Default::default()
         };
 
         let svg_data = std::fs::read(&path).fs_context("Failed to read source icon", &path)?;
-        usvg::Tree::from_data(&svg_data, &opt).context(format!(
+        usvg::Tree::from_data(&svg_data, &opt, &resolvers).context(format!(
           "failed to parse SVG source icon {}",
           path.display()
         ))?
@@ -416,12 +417,12 @@ fn appx(source: &Source, out_dir: &Path) -> Result<()> {
 // Main target: macOS
 fn icns(source: &Source, out_dir: &Path) -> Result<()> {
   log::info!(action = "ICNS"; "Creating icon.icns");
-  let entries: HashMap<String, IcnsEntry> =
+  let entries: BTreeMap<String, IcnsEntry> =
     serde_json::from_slice(include_bytes!("helpers/icns.json")).unwrap();
 
   let mut family = IconFamily::new();
 
-  for (_name, entry) in entries {
+  for entry in entries.into_values() {
     let size = entry.size;
     let mut buf = Vec::new();
 
@@ -1102,7 +1103,7 @@ mod tests {
   fn svg_landscape() -> usvg::Tree {
     // 40x20 opaque red rectangle
     let data = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="red"/></svg>"#;
-    usvg::Tree::from_data(data, &usvg::Options::default()).unwrap()
+    usvg::Tree::from_data(data, &usvg::Options::default(), &usvg::Resolvers::default()).unwrap()
   }
 
   #[test]
@@ -1170,6 +1171,18 @@ mod tests {
     assert_eq!(color("rgb(0 0 0)"), "#000000");
     assert_eq!(color("#11223380"), "#80112233");
     assert_eq!(color("#fff"), "#FFFFFF");
+  }
+
+  #[test]
+  fn icns_is_reproducible() {
+    let out_dir = tempfile::tempdir().unwrap();
+    let path = out_dir.path().join("icon.icns");
+    let source = landscape(64, 64);
+
+    icns(&source, out_dir.path()).unwrap();
+    let first = std::fs::read(&path).unwrap();
+    icns(&source, out_dir.path()).unwrap();
+    assert!(first == std::fs::read(path).unwrap(), "icon.icns changed");
   }
 
   #[test]

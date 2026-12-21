@@ -1,9 +1,9 @@
 [package]
 name = "tauri-cli"
-version = "2.12.6"
+version = "2.13.1"
 authors = ["Tauri Programme within The Commons Conservancy"]
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.92"
 categories = ["gui", "web-programming"]
 license = "Apache-2.0 OR MIT"
 homepage = "https://tauri.app"
@@ -53,12 +53,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 # version should match tauri-utils for deduplication
 json5 = "0.4"
-notify = "8"
-notify-debouncer-full = "0.7"
+notify = "9"
+notify-debouncer-full = "0.8"
 shared_child = "1"
 duct = "1.0"
 toml_edit = { version = "0.25", features = ["serde"] }
-json-patch = "5"
+json-patch = "6"
 tauri-utils = { workspace = true, features = [
   "isolation",
   "schema",
@@ -67,13 +67,13 @@ tauri-utils = { workspace = true, features = [
   "html-manipulation-2",
 ] }
 toml = "1"
-jsonschema = { version = "0.61", default-features = false }
+jsonschema = { version = "0.66", default-features = false }
 handlebars = "6"
 include_dir = "0.7"
 dirs = "7"
 # Careful with updating minisign, often broke our updater signatures.
 # See https://github.com/tauri-apps/tauri/pull/15022 for example.
-minisign = "0.10"
+minisign = "0.11"
 base64 = "0.23"
 ureq = { version = "3", default-features = false, features = ["gzip"] }
 os_info = "3"
@@ -97,14 +97,14 @@ serde-value = "0.7"
 itertools = "0.15"
 local-ip-address = "0.6"
 css-color = "0.2"
-resvg = "0.50"
+resvg = "0.51"
 dunce = "1"
 glob = "0.3"
-# 0.111 raised msrv to 1.91
-oxc_parser = "0.110"
-oxc_span = "0.110"
-oxc_allocator = "0.110"
-oxc_ast = "0.110"
+# 0.127 raised msrv to 1.93
+oxc_parser = "0.126"
+oxc_span = "0.126"
+oxc_allocator = "0.126"
+oxc_ast = "0.126"
 magic_string = "0.3"
 phf = { version = "0.14", features = ["macros"] }
 walkdir = "2"

@@ -42,8 +42,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: install Rust 1.90
-        uses: dtolnay/rust-toolchain@1.90
+      - name: install Rust 1.92
+        uses: dtolnay/rust-toolchain@1.92
 
       - run: npm i -g --force corepack
       - name: setup node
@@ -58,26 +58,9 @@ jobs:
           java-version: 25
           cache: gradle
 
-      - name: Setup NDK
-        uses: nttld/setup-ndk@v1
-        id: setup-ndk
-        with:
-          ndk-version: r29
-          local-cache: true
-
-      # TODO check after https://github.com/nttld/setup-ndk/issues/518 is fixed
-      - name: Restore Android Symlinks
-        if: matrix.platform == 'ubuntu-latest' || matrix.platform == 'macos-latest'
-        env:
-          NDK_HOST: ${{ matrix.platform == 'ubuntu-latest' && 'linux-x86_64' || 'darwin-x86_64' }}
-        run: |
-          directory="${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/$NDK_HOST/bin"
-          find "$directory" -type l | while read link; do
-              current_target=$(readlink "$link")
-              new_target="$directory/$(basename "$current_target")"
-              ln -sf "$new_target" "$link"
-              echo "Changed $(basename "$link") from $current_target to $new_target"
-          done
+      - name: use the preinstalled NDK
+        shell: bash
+        run: echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -98,11 +81,7 @@ jobs:
       - name: init Android Studio project
         working-directory: ./examples/api
         run: cargo tauri android init
-        env:
-          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
 
       - name: build APK
         working-directory: ./examples/api
         run: cargo tauri android build
-        env:
-          NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}

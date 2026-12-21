@@ -61,7 +61,9 @@ fn add_description(schema: Schema, description: impl Into<String>) -> Schema {
 /// Items to help with parsing content into a [`Config`].
 pub mod parse;
 
-use crate::{TitleBarStyle, WindowEffect, WindowEffectState, acl::capability::Capability};
+use crate::{
+  TitleBarStyle, WindowEffect, WindowEffectState, acl::capability::Capability, url::UrlScope,
+};
 
 pub use self::parse::parse;
 
@@ -328,6 +330,7 @@ impl BundleTarget {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AppImageConfig {
   /// Include additional gstreamer dependencies needed for audio and video playback.
+  /// This also bundles Tauri's GStreamer plugin so audio and video can be streamed over `asset://`.
   /// This increases the bundle size by ~15-35MB depending on your build system.
   #[serde(default, alias = "bundle-media-framework")]
   pub bundle_media_framework: bool,
@@ -2182,7 +2185,7 @@ pub struct WindowEffectsConfig {
   /// ## Platform-specific
   ///
   /// - **Windows**: Affects [`WindowEffect::Blur`] and [`WindowEffect::Acrylic`] only
-  /// on Windows 10 v1903+. Doesn't have any effect on Windows 7 or Windows 11.
+  ///   on Windows 10 v1903+. Doesn't have any effect on Windows 7 or Windows 11.
   /// - **macOS**: Only affects Liquid Glass effects.
   pub color: Option<Color>,
   /// Enables interactive glass behavior, which adds a visual response to user interactions.
@@ -2237,6 +2240,61 @@ pub enum ScrollBarStyle {
   /// Requires WebView2 Runtime version 125.0.2535.41 or higher, does nothing on older versions,
   /// see <https://learn.microsoft.com/en-us/microsoft-edge/webview2/release-notes/?tabs=dotnetcsharp#10253541>
   FluentOverlay,
+}
+
+/// Action to perform when a new window is requested to be created.
+#[derive(Debug, PartialEq, Clone, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields, tag = "action")]
+#[non_exhaustive]
+pub enum OnNewWindow {
+  /// Allow the window to be created using the default webview implementation.
+  ///
+  /// The `urls` scope is only checked against the URL initially requested by `window.open`.
+  /// The window is then managed by the webview and Tauri cannot restrict its navigation,
+  /// so it can still be navigated to any URL afterwards (e.g. by the opener or a redirect).
+  /// Use [`Self::AllowTauriWindow`] if navigations must be restricted to the scope too.
+  AllowDefault {
+    /// Only allow URLs matching the given pattern list when set.
+    ///
+    /// Each entry is a glob pattern such as `"https://*.tauri.app/**"`, where `*` does not match `/`
+    /// and `**` matches any number of path segments.
+    /// A pattern without a path such as `"https://tauri.app"` matches any path on that origin.
+    ///
+    /// The full [URLPattern] spec is used instead when the `url-pattern` Cargo feature is enabled.
+    /// See [`UrlScope`] for details.
+    ///
+    /// [URLPattern]: https://developer.mozilla.org/en-US/docs/Web/API/URLPattern
+    urls: Option<Vec<UrlScope>>,
+  },
+  /// Allow the window to be created using a Tauri window.
+  ///
+  /// The created windows are labeled `{label}-created-{n}`, where `{label}` is the label
+  /// of the webview that requested the new window and `{n}` is a counter starting at 0
+  /// (e.g. `main-created-0`).
+  ///
+  /// **Security**: capabilities are matched against window labels with glob patterns,
+  /// so a capability targeting `"windows": ["*"]` or `"windows": ["main*"]` also grants
+  /// its permissions to the windows created for `main`, which may load any URL
+  /// allowed by `urls` (any URL at all if `urls` is not set).
+  /// Scope capabilities to exact window labels (e.g. `"windows": ["main"]`)
+  /// and set `urls` to restrict which URLs these windows can load.
+  AllowTauriWindow {
+    /// Only allow URLs matching the given pattern list when set.
+    ///
+    /// Each entry is a glob pattern such as `"https://*.tauri.app/**"`, where `*` does not match `/`
+    /// and `**` matches any number of path segments.
+    /// A pattern without a path such as `"https://tauri.app"` matches any path on that origin.
+    ///
+    /// The full [URLPattern] spec is used instead when the `url-pattern` Cargo feature is enabled.
+    /// See [`UrlScope`] for details.
+    ///
+    /// [URLPattern]: https://developer.mozilla.org/en-US/docs/Web/API/URLPattern
+    urls: Option<Vec<UrlScope>>,
+  },
+  /// Deny the window from being created.
+  #[default]
+  Deny,
 }
 
 /// The window configuration object.
@@ -2439,7 +2497,7 @@ pub struct WindowConfig {
   /// - **Windows:**
   ///   - `false` has no effect on decorated window, shadow are always ON.
   ///   - `true` will make undecorated window have a 1px white border,
-  /// and on Windows 11, it will have a rounded corners.
+  ///     and on Windows 11, it will have a rounded corners.
   /// - **Linux:** Unsupported.
   #[serde(default = "default_true")]
   pub shadow: bool,
@@ -2487,7 +2545,7 @@ pub struct WindowConfig {
   ///
   /// - **Windows**: Controls WebView2's [`IsZoomControlEnabled`](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/winrt/microsoft_web_webview2_core/corewebview2settings?view=webview2-winrt-1.0.2420.47#iszoomcontrolenabled) setting.
   /// - **MacOS / Linux**: Injects a polyfill that zooms in and out with `ctrl/command` + `-/=`,
-  /// 20% in each step, ranging from 20% to 1000%. Requires `webview:allow-set-webview-zoom` permission
+  ///   20% in each step, ranging from 20% to 1000%. Requires `webview:allow-set-webview-zoom` permission
   ///
   /// - **Android / iOS**: Unsupported.
   #[serde(default, alias = "zoom-hotkeys-enabled")]
@@ -2520,6 +2578,11 @@ pub struct WindowConfig {
   /// ## Warning
   ///
   /// Changing this value between releases will change the IndexedDB, cookies and localstorage location and your app will not be able to access the old data.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **Android**: When `app > androidTauriProtocolHostname` is set, the app itself is always served from
+  ///   `https://<androidTauriProtocolHostname>`; this setting only applies to the other custom protocols.
   #[serde(default, alias = "use-https-scheme")]
   pub use_https_scheme: bool,
   /// Enable web inspector which is usually called browser devtools. Enabled by default.
@@ -2724,6 +2787,13 @@ pub struct WindowConfig {
   ///   operation.
   #[serde(default = "default_true", alias = "general-autofill-enabled")]
   pub general_autofill_enabled: bool,
+  /// Action to perform when a new window is requested to be created.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **Android / iOS**: Unsupported, new window requests are always denied.
+  #[serde(default, alias = "on-new-window")]
+  pub on_new_window: OnNewWindow,
 }
 
 // For [`Self::data_store_identifier`]
@@ -2796,6 +2866,7 @@ impl Default for WindowConfig {
       created_by_activity_name: None,
       requested_by_scene_identifier: None,
       general_autofill_enabled: true,
+      on_new_window: OnNewWindow::default(),
     }
   }
 }
@@ -2847,7 +2918,7 @@ impl CspDirectiveSources {
   /// Whether the given source is configured on this directive or not.
   pub fn contains(&self, source: &str) -> bool {
     match self {
-      Self::Inline(s) => s.contains(&format!("{source} ")) || s.contains(&format!(" {source}")),
+      Self::Inline(s) => s.split_whitespace().any(|token| token == source),
       Self::List(l) => l.contains(&source.into()),
     }
   }
@@ -3046,6 +3117,10 @@ impl FsScope {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AssetProtocolConfig {
   /// The access scope for the asset protocol.
+  ///
+  /// On Linux, `<audio>` and `<video>` elements load `asset://` URLs through a GStreamer plugin
+  /// that reads the file directly, so media playback is not restricted by this scope:
+  /// when the asset protocol is enabled, any file the user can read can be played.
   #[serde(default)]
   pub scope: FsScope,
   /// Enables the asset protocol.
@@ -3376,8 +3451,22 @@ pub struct SecurityConfig {
   /// The Content Security Policy that will be injected on all HTML files on the built application.
   /// If `devCsp` is not specified, this value is also injected on dev.
   ///
+  /// When this option is set, Tauri parses all the frontend assets, and changes the Content Security Policy
+  /// to only allow loading of your own scripts and styles by injecting nonce and hash sources in addition to this setting.
+  ///
   /// This is a really important part of the configuration since it helps you ensure your WebView is secured.
   /// See <https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP>.
+  ///
+  /// ## Common mistakes
+  ///
+  /// Avoid allowing `data:` and `blob:` scheme URLs in `script-src` like `script-src data: blob: ...`,
+  /// this will allow attackers to bypass the protection from the nonces and hashes we inject.
+  /// For example, these will execute when the CSP looks something like `script-src data: blob: 'nonce-rAnd0m';`:
+  ///
+  /// ```html
+  /// <script src="data:text/javascript,alert(document.cookie)"></script>
+  /// <script src="blob:https://app.localhost/abc-123"></script>
+  /// ```
   pub csp: Option<Csp>,
   /// The Content Security Policy that will be injected on all HTML files on development.
   ///
@@ -3634,6 +3723,136 @@ pub struct AppDirectoryOverrides {
   pub log: Option<PathBuf>,
 }
 
+/// Special-use top-level domains that Digital Asset Links can't verify.
+const ANDROID_HOSTNAME_SPECIAL_USE_TLDS: &[&str] = &[
+  "alt", "arpa", "example", "internal", "invalid", "local", "onion", "test",
+];
+
+/// The host the Android app is served from, see `app > androidTauriProtocolHostname`.
+///
+/// A lowercase domain name with at least two labels, such as `app.example.com`, without a scheme, port or path.
+#[derive(Debug, PartialEq, Eq, Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(try_from = "String")]
+pub struct Hostname(
+  #[cfg_attr(
+    feature = "schema",
+    validate(
+      length(max = 253),
+      regex(
+        pattern = r"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+      )
+    )
+  )]
+  String,
+);
+
+impl Hostname {
+  /// The hostname, e.g. `app.example.com`.
+  pub fn as_str(&self) -> &str {
+    &self.0
+  }
+}
+
+impl fmt::Display for Hostname {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(&self.0)
+  }
+}
+
+impl FromStr for Hostname {
+  type Err = String;
+
+  fn from_str(hostname: &str) -> Result<Self, Self::Err> {
+    hostname.to_owned().try_into()
+  }
+}
+
+impl TryFrom<String> for Hostname {
+  type Error = String;
+
+  fn try_from(hostname: String) -> Result<Self, Self::Error> {
+    match validate_android_tauri_protocol_hostname(&hostname) {
+      Ok(()) => Ok(Self(hostname)),
+      Err(reason) => {
+        let suggestion = suggest_android_tauri_protocol_hostname(&hostname)
+          .map(|suggestion| format!(". Use `{suggestion}` instead"))
+          .unwrap_or_default();
+        Err(format!(
+          "invalid `app > androidTauriProtocolHostname` `{hostname}`: it {reason}{suggestion}"
+        ))
+      }
+    }
+  }
+}
+
+/// Applies the host rules of wry's `with_custom_protocol_host` and rejects special-use top-level domains.
+fn validate_android_tauri_protocol_hostname(hostname: &str) -> Result<(), String> {
+  if hostname.len() > 253 {
+    return Err("must not be longer than 253 characters".into());
+  }
+  if hostname.ends_with('.') {
+    return Err("must not end with a dot".into());
+  }
+  if hostname == "localhost" || hostname.ends_with(".localhost") {
+    return Err("must not be `localhost` or a subdomain of it".into());
+  }
+
+  let Some((_, tld)) = hostname.rsplit_once('.') else {
+    return Err("must have at least two labels, like `app.example.com`".into());
+  };
+  for label in hostname.split('.') {
+    if label.is_empty() || label.len() > 63 {
+      return Err("must have labels of 1 to 63 characters".into());
+    }
+    if !label
+      .bytes()
+      .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+      return Err(
+        "must only contain lowercase ASCII letters, digits, hyphens and dots, without a scheme, port or path"
+          .into(),
+      );
+    }
+    if label.starts_with('-') || label.ends_with('-') {
+      return Err("must not have labels starting or ending with a hyphen".into());
+    }
+  }
+
+  // the WHATWG URL parser treats a host whose last label is a number as an IPv4 address
+  if tld.bytes().all(|b| b.is_ascii_digit())
+    || tld
+      .strip_prefix("0x")
+      .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+  {
+    return Err("must not be an IP address".into());
+  }
+  if ANDROID_HOSTNAME_SPECIAL_USE_TLDS.contains(&tld) {
+    return Err(format!(
+      "must not use the special-use top-level domain `.{tld}`, which Digital Asset Links can't verify"
+    ));
+  }
+
+  match Url::parse(&format!("https://{hostname}/")) {
+    Ok(url) if url.host_str() == Some(hostname) => Ok(()),
+    _ => Err("must be a valid domain name".into()),
+  }
+}
+
+/// Extracts a valid hostname from inputs like `https://App.example.com/`.
+fn suggest_android_tauri_protocol_hostname(input: &str) -> Option<String> {
+  let url = if input.contains("://") {
+    Url::parse(input)
+  } else {
+    Url::parse(&format!("https://{input}"))
+  }
+  .ok()?;
+  let hostname = url.host_str()?.trim_end_matches('.');
+  validate_android_tauri_protocol_hostname(hostname)
+    .is_ok()
+    .then(|| hostname.to_owned())
+}
+
 /// The App configuration object.
 ///
 /// See more: <https://v2.tauri.app/reference/config/#appconfig>
@@ -3842,6 +4061,27 @@ pub struct AppConfig {
   ///   Use a base directory variable or an absolute path instead. `$DESKTOP` is not available on Android.
   #[serde(alias = "app-directories-override")]
   pub app_directories_override: Option<AppDirectoriesOverride>,
+  /// Serves the app from `https://<androidTauriProtocolHostname>` instead of `http(s)://tauri.localhost` on Android, so autofill
+  /// services can link webview credentials to the app through [Digital Asset Links](https://developers.google.com/digital-asset-links).
+  ///
+  /// The value is a lowercase domain name such as `app.example.com`, without a scheme, port or path.
+  /// Tauri trusts only this exact origin for IPC. The other custom protocols (`asset`, `ipc` and plugin protocols)
+  /// keep their `http(s)://<protocol>.localhost` URLs, following `useHttpsScheme`.
+  ///
+  /// ## Security
+  ///
+  /// Use a dedicated host that serves nothing but `/.well-known/assetlinks.json`, since WebSocket connections
+  /// and some redirected requests to the host reach the real server. Service workers can't use the host.
+  ///
+  /// ## Warning
+  ///
+  /// Setting or changing this value changes the app origin, so the app can't access its old IndexedDB, cookies
+  /// and localStorage. Backend CORS rules and Content Security Policy sources must allow the new origin.
+  ///
+  /// `http(s)://tauri.localhost` no longer serves the app, so hardcoded URLs such as navigation targets
+  /// or OAuth redirect URIs must use `https://<androidTauriProtocolHostname>` instead.
+  #[serde(alias = "android-tauri-protocol-hostname")]
+  pub android_tauri_protocol_hostname: Option<Hostname>,
 }
 
 impl AppConfig {
@@ -4439,14 +4679,14 @@ pub struct Config {
   /// ## Platform-specific
   ///
   /// - **macOS**: Names the `.app` bundle and the `.dmg`, and sets the bundle's
-  ///    `CFBundleDisplayName` and `CFBundleName` properties. `CFBundleName` can be overridden with
-  ///    [`bundle > macOS > bundleName`](MacConfig::bundle_name).
+  ///   `CFBundleDisplayName` and `CFBundleName` properties. `CFBundleName` can be overridden with
+  ///   [`bundle > macOS > bundleName`](MacConfig::bundle_name).
   /// - **Linux**: Kebab-cased for the Debian and RPM package names, used as the `Name` entry of
-  ///    the desktop file and as the resource directory name under `/usr/lib`.
+  ///   the desktop file and as the resource directory name under `/usr/lib`.
   /// - **Windows**: Names the installers, the installation directory, the Start Menu folder and
-  ///    the `HKCU\Software\<publisher>\<product name>` registry key. It also derives the default
-  ///    WiX upgrade code, which must be unique across applications and can be set explicitly with
-  ///    [`bundle > windows > wix > upgradeCode`](WixConfig::upgrade_code).
+  ///   the `Software\<publisher>\<product name>` registry key. It also derives the default
+  ///   WiX upgrade code, which must be unique across applications and can be set explicitly with
+  ///   [`bundle > windows > wix > upgradeCode`](WixConfig::upgrade_code).
   #[serde(alias = "product-name")]
   #[cfg_attr(feature = "schema", validate(regex(pattern = "^[^/\\:*?\"<>|]+$")))]
   pub product_name: Option<String>,
@@ -4473,10 +4713,10 @@ pub struct Config {
   /// ## Platform-specific
   ///
   /// - **macOS**: Translates to the bundle's CFBundleShortVersionString property and is used as the default CFBundleVersion.
-  ///    You can set an specific bundle version using [`bundle > macOS > bundleVersion`](MacConfig::bundle_version).
+  ///   You can set an specific bundle version using [`bundle > macOS > bundleVersion`](MacConfig::bundle_version).
   /// - **iOS**: Translates to the bundle's CFBundleShortVersionString property and is used as the default CFBundleVersion.
-  ///    You can set an specific bundle version using [`bundle > iOS > bundleVersion`](IosConfig::bundle_version).
-  ///    The `tauri ios build` CLI command has a `--build-number <number>` option that lets you append a build number to the app version.
+  ///   You can set an specific bundle version using [`bundle > iOS > bundleVersion`](IosConfig::bundle_version).
+  ///   The `tauri ios build` CLI command has a `--build-number <number>` option that lets you append a build number to the app version.
   /// - **Android**: By default version 1.0 is used. You can set a version code using [`bundle > android > versionCode`](AndroidConfig::version_code).
   ///
   /// By default version 1.0 is used on Android.
@@ -4714,6 +4954,24 @@ mod build {
     }
   }
 
+  impl ToTokens for OnNewWindow {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+      let prefix = quote! { ::tauri::utils::config::OnNewWindow };
+
+      tokens.append_all(match self {
+        Self::AllowDefault { urls } => {
+          let urls = opt_vec_lit(urls.as_ref(), url_scope_lit);
+          quote! { #prefix::AllowDefault { urls: #urls } }
+        }
+        Self::AllowTauriWindow { urls } => {
+          let urls = opt_vec_lit(urls.as_ref(), url_scope_lit);
+          quote! { #prefix::AllowTauriWindow { urls: #urls } }
+        }
+        Self::Deny => quote! { #prefix::Deny },
+      })
+    }
+  }
+
   impl ToTokens for WindowConfig {
     fn to_tokens(&self, tokens: &mut TokenStream) {
       // For [`Self::data_store_identifier`]
@@ -4785,6 +5043,7 @@ mod build {
       let created_by_activity_name = opt_lit(self.created_by_activity_name.as_ref());
       let requested_by_scene_identifier = opt_lit(self.requested_by_scene_identifier.as_ref());
       let general_autofill_enabled = self.general_autofill_enabled;
+      let on_new_window = &self.on_new_window;
 
       literal_struct!(
         tokens,
@@ -4853,7 +5112,8 @@ mod build {
         activity_name,
         created_by_activity_name,
         requested_by_scene_identifier,
-        general_autofill_enabled
+        general_autofill_enabled,
+        on_new_window
       );
     }
   }
@@ -5319,6 +5579,7 @@ mod build {
       let with_global_tauri = self.with_global_tauri;
       let enable_gtk_app_id = self.enable_gtk_app_id;
       let app_directories_override = opt_lit(self.app_directories_override.as_ref());
+      let android_tauri_protocol_hostname = opt_lit(self.android_tauri_protocol_hostname.as_ref());
 
       literal_struct!(
         tokens,
@@ -5329,8 +5590,18 @@ mod build {
         macos_private_api,
         with_global_tauri,
         enable_gtk_app_id,
-        app_directories_override
+        app_directories_override,
+        android_tauri_protocol_hostname
       );
+    }
+  }
+
+  impl ToTokens for Hostname {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+      let hostname = self.as_str();
+      tokens.append_all(
+        quote! { ::tauri::utils::config::Hostname::try_from(#hostname.to_string()).unwrap() },
+      )
     }
   }
 
@@ -5416,6 +5687,7 @@ mod test {
       with_global_tauri: false,
       enable_gtk_app_id: false,
       app_directories_override: None,
+      android_tauri_protocol_hostname: None,
     };
 
     // create a build config
@@ -5605,6 +5877,174 @@ mod test {
     assert_eq!(
       tokens,
       r#"::tauri::utils::config::AppDirectoriesOverride::Directories(::tauri::utils::config::AppDirectoryOverrides{config:::core::option::Option::None,data:::core::option::Option::None,local_data:::core::option::Option::None,cache:::core::option::Option::None,log:::core::option::Option::Some(::std::path::PathBuf::from("$DATA/logs"))})"#
+    );
+  }
+
+  fn valid_android_tauri_protocol_hostnames() -> Vec<String> {
+    let longest = format!("{0}.{0}.{0}.{1}", "a".repeat(63), "a".repeat(61));
+    let longest_label = format!("{}.com", "a".repeat(63));
+    [
+      "app.example.com",
+      "example.com",
+      "my-app.example.co.uk",
+      "a.b.c.d",
+      "123.example.com",
+      "app.xn--p1ai",
+      "xn--bcher-kva.de",
+      &longest_label,
+      &longest,
+    ]
+    .map(ToOwned::to_owned)
+    .to_vec()
+  }
+
+  #[test]
+  fn android_tauri_protocol_hostname_accepts_domain_names() {
+    for hostname in valid_android_tauri_protocol_hostnames() {
+      let parsed: Hostname = serde_json::from_str(&format!(r#""{hostname}""#))
+        .unwrap_or_else(|e| panic!("{hostname}: {e}"));
+      assert_eq!(parsed.as_str(), hostname);
+    }
+  }
+
+  #[test]
+  fn android_tauri_protocol_hostname_rejects_invalid_hosts() {
+    let too_long = format!("{0}.{0}.{0}.{1}", "a".repeat(63), "a".repeat(62));
+    let too_long_label = format!("{}.com", "a".repeat(64));
+    for hostname in [
+      "",
+      "com",
+      "localhost",
+      "app.localhost",
+      "app.example.com.",
+      ".example.com",
+      "app..example.com",
+      "App.example.com",
+      "app_1.example.com",
+      "-app.example.com",
+      "app-.example.com",
+      "*.example.com",
+      "app.example.com:443",
+      "https://app.example.com",
+      "https://app.example.com/",
+      "app.example.com/index.html",
+      "user@app.example.com",
+      "app example.com",
+      "bücher.de",
+      "127.0.0.1",
+      "app.123",
+      "app.0x7f",
+      "app.0x",
+      "[::1]",
+      "app.local",
+      "app.test",
+      "app.invalid",
+      "app.example",
+      "app.internal",
+      "app.onion",
+      "1.0.0.127.in-addr.arpa",
+      "app.alt",
+      "xn--a.com",
+      &too_long_label,
+      &too_long,
+    ] {
+      assert!(
+        hostname.parse::<Hostname>().is_err(),
+        "`{hostname}` must be rejected"
+      );
+    }
+  }
+
+  #[test]
+  fn android_tauri_protocol_hostname_error_suggests_hostname() {
+    for (input, suggestion) in [
+      ("https://app.example.com/", "app.example.com"),
+      ("https://app.example.com:8443/login", "app.example.com"),
+      ("App.Example.com", "app.example.com"),
+      ("app.example.com/", "app.example.com"),
+      ("app.example.com.", "app.example.com"),
+      ("bücher.de", "xn--bcher-kva.de"),
+    ] {
+      let err = input.parse::<Hostname>().unwrap_err();
+      assert!(
+        err.ends_with(&format!(". Use `{suggestion}` instead")),
+        "{input}: {err}"
+      );
+    }
+
+    for input in ["app.local", "http://localhost/", "127.0.0.1", "app"] {
+      let err = input.parse::<Hostname>().unwrap_err();
+      assert!(!err.contains("Use `"), "{input}: {err}");
+    }
+  }
+
+  #[test]
+  fn android_tauri_protocol_hostname_serde_round_trip() {
+    let config: AppConfig = serde_json::from_value(
+      serde_json::json!({ "androidTauriProtocolHostname": "app.example.com" }),
+    )
+    .unwrap();
+    assert_eq!(
+      config.android_tauri_protocol_hostname,
+      Some("app.example.com".parse().unwrap())
+    );
+
+    let value = serde_json::to_value(&config).unwrap();
+    assert_eq!(value["androidTauriProtocolHostname"], "app.example.com");
+    assert_eq!(serde_json::from_value::<AppConfig>(value).unwrap(), config);
+
+    let kebab_case: AppConfig = serde_json::from_value(
+      serde_json::json!({ "android-tauri-protocol-hostname": "app.example.com" }),
+    )
+    .unwrap();
+    assert_eq!(kebab_case, config);
+
+    let err = serde_json::from_value::<AppConfig>(
+      serde_json::json!({ "androidTauriProtocolHostname": "https://app.example.com/" }),
+    )
+    .unwrap_err();
+    assert!(
+      err.to_string().contains("Use `app.example.com` instead"),
+      "{err}"
+    );
+  }
+
+  #[cfg(feature = "schema")]
+  #[test]
+  fn android_tauri_protocol_hostname_schema_pattern() {
+    let schema = schemars::schema_for!(Hostname).schema;
+    let pattern = schema.string.unwrap().pattern.unwrap();
+    let pattern = regex::Regex::new(&pattern).unwrap();
+
+    for valid in valid_android_tauri_protocol_hostnames() {
+      assert!(pattern.is_match(&valid), "{valid}");
+    }
+    for invalid in [
+      "com",
+      "App.example.com",
+      "https://app.example.com/",
+      "app.example.com.",
+      "-app.example.com",
+      "app_1.example.com",
+    ] {
+      assert!(!pattern.is_match(invalid), "{invalid}");
+    }
+  }
+
+  #[cfg(feature = "build")]
+  #[test]
+  fn android_tauri_protocol_hostname_to_tokens() {
+    use quote::ToTokens;
+
+    let tokens = "app.example.com"
+      .parse::<Hostname>()
+      .unwrap()
+      .to_token_stream()
+      .to_string()
+      .replace(' ', "");
+    assert_eq!(
+      tokens,
+      r#"::tauri::utils::config::Hostname::try_from("app.example.com".to_string()).unwrap()"#
     );
   }
 
@@ -5880,10 +6320,43 @@ mod test {
   }
 
   #[test]
+  fn csp_directive_sources_contains() {
+    let inline = CspDirectiveSources::Inline("self".into());
+    assert!(inline.contains("self"));
+    assert!(!inline.contains("sel"));
+
+    let inline_multi = CspDirectiveSources::Inline("'self' https://tauri.app".into());
+    assert!(inline_multi.contains("'self'"));
+    assert!(inline_multi.contains("https://tauri.app"));
+    assert!(!inline_multi.contains("https://tauri.app.example"));
+    assert!(!inline_multi.contains("tauri.app"));
+
+    let inline_whitespace = CspDirectiveSources::Inline("  'self'\thttps://tauri.app  \n".into());
+    assert!(inline_whitespace.contains("'self'"));
+    assert!(inline_whitespace.contains("https://tauri.app"));
+    assert!(!inline_whitespace.contains("https://tauri.app.example"));
+    assert!(!inline_whitespace.contains("tauri.app"));
+
+    let list = CspDirectiveSources::List(vec!["'self'".into()]);
+    assert!(list.contains("'self'"));
+    assert!(!list.contains("sel"));
+  }
+
+  #[test]
   fn window_config_default_same_as_deserialize() {
     let config_from_deserialization: WindowConfig = serde_json::from_str("{}").unwrap();
     let config_from_default: WindowConfig = WindowConfig::default();
 
     assert_eq!(config_from_deserialization, config_from_default);
+  }
+
+  #[test]
+  fn on_new_window_kebab_case_alias() {
+    let config: WindowConfig =
+      serde_json::from_str(r#"{ "on-new-window": { "action": "allowTauriWindow" } }"#).unwrap();
+    assert_eq!(
+      config.on_new_window,
+      OnNewWindow::AllowTauriWindow { urls: None }
+    );
   }
 }

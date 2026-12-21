@@ -25,7 +25,7 @@
 
 use tauri_utils::config::DebCompression;
 
-use super::freedesktop;
+use super::{freedesktop, gst_plugin};
 use crate::{
   Settings,
   bundle::settings::Arch,
@@ -86,6 +86,8 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
     .context("Failed to build data folders and files")?;
   generate_changelog_file(settings, &data_dir)
     .with_context(|| "Failed to create changelog.gz file")?;
+  copy_gst_plugin(settings, &data_dir)
+    .with_context(|| "Failed to copy the asset GStreamer plugin")?;
   fs_utils::copy_custom_files(&settings.deb().files, &data_dir)
     .context("Failed to copy custom files")?;
 
@@ -338,6 +340,17 @@ fn copy_resource_files(settings: &Settings, data_dir: &Path) -> crate::Result<()
   settings.copy_resources(&resource_dir)
 }
 
+/// Copies the `asset://` GStreamer plugin into its per-app directory in `data_dir`.
+pub fn copy_gst_plugin(settings: &Settings, data_dir: &Path) -> crate::Result<()> {
+  if let Some(plugin) = gst_plugin::extract(settings)? {
+    let dest = data_dir
+      .join(gst_plugin::plugin_dir(settings.product_name()))
+      .join(gst_plugin::PLUGIN_FILE_NAME);
+    fs_utils::copy_file(&plugin, &dest)?;
+  }
+  Ok(())
+}
+
 /// Create an empty file at the given path, creating any parent directories as
 /// needed, then write `data` into the file.
 fn create_file_with_data<P: AsRef<Path>>(path: P, data: &str) -> crate::Result<()> {
@@ -406,7 +419,7 @@ pub(crate) fn tar_and_compress_dir<P: AsRef<Path>>(
   }
 
   let src_dir = src_dir.as_ref();
-  let dest_path = src_dir.with_extension(compression.ext());
+  let dest_path = src_dir.with_added_extension(compression.ext());
   let dest_file = fs_utils::create_file(&dest_path)?;
 
   let mut dest_file = match compression {

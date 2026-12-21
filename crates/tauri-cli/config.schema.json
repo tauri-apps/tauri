@@ -1338,7 +1338,7 @@
       "type": "object",
       "properties": {
         "csp": {
-          "description": "The Content Security Policy that will be injected on all HTML files on the built application.\n If `devCsp` is not specified, this value is also injected on dev.\n\n This is a really important part of the configuration since it helps you ensure your WebView is secured.\n See <https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP>.",
+          "description": "The Content Security Policy that will be injected on all HTML files on the built application.\n If `devCsp` is not specified, this value is also injected on dev.\n\n When this option is set, Tauri parses all the frontend assets, and changes the Content Security Policy\n to only allow loading of your own scripts and styles by injecting nonce and hash sources in addition to this setting.\n\n This is a really important part of the configuration since it helps you ensure your WebView is secured.\n See <https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP>.\n\n ## Common mistakes\n\n Avoid allowing `data:` and `blob:` scheme URLs in `script-src` like `script-src data: blob: ...`,\n this will allow attackers to bypass the protection from the nonces and hashes we inject.\n For example, these will execute when the CSP looks something like `script-src data: blob: 'nonce-rAnd0m';`:\n\n ```html\n <script src=\"data:text/javascript,alert(document.cookie)\"></script>\n <script src=\"blob:https://app.localhost/abc-123\"></script>\n ```",
           "anyOf": [
             {
               "$ref": "#/definitions/Csp"

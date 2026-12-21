@@ -6317,8 +6317,7 @@ mod test {
     assert!(!inline_multi.contains("https://tauri.app.example"));
     assert!(!inline_multi.contains("tauri.app"));
 
-    let inline_whitespace =
-      CspDirectiveSources::Inline("  'self'\thttps://tauri.app  \n".into());
+    let inline_whitespace = CspDirectiveSources::Inline("  'self'\thttps://tauri.app  \n".into());
     assert!(inline_whitespace.contains("'self'"));
     assert!(inline_whitespace.contains("https://tauri.app"));
     assert!(!inline_whitespace.contains("https://tauri.app.example"));

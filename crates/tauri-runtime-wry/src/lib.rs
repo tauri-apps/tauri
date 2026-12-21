@@ -123,7 +123,7 @@ pub use tao::platform::macos::{
 use tauri_runtime::ActivationPolicy;
 
 use std::{
-  cell::RefCell,
+  cell::{Cell, RefCell},
   collections::{
     BTreeMap, HashMap, HashSet,
     hash_map::Entry::{Occupied, Vacant},
@@ -1710,7 +1710,7 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
       let bounds: RectWrapper = bounds.into();
       let bounds = bounds.0;
 
-      if let Some(b) = &mut *webview.0.bounds.lock().unwrap() {
+      if let Some(mut b) = webview.0.bounds.get() {
         let scale_factor = window.scale_factor();
         let size = bounds.size.to_logical::<f32>(scale_factor);
         let position = bounds.position.to_logical::<f32>(scale_factor);
@@ -1719,6 +1719,7 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
         b.height_rate = size.height / window_size.height;
         b.x_rate = position.x / window_size.width;
         b.y_rate = position.y / window_size.height;
+        webview.0.bounds.set(Some(b));
       }
 
       if let Err(e) = webview.set_bounds(bounds) {
@@ -1735,10 +1736,11 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
         let scale_factor = window.scale_factor();
         let size = size.to_logical::<f32>(scale_factor);
 
-        if let Some(b) = &mut *webview.0.bounds.lock().unwrap() {
+        if let Some(mut b) = webview.0.bounds.get() {
           let window_size = webview.room(window);
           b.width_rate = size.width / window_size.width;
           b.height_rate = size.height / window_size.height;
+          webview.0.bounds.set(Some(b));
         }
 
         if let Err(e) = webview.set_bounds(bounds) {
@@ -1759,10 +1761,11 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
         let scale_factor = window.scale_factor();
         let position = position.to_logical::<f32>(scale_factor);
 
-        if let Some(b) = &mut *webview.0.bounds.lock().unwrap() {
+        if let Some(mut b) = webview.0.bounds.get() {
           let window_size = webview.room(window);
           b.x_rate = position.x / window_size.width;
           b.y_rate = position.y / window_size.height;
+          webview.0.bounds.set(Some(b));
         }
 
         if let Err(e) = webview.set_bounds(bounds) {
@@ -1901,7 +1904,7 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
       Ok(bounds) => {
         let scale_factor = window.scale_factor();
         let window_size = webview.room(window);
-        *webview.0.bounds.lock().unwrap() = if auto_resize {
+        webview.0.bounds.set(if auto_resize {
           let size = bounds.size.to_logical::<f32>(scale_factor);
           let position = bounds.position.to_logical::<f32>(scale_factor);
           Some(WebviewBounds {
@@ -1912,7 +1915,7 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
           })
         } else {
           None
-        };
+        });
       }
       Err(e) => {
         log::error!("failed to get webview bounds: {e}");
@@ -2557,7 +2560,7 @@ struct WebviewWrapperInner {
   webview_event_listeners: WebviewEventListeners,
   // the key of the WebContext if it's not shared
   context_key: Option<PathBuf>,
-  bounds: Mutex<Option<WebviewBounds>>,
+  bounds: Cell<Option<WebviewBounds>>,
 }
 
 impl Deref for WebviewWrapper {
@@ -4375,7 +4378,7 @@ enum WebviewKind {
   WindowChild,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct WebviewBounds {
   x_rate: f32,
   y_rate: f32,
@@ -4402,7 +4405,7 @@ impl WebviewWrapper {
 
   /// Sizes this webview to its share of `room`, if it resizes with the window.
   fn resize_in(&self, room: LogicalSize<f32>) {
-    if let Some(b) = &*self.0.bounds.lock().unwrap() {
+    if let Some(b) = self.0.bounds.get() {
       if let Err(e) = self.set_bounds(wry::Rect {
         position: LogicalPosition::new(room.width * b.x_rate, room.height * b.y_rate).into(),
         size: LogicalSize::new(room.width * b.width_rate, room.height * b.height_rate).into(),
@@ -5086,7 +5089,7 @@ You may have it installed on another user account, but it is not available for t
     } else {
       web_context_key
     },
-    bounds: Mutex::new(webview_bounds),
+    bounds: Cell::new(webview_bounds),
   })))
 }
 

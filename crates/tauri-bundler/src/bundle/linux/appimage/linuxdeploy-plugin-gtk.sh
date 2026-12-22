@@ -55,10 +55,20 @@ get_pkgconf_variable() {
 copy_tree() {
     local src=("${@:1:$#-1}")
     local dst="${*:$#}"
+    local abs_dst
+    abs_dst="$(realpath "$dst")"
 
     for elem in "${src[@]}"; do
         mkdir -p "${dst::-1}$elem"
-        cp "$elem" --archive --parents --target-directory="$dst" $verbose
+        if [[ "$elem" == /* ]]; then
+            # Pass a relative path from / to avoid uutils/coreutils <= 0.13.0
+            # dropping --target-directory when joining absolute paths with --parents.
+            pushd / > /dev/null
+            cp "${elem#"${elem%%[!/]*}"}" --archive --parents --target-directory="$abs_dst" $verbose
+            popd > /dev/null
+        else
+            cp "$elem" --archive --parents --target-directory="$dst" $verbose
+        fi
     done
 }
 

@@ -464,6 +464,16 @@ pub enum ActiveTracingSpan {
 
 pub struct WindowsStore(pub RefCell<BTreeMap<WindowId, WindowWrapper>>);
 
+impl WindowsStore {
+  fn remove_window(&self, id: WindowId) -> bool {
+    // Dropping a webview can dispatch native messages (e.g. WebView2's Close)
+    // that access the store again. End the borrow before dropping the window.
+    // See https://github.com/tauri-apps/tauri/issues/16811
+    let removed = self.0.borrow_mut().remove(&id);
+    removed.is_some()
+  }
+}
+
 // Deliberately does not borrow the inner `RefCell`: formatting can happen re-entrantly
 // while the store is already borrowed (e.g. from an event loop callback),
 // which would panic with "already borrowed".
@@ -1699,9 +1709,14 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
 
   fn close(&self) -> Result<()> {
     self.run_on_main_thread_with_webview(|_, webview, windows, window_id| {
-      if let Some(window) = windows.0.borrow_mut().get_mut(&window_id) {
-        window.webviews.retain(|w| w.0.id != webview.0.id);
-      }
+      // Release the store before dropping the webview.
+      // See https://github.com/tauri-apps/tauri/issues/16811
+      let removed = windows
+        .0
+        .borrow_mut()
+        .get_mut(&window_id)
+        .and_then(|w| w.take_webview(webview.0.id));
+      drop(removed);
     })
   }
 
@@ -1788,15 +1803,14 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
 
   #[cfg(desktop)]
   fn reparent(&self, new_parent_window_id: WindowId) -> Result<()> {
-    let mut current_window_id = self.window_id.lock().unwrap();
-
-    let window_id_before_reparent = *current_window_id;
+    let current_window_id = self.window_id.clone();
     let webview_id = self.webview_id;
     self
       .context
       .run_on_main_thread_with_event_loop_blocking(move |_, windows| {
-        let mut windows = windows.0.borrow_mut();
-        let new_parent = windows
+        let source_id = *current_window_id.lock().unwrap();
+        let store = windows.0.borrow();
+        let new_parent = store
           .get(&new_parent_window_id)
           .ok_or(Error::FailedToSendMessage)?;
         let new_parent_window = new_parent.inner.clone().ok_or(Error::FailedToSendMessage)?;
@@ -1809,15 +1823,13 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
         ))]
         let new_parent_gtk_fixed = new_parent.gtk_fixed.clone();
 
-        let webviews = &mut windows
-          .get_mut(&window_id_before_reparent)
-          .ok_or(Error::FailedToSendMessage)?
-          .webviews;
-        let index = webviews
-          .iter()
-          .position(|webview| webview.0.id == webview_id)
+        let webview = store
+          .get(&source_id)
+          .and_then(|w| w.webviews.iter().find(|w| w.0.id == webview_id))
+          .cloned()
           .ok_or(Error::FailedToSendMessage)?;
-        let webview = &webviews[index];
+        // Release the store in case native reparenting re-enters the dispatcher.
+        drop(store);
 
         #[cfg(target_os = "macos")]
         let reparent_result = {
@@ -1847,18 +1859,25 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
           log::error!("failed to reparent webview: {e}");
           Error::FailedToSendMessage
         })?;
-        let webview = webviews.remove(index);
-        windows
+
+        // Recheck the destination and source in case they changed during the call.
+        let mut store = windows.0.borrow_mut();
+        store
+          .get(&new_parent_window_id)
+          .and_then(|w| w.inner.as_ref())
+          .ok_or(Error::FailedToSendMessage)?;
+        let moved = store
+          .get_mut(&source_id)
+          .and_then(|w| w.take_webview(webview_id))
+          .ok_or(Error::FailedToSendMessage)?;
+        store
           .get_mut(&new_parent_window_id)
           .unwrap()
           .webviews
-          .push(webview);
-        Ok::<_, Error>(())
-      })??;
-
-    *current_window_id = new_parent_window_id;
-
-    Ok(())
+          .push(moved);
+        *current_window_id.lock().unwrap() = new_parent_window_id;
+        Ok(())
+      })?
   }
 
   #[cfg(not(desktop))]
@@ -2643,6 +2662,14 @@ pub struct WindowWrapper {
 }
 
 impl WindowWrapper {
+  fn take_webview(&mut self, id: WebviewId) -> Option<WebviewWrapper> {
+    let index = self
+      .webviews
+      .iter()
+      .position(|webview| webview.0.id == id)?;
+    Some(self.webviews.remove(index))
+  }
+
   pub fn label(&self) -> &str {
     &self.label
   }
@@ -3965,8 +3992,7 @@ fn handle_event_loop<T: UserEvent>(
             on_close_requested(callback, window_id, windows);
           }
           TaoWindowEvent::Destroyed => {
-            let removed = windows.0.borrow_mut().remove(&window_id).is_some();
-            if removed {
+            if windows.remove_window(window_id) {
               let is_empty = windows.0.borrow().is_empty();
               if is_empty {
                 let (tx, rx) = channel();
@@ -4096,9 +4122,14 @@ fn on_close_requested<'a, T: UserEvent>(
 }
 
 fn on_window_close(window_id: WindowId, windows: &WindowsStore) {
-  if let Some(window_wrapper) = windows.0.borrow_mut().get_mut(&window_id) {
-    window_wrapper.inner = None;
-  }
+  // Release the store before dropping the native window.
+  // See https://github.com/tauri-apps/tauri/issues/16811
+  let window = windows
+    .0
+    .borrow_mut()
+    .get_mut(&window_id)
+    .and_then(|w| w.inner.take());
+  drop(window);
 }
 
 fn parse_proxy_url(url: &Url) -> Result<ProxyConfig> {

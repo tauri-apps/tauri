@@ -659,8 +659,15 @@ impl WebviewAttributes {
 
   /// Enables clipboard access for the page rendered on **Linux** and **Windows**.
   ///
-  /// **macOS** doesn't provide such method and is always enabled by default,
-  /// but you still need to add menu item accelerators to use shortcuts.
+  /// ## Platform-specific
+  ///
+  /// - **Linux**: The page can copy, cut and paste with `document.execCommand()`, and read the
+  ///   clipboard with `navigator.clipboard.readText()`. By default, it can only copy and cut, and
+  ///   only in response to a user gesture.
+  /// - **Windows**: The page can read the clipboard with `navigator.clipboard.read()` and
+  ///   `navigator.clipboard.readText()` without WebView2's permission prompt.
+  /// - **macOS**: Always enabled, there is no setting for it. You still need to add menu item
+  ///   accelerators to use the clipboard shortcuts.
   #[must_use]
   pub fn enable_clipboard_access(mut self) -> Self {
     self.clipboard = true;

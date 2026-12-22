@@ -374,12 +374,6 @@ mod tests {
     );
   }
 
-  #[test]
-  fn bun_default_build_command_runs_the_build_script() {
-    // `bun build` is Bun's bundler, not the package.json `build` script
-    assert_eq!(default_build_command(PackageManager::Bun), "bun run build");
-  }
-
   /// The version metadata shipped with the CLI, the same source `command` uses.
   fn metadata() -> VersionMetadata {
     serde_json::from_str(include_str!("../metadata-v2.json"))

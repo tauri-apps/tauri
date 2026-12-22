@@ -132,7 +132,7 @@ impl From<Options> for DevOptions {
 }
 
 pub fn command(options: Options, noise_level: NoiseLevel) -> Result<()> {
-  let dirs = crate::helpers::app_paths::resolve_dirs();
+  let dirs = crate::helpers::app_paths::resolve_dirs()?;
 
   let result = run_command(options, noise_level, dirs);
   if result.is_err() {

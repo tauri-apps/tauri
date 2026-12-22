@@ -123,7 +123,7 @@ pub use tao::platform::macos::{
 use tauri_runtime::ActivationPolicy;
 
 use std::{
-  cell::RefCell,
+  cell::{Cell, RefCell},
   collections::{
     BTreeMap, HashMap, HashSet,
     hash_map::Entry::{Occupied, Vacant},
@@ -464,6 +464,16 @@ pub enum ActiveTracingSpan {
 
 pub struct WindowsStore(pub RefCell<BTreeMap<WindowId, WindowWrapper>>);
 
+impl WindowsStore {
+  fn remove_window(&self, id: WindowId) -> bool {
+    // Dropping a webview can dispatch native messages (e.g. WebView2's Close)
+    // that access the store again. End the borrow before dropping the window.
+    // See https://github.com/tauri-apps/tauri/issues/16811
+    let removed = self.0.borrow_mut().remove(&id);
+    removed.is_some()
+  }
+}
+
 // Deliberately does not borrow the inner `RefCell`: formatting can happen re-entrantly
 // while the store is already borrowed (e.g. from an event loop callback),
 // which would panic with "already borrowed".
@@ -567,7 +577,7 @@ impl WindowEventWrapper {
                   window
                     .webviews
                     .iter()
-                    .find(|w| w.label == last_focused_webview_label)
+                    .find(|w| w.0.label == last_focused_webview_label)
                 });
             *focused_webview = FocusState::WindowFocused;
             if let Some(should_focus_webview) = should_focus_webview {
@@ -1509,7 +1519,7 @@ impl<T: UserEvent> WryWebviewDispatcher<T> {
         let webview_handle = windows.0.borrow().get(&window_id).map(|w| {
           (
             w.inner.clone(),
-            w.webviews.iter().find(|w| w.id == webview_id).cloned(),
+            w.webviews.iter().find(|w| w.0.id == webview_id).cloned(),
           )
         });
         if let Some((Some(window), Some(webview))) = webview_handle {
@@ -1549,9 +1559,10 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
           .0
           .borrow()
           .get(&window_id)
-          .and_then(|w| w.webviews.iter().find(|w| w.id == webview_id).cloned());
+          .and_then(|w| w.webviews.iter().find(|w| w.0.id == webview_id).cloned());
         let Some(webview) = webview else { return };
         webview
+          .0
           .webview_event_listeners
           .lock()
           .unwrap()
@@ -1588,8 +1599,8 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
       #[cfg(target_os = "ios")]
       {
         use wry::WebViewExtIOS;
-        let platform_webview = webview.inner.webview();
-        let manager = webview.inner.manager();
+        let platform_webview = webview.webview();
+        let manager = webview.manager();
 
         f(Webview {
           webview: Retained::as_ptr(&platform_webview).cast_mut() as *mut std::ffi::c_void,
@@ -1698,9 +1709,14 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
 
   fn close(&self) -> Result<()> {
     self.run_on_main_thread_with_webview(|_, webview, windows, window_id| {
-      if let Some(window) = windows.0.borrow_mut().get_mut(&window_id) {
-        window.webviews.retain(|w| w.id != webview.id);
-      }
+      // Release the store before dropping the webview.
+      // See https://github.com/tauri-apps/tauri/issues/16811
+      let removed = windows
+        .0
+        .borrow_mut()
+        .get_mut(&window_id)
+        .and_then(|w| w.take_webview(webview.0.id));
+      drop(removed);
     })
   }
 
@@ -1709,7 +1725,7 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
       let bounds: RectWrapper = bounds.into();
       let bounds = bounds.0;
 
-      if let Some(b) = &mut *webview.bounds.lock().unwrap() {
+      if let Some(mut b) = webview.0.bounds.get() {
         let scale_factor = window.scale_factor();
         let size = bounds.size.to_logical::<f32>(scale_factor);
         let position = bounds.position.to_logical::<f32>(scale_factor);
@@ -1718,6 +1734,7 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
         b.height_rate = size.height / window_size.height;
         b.x_rate = position.x / window_size.width;
         b.y_rate = position.y / window_size.height;
+        webview.0.bounds.set(Some(b));
       }
 
       if let Err(e) = webview.set_bounds(bounds) {
@@ -1734,10 +1751,11 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
         let scale_factor = window.scale_factor();
         let size = size.to_logical::<f32>(scale_factor);
 
-        if let Some(b) = &mut *webview.bounds.lock().unwrap() {
+        if let Some(mut b) = webview.0.bounds.get() {
           let window_size = webview.room(window);
           b.width_rate = size.width / window_size.width;
           b.height_rate = size.height / window_size.height;
+          webview.0.bounds.set(Some(b));
         }
 
         if let Err(e) = webview.set_bounds(bounds) {
@@ -1758,10 +1776,11 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
         let scale_factor = window.scale_factor();
         let position = position.to_logical::<f32>(scale_factor);
 
-        if let Some(b) = &mut *webview.bounds.lock().unwrap() {
+        if let Some(mut b) = webview.0.bounds.get() {
           let window_size = webview.room(window);
           b.x_rate = position.x / window_size.width;
           b.y_rate = position.y / window_size.height;
+          webview.0.bounds.set(Some(b));
         }
 
         if let Err(e) = webview.set_bounds(bounds) {
@@ -1784,15 +1803,14 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
 
   #[cfg(desktop)]
   fn reparent(&self, new_parent_window_id: WindowId) -> Result<()> {
-    let mut current_window_id = self.window_id.lock().unwrap();
-
-    let window_id_before_reparent = *current_window_id;
+    let current_window_id = self.window_id.clone();
     let webview_id = self.webview_id;
     self
       .context
       .run_on_main_thread_with_event_loop_blocking(move |_, windows| {
-        let mut windows = windows.0.borrow_mut();
-        let new_parent = windows
+        let source_id = *current_window_id.lock().unwrap();
+        let store = windows.0.borrow();
+        let new_parent = store
           .get(&new_parent_window_id)
           .ok_or(Error::FailedToSendMessage)?;
         let new_parent_window = new_parent.inner.clone().ok_or(Error::FailedToSendMessage)?;
@@ -1805,23 +1823,21 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
         ))]
         let new_parent_gtk_fixed = new_parent.gtk_fixed.clone();
 
-        let webviews = &mut windows
-          .get_mut(&window_id_before_reparent)
-          .ok_or(Error::FailedToSendMessage)?
-          .webviews;
-        let index = webviews
-          .iter()
-          .position(|webview| webview.id == webview_id)
+        let webview = store
+          .get(&source_id)
+          .and_then(|w| w.webviews.iter().find(|w| w.0.id == webview_id))
+          .cloned()
           .ok_or(Error::FailedToSendMessage)?;
-        let webview = &webviews[index];
+        // Release the store in case native reparenting re-enters the dispatcher.
+        drop(store);
 
         #[cfg(target_os = "macos")]
         let reparent_result = {
           use wry::WebViewExtMacOS;
-          webview.inner.reparent(new_parent_window.ns_window() as _)
+          webview.reparent(new_parent_window.ns_window() as _)
         };
         #[cfg(windows)]
-        let reparent_result = { webview.inner.reparent(new_parent_window.hwnd()) };
+        let reparent_result = { webview.reparent(new_parent_window.hwnd()) };
 
         #[cfg(any(
           target_os = "linux",
@@ -1832,9 +1848,9 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
         ))]
         let reparent_result = {
           if let Some(fixed) = &new_parent_gtk_fixed {
-            webview.inner.reparent(fixed)
+            webview.reparent(fixed)
           } else if let Some(container) = new_parent_window.default_vbox() {
-            webview.inner.reparent(container)
+            webview.reparent(container)
           } else {
             Err(wry::Error::MessageSender)
           }
@@ -1843,18 +1859,25 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
           log::error!("failed to reparent webview: {e}");
           Error::FailedToSendMessage
         })?;
-        let webview = webviews.remove(index);
-        windows
+
+        // Recheck the destination and source in case they changed during the call.
+        let mut store = windows.0.borrow_mut();
+        store
+          .get(&new_parent_window_id)
+          .and_then(|w| w.inner.as_ref())
+          .ok_or(Error::FailedToSendMessage)?;
+        let moved = store
+          .get_mut(&source_id)
+          .and_then(|w| w.take_webview(webview_id))
+          .ok_or(Error::FailedToSendMessage)?;
+        store
           .get_mut(&new_parent_window_id)
           .unwrap()
           .webviews
-          .push(webview);
-        Ok::<_, Error>(())
-      })??;
-
-    *current_window_id = new_parent_window_id;
-
-    Ok(())
+          .push(moved);
+        *current_window_id.lock().unwrap() = new_parent_window_id;
+        Ok(())
+      })?
   }
 
   #[cfg(not(desktop))]
@@ -1900,7 +1923,7 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
       Ok(bounds) => {
         let scale_factor = window.scale_factor();
         let window_size = webview.room(window);
-        *webview.bounds.lock().unwrap() = if auto_resize {
+        webview.0.bounds.set(if auto_resize {
           let size = bounds.size.to_logical::<f32>(scale_factor);
           let position = bounds.position.to_logical::<f32>(scale_factor);
           Some(WebviewBounds {
@@ -1911,7 +1934,7 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
           })
         } else {
           None
-        };
+        });
       }
       Err(e) => {
         log::error!("failed to get webview bounds: {e}");
@@ -2546,15 +2569,17 @@ impl<T: UserEvent> WindowDispatch<T> for WryWindowDispatcher<T> {
 }
 
 #[derive(Clone)]
-pub struct WebviewWrapper {
+pub struct WebviewWrapper(Rc<WebviewWrapperInner>);
+
+struct WebviewWrapperInner {
   label: String,
   id: WebviewId,
-  inner: Rc<WebView>,
+  webview: WebView,
   context_store: WebContextStore,
   webview_event_listeners: WebviewEventListeners,
   // the key of the WebContext if it's not shared
   context_key: Option<PathBuf>,
-  bounds: Arc<Mutex<Option<WebviewBounds>>>,
+  bounds: Cell<Option<WebviewBounds>>,
 }
 
 impl Deref for WebviewWrapper {
@@ -2562,33 +2587,31 @@ impl Deref for WebviewWrapper {
 
   #[inline(always)]
   fn deref(&self) -> &Self::Target {
-    &self.inner
+    &self.0.webview
   }
 }
 
-impl Drop for WebviewWrapper {
+impl Drop for WebviewWrapperInner {
   fn drop(&mut self) {
-    if Rc::get_mut(&mut self.inner).is_some() {
-      let mut context_store = self.context_store.lock().unwrap();
+    let mut context_store = self.context_store.lock().unwrap();
 
-      if let Some(web_context) = context_store.get_mut(&self.context_key) {
-        web_context.referenced_by_webviews.remove(&self.label);
+    if let Some(web_context) = context_store.get_mut(&self.context_key) {
+      web_context.referenced_by_webviews.remove(&self.label);
 
-        // https://github.com/tauri-apps/tauri/issues/14626
-        // Because WebKit does not close its network process even when no webviews are running,
-        // we need to ensure to re-use the existing process on Linux by keeping the WebContext
-        // alive for the lifetime of the app.
-        // WebKit on macOS handles this itself.
-        #[cfg(not(any(
-          target_os = "linux",
-          target_os = "dragonfly",
-          target_os = "freebsd",
-          target_os = "netbsd",
-          target_os = "openbsd"
-        )))]
-        if web_context.referenced_by_webviews.is_empty() {
-          context_store.remove(&self.context_key);
-        }
+      // https://github.com/tauri-apps/tauri/issues/14626
+      // Because WebKit does not close its network process even when no webviews are running,
+      // we need to ensure to re-use the existing process on Linux by keeping the WebContext
+      // alive for the lifetime of the app.
+      // WebKit on macOS handles this itself.
+      #[cfg(not(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+      )))]
+      if web_context.referenced_by_webviews.is_empty() {
+        context_store.remove(&self.context_key);
       }
     }
   }
@@ -2639,6 +2662,14 @@ pub struct WindowWrapper {
 }
 
 impl WindowWrapper {
+  fn take_webview(&mut self, id: WebviewId) -> Option<WebviewWrapper> {
+    let index = self
+      .webviews
+      .iter()
+      .position(|webview| webview.0.id == id)?;
+    Some(self.webviews.remove(index))
+  }
+
   pub fn label(&self) -> &str {
     &self.label
   }
@@ -3872,9 +3903,9 @@ fn handle_event_loop<T: UserEvent>(
     Event::UserEvent(Message::WebviewEvent(window_id, webview_id, event)) => {
       let windows_ref = windows.0.borrow();
       if let Some(window) = windows_ref.get(&window_id) {
-        if let Some(webview) = window.webviews.iter().find(|w| w.id == webview_id) {
-          let label = webview.label.clone();
-          let webview_event_listeners = webview.webview_event_listeners.clone();
+        if let Some(webview) = window.webviews.iter().find(|w| w.0.id == webview_id) {
+          let label = webview.0.label.clone();
+          let webview_event_listeners = webview.0.webview_event_listeners.clone();
 
           drop(windows_ref);
 
@@ -3961,8 +3992,7 @@ fn handle_event_loop<T: UserEvent>(
             on_close_requested(callback, window_id, windows);
           }
           TaoWindowEvent::Destroyed => {
-            let removed = windows.0.borrow_mut().remove(&window_id).is_some();
-            if removed {
+            if windows.remove_window(window_id) {
               let is_empty = windows.0.borrow().is_empty();
               if is_empty {
                 let (tx, rx) = channel();
@@ -4092,9 +4122,14 @@ fn on_close_requested<'a, T: UserEvent>(
 }
 
 fn on_window_close(window_id: WindowId, windows: &WindowsStore) {
-  if let Some(window_wrapper) = windows.0.borrow_mut().get_mut(&window_id) {
-    window_wrapper.inner = None;
-  }
+  // Release the store before dropping the native window.
+  // See https://github.com/tauri-apps/tauri/issues/16811
+  let window = windows
+    .0
+    .borrow_mut()
+    .get_mut(&window_id)
+    .and_then(|w| w.inner.take());
+  drop(window);
 }
 
 fn parse_proxy_url(url: &Url) -> Result<ProxyConfig> {
@@ -4374,7 +4409,7 @@ enum WebviewKind {
   WindowChild,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct WebviewBounds {
   x_rate: f32,
   y_rate: f32,
@@ -4401,7 +4436,7 @@ impl WebviewWrapper {
 
   /// Sizes this webview to its share of `room`, if it resizes with the window.
   fn resize_in(&self, room: LogicalSize<f32>) {
-    if let Some(b) = &*self.bounds.lock().unwrap() {
+    if let Some(b) = self.0.bounds.get() {
       if let Err(e) = self.set_bounds(wry::Rect {
         position: LogicalPosition::new(room.width * b.x_rate, room.height * b.y_rate).into(),
         size: LogicalSize::new(room.width * b.width_rate, room.height * b.height_rate).into(),
@@ -4863,7 +4898,7 @@ You may have it installed on another user account, but it is not available for t
       webview_builder = webview_builder.with_on_web_content_process_terminate_handler(move || {
         if let Ok(windows) = &context_.main_thread.windows.0.try_borrow() {
           if let Some(window) = windows.get(&*window_id_.lock().unwrap()) {
-            if let Some(webview) = window.webviews.iter().find(|w| w.id == id) {
+            if let Some(webview) = window.webviews.iter().find(|w| w.0.id == id) {
               match webview.reload() {
                 Ok(_) => log::debug!("webview reloaded"),
                 Err(e) => log::error!("failed to reload webview: {e}"),
@@ -5074,10 +5109,10 @@ You may have it installed on another user account, but it is not available for t
     }
   }
 
-  Ok(WebviewWrapper {
+  Ok(WebviewWrapper(Rc::new(WebviewWrapperInner {
     label,
     id,
-    inner: Rc::new(webview),
+    webview,
     context_store: context.main_thread.web_context.clone(),
     webview_event_listeners: Default::default(),
     context_key: if automation_enabled {
@@ -5085,8 +5120,8 @@ You may have it installed on another user account, but it is not available for t
     } else {
       web_context_key
     },
-    bounds: Arc::new(Mutex::new(webview_bounds)),
-  })
+    bounds: Cell::new(webview_bounds),
+  })))
 }
 
 /// Create a wry ipc handler from a tauri ipc handler.

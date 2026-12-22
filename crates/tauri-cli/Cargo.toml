@@ -58,7 +58,7 @@ notify-debouncer-full = "0.8"
 shared_child = "1"
 duct = "1.0"
 toml_edit = { version = "0.25", features = ["serde"] }
-json-patch = "5"
+json-patch = "6"
 tauri-utils = { workspace = true, features = [
   "isolation",
   "schema",
@@ -67,13 +67,13 @@ tauri-utils = { workspace = true, features = [
   "html-manipulation-2",
 ] }
 toml = "1"
-jsonschema = { version = "0.64", default-features = false }
+jsonschema = { version = "0.66", default-features = false }
 handlebars = "6"
 include_dir = "0.7"
 dirs = "7"
 # Careful with updating minisign, often broke our updater signatures.
 # See https://github.com/tauri-apps/tauri/pull/15022 for example.
-minisign = "0.10"
+minisign = "0.11"
 base64 = "0.23"
 ureq = { version = "3", default-features = false, features = ["gzip"] }
 os_info = "3"
@@ -97,7 +97,7 @@ serde-value = "0.7"
 itertools = "0.15"
 local-ip-address = "0.6"
 css-color = "0.2"
-resvg = "0.50"
+resvg = "0.51"
 dunce = "1"
 glob = "0.3"
 # 0.127 raised msrv to 1.93

@@ -87,8 +87,8 @@ pub fn remove_profile(
   // and the webview breaks if the profile is deleted under it
   for window in windows.0.borrow().values() {
     for webview in &window.webviews {
-      if webview_profile_name(&webview.inner).is_some_and(|n| n.eq_ignore_ascii_case(&name)) {
-        cb(Err(Error::ProfileInUse(webview.label.clone())));
+      if webview_profile_name(webview).is_some_and(|n| n.eq_ignore_ascii_case(&name)) {
+        cb(Err(Error::ProfileInUse(webview.0.label.clone())));
         return;
       }
     }

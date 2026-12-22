@@ -1137,6 +1137,9 @@ fn main() {
   ///
   /// By default wry passes `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`
   /// so if you use this method, you also need to disable these components by yourself if you want.
+  ///
+  /// Setting this prevents wry from automatically adding the proxy argument for
+  /// [`proxy_url`](Self::proxy_url); include `--proxy-server=<url>` in the arguments if you need a proxy.
   #[must_use]
   pub fn additional_browser_args(mut self, additional_args: &str) -> Self {
     self.webview_attributes.additional_browser_args = Some(additional_args.to_string());
@@ -1193,6 +1196,11 @@ fn main() {
   /// ## Platform-specific
   ///
   /// - **macOS**: Requires the `macos-proxy` feature flag and only compiles for macOS 14+.
+  /// - **Windows**:
+  ///   - Implemented via the `--proxy-server` browser argument; webview instances with different
+  ///     proxy URLs must also have different [data directories](Self::data_directory).
+  ///   - Ignored if [`additional_browser_args`](Self::additional_browser_args) is also set;
+  ///     include `--proxy-server=<url>` in `additional_browser_args` instead.
   #[must_use]
   pub fn proxy_url(mut self, url: Url) -> Self {
     self.webview_attributes.proxy_url = Some(url);

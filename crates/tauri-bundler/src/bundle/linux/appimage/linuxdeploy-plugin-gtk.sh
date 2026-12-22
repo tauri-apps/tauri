@@ -62,10 +62,9 @@ copy_tree() {
         mkdir -p "${dst::-1}$elem"
         if [[ "$elem" == /* ]]; then
             # Pass a relative path from / to avoid uutils/coreutils <= 0.13.0
-            # dropping --target-directory when joining absolute paths with --parents.
-            pushd / > /dev/null
-            cp "${elem#"${elem%%[!/]*}"}" --archive --parents --target-directory="$abs_dst" $verbose
-            popd > /dev/null
+            # dropping --target-directory when joining absolute paths with --parents
+            # (fixed upstream in uutils/coreutils#17051, closes #17050; tauri#16866).
+            (cd / && cp "${elem#"${elem%%[!/]*}"}" --archive --parents --target-directory="$abs_dst" $verbose)
         else
             cp "$elem" --archive --parents --target-directory="$dst" $verbose
         fi

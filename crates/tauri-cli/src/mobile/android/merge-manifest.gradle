@@ -1,0 +1,113 @@
+// Copyright 2019-2024 Tauri Programme within The Commons Conservancy
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
+
+// This script is installed by the Tauri CLI.
+
+import com.android.manifmerger.ManifestMerger2
+import com.android.manifmerger.MergingReport
+import com.android.utils.StdLogger
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        // Keep this in step with the Android Gradle plugin in the project template.
+        classpath 'com.android.tools.build:manifest-merger:32.5.2'
+    }
+}
+
+abstract class MergeTauriManifest extends DefaultTask {
+    @InputFile
+    abstract RegularFileProperty getMainManifest()
+
+    @InputFile
+    abstract RegularFileProperty getOverlayManifest()
+
+    @Input
+    abstract Property<String> getNamespace()
+
+    @OutputFile
+    abstract RegularFileProperty getMergedManifest()
+
+    @TaskAction
+    void merge() {
+        def logger = new StdLogger(StdLogger.Level.WARNING)
+        def report = ManifestMerger2.newMerger(
+            mainManifest.get().asFile,
+            logger,
+            ManifestMerger2.MergeType.APPLICATION
+        )
+            .setNamespace(namespace.get())
+            .setPlaceHolderValue('packageName', namespace.get())
+            .addFlavorAndBuildTypeManifest(overlayManifest.get().asFile)
+            // Gradle still needs the placeholders and tools markers for the variant and libraries.
+            .withFeatures(ManifestMerger2.Invoker.Feature.NO_PLACEHOLDER_REPLACEMENT)
+            .merge()
+
+        report.log(logger)
+        if (!report.result.isSuccess()) {
+            throw new GradleException('Failed to merge the Tauri Android manifest overlay')
+        }
+
+        def document = report.getMergedXmlDocument(MergingReport.MergedManifestKind.MERGED)
+        // The app's namespace and application ID are supplied by its Gradle configuration.
+        document.xml.documentElement.removeAttribute('package')
+        def output = mergedManifest.get().asFile.toPath()
+        Files.createDirectories(output.parent)
+        def temporary = Files.createTempFile(output.parent, 'manifest-', '.xml')
+        try {
+            Files.writeString(temporary, document.prettyPrint())
+            Files.move(temporary, output, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            Files.deleteIfExists(temporary)
+        }
+    }
+}
+
+if (!plugins.hasPlugin('com.android.application')) {
+    tasks.register('mergeTauriManifest', MergeTauriManifest) {
+        mainManifest.set(file(System.getenv('TAURI_MANIFEST_MAIN')))
+        overlayManifest.set(file(System.getenv('TAURI_MANIFEST_OVERLAY')))
+        mergedManifest.set(file(System.getenv('TAURI_MANIFEST_OUTPUT')))
+        namespace.set(System.getenv('TAURI_MANIFEST_NAMESPACE'))
+    }
+    return
+}
+
+def overlay = rootProject.file('../../AndroidManifest.xml')
+if (overlay.isFile()) {
+    androidComponents.finalizeDsl { extension ->
+        def main = extension.sourceSets.getByName('main').manifest
+        def base = file('src/main/AndroidManifest.xml')
+        if (main.srcFile.canonicalFile != base.canonicalFile) {
+            throw new GradleException(
+                "Tauri Android manifest overlays require the default Gradle main manifest at ${base}; found ${main.srcFile}"
+            )
+        }
+
+        def output = rootProject.file('.gradle/tauri/AndroidManifest.xml')
+        main.srcFile(output)
+
+        def appNamespace = extension.namespace
+        def rustBuilds = tasks.matching { it.group == 'rust' && it.name.startsWith('rustBuild') }
+        def mergeManifest = tasks.register('mergeTauriManifest', MergeTauriManifest) {
+            mainManifest.set(base)
+            overlayManifest.set(overlay)
+            mergedManifest.set(output)
+            namespace.set(appNamespace)
+            // Tauri and plugin build scripts can update the base manifest during Cargo builds.
+            mustRunAfter(rustBuilds)
+        }
+
+        tasks.configureEach {
+            if (name.startsWith('process') && name.endsWith('MainManifest')) {
+                dependsOn(mergeManifest)
+            }
+        }
+    }
+}

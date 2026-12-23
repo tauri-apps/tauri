@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: MIT
 
 //! This Rust executable provides the full interface to all of the required activities for which the CLI is required. It will run on macOS, Windows, and Linux.
+//!
+//! Note that this crate's Rust API does not follow semver (breaking changes are limited to minor releases where possible); only the command line usage does.
 
 #![doc(
   html_logo_url = "https://github.com/tauri-apps/tauri/raw/dev/.github/icon.png",

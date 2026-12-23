@@ -74,7 +74,7 @@ pub fn command(options: Options, noise_level: NoiseLevel) -> Result<()> {
     }
   };
 
-  let dirs = crate::helpers::app_paths::resolve_dirs();
+  let dirs = crate::helpers::app_paths::resolve_dirs()?;
 
   let mut built_application = super::build::run(
     super::build::Options {

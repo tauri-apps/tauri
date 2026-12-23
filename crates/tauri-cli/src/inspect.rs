@@ -22,7 +22,7 @@ enum Commands {
 }
 
 pub fn command(cli: Cli) -> Result<()> {
-  let dirs = crate::helpers::app_paths::resolve_dirs();
+  let dirs = crate::helpers::app_paths::resolve_dirs()?;
   match cli.command {
     Commands::WixUpgradeCode => wix_upgrade_code(dirs.tauri),
   }

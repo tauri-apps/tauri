@@ -96,6 +96,7 @@ impl<'a> ResourcePaths<'a> {
       iter: ResourcePathsIter {
         pattern_iter: PatternIter::Slice(patterns.iter()),
         allow_walk,
+        include_symlink_dirs: false,
         current_dest: None,
         current_iter: None,
         rerun_if_changed: Vec::new(),
@@ -109,6 +110,7 @@ impl<'a> ResourcePaths<'a> {
       iter: ResourcePathsIter {
         pattern_iter: PatternIter::Map(patterns.iter()),
         allow_walk,
+        include_symlink_dirs: false,
         current_dest: None,
         current_iter: None,
         rerun_if_changed: Vec::new(),
@@ -130,6 +132,7 @@ pub struct ResourcePathsIter<'a> {
   pattern_iter: PatternIter<'a>,
   /// whether the resource paths allows directories or not.
   allow_walk: bool,
+  include_symlink_dirs: bool,
 
   /// The value of map when [`Self::pattern_iter`] is a [`PatternIter::Map`],
   /// used for determining [`Resource::target`]
@@ -173,6 +176,14 @@ impl Iterator for ResourcePathsInnerIter {
 }
 
 impl ResourcePathsIter<'_> {
+  /// Includes directory symlinks as entries instead of treating them as directories.
+  /// This does not change which directories are traversed by a resource pattern.
+  #[must_use]
+  pub fn include_symlink_dirs(mut self) -> Self {
+    self.include_symlink_dirs = true;
+    self
+  }
+
   /// Paths that were walked or globbed while iterating.
   ///
   /// A build script should emit a `cargo:rerun-if-changed` for each of these
@@ -191,7 +202,7 @@ impl ResourcePathsIter<'_> {
     Some(match entry {
       Ok(entry) => {
         // Skip directories
-        if entry.is_dir() {
+        if entry.is_dir() && !(self.include_symlink_dirs && entry.is_symlink()) {
           self.next_current_iter()?
         } else {
           self.resource_from_path(normalize(&entry))
@@ -412,6 +423,141 @@ mod tests {
       .iter()
       .map(|(from, to)| (from.to_string(), to.to_string()))
       .collect()
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn resource_paths_iter_include_symlink_dirs_in_walk() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("real")).unwrap();
+    fs::create_dir(root.join("empty")).unwrap();
+    fs::write(root.join("real/file"), b"payload").unwrap();
+    symlink("real", root.join("alias")).unwrap();
+    symlink("real/file", root.join("file-link")).unwrap();
+
+    let patterns = [root.to_str().unwrap().to_owned()];
+    let collect = |iter: ResourcePathsIter<'_>| {
+      let mut entries = iter.collect::<crate::Result<Vec<_>>>().unwrap();
+      entries.sort_by(|left, right| left.path().cmp(right.path()));
+      entries
+    };
+    let expected = |entries: &[&str]| {
+      entries
+        .iter()
+        .map(|entry| {
+          let path = root.join(entry);
+          Resource {
+            target: resource_relpath(&path),
+            path,
+          }
+        })
+        .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+      collect(ResourcePaths::new(&patterns, true).iter()),
+      expected(&["file-link", "real/file"])
+    );
+    assert_eq!(
+      collect(
+        ResourcePaths::new(&patterns, true)
+          .iter()
+          .include_symlink_dirs()
+      ),
+      expected(&["alias", "file-link", "real/file"])
+    );
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn resource_paths_iter_include_symlink_dirs_in_glob_map() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("real")).unwrap();
+    symlink("real", root.join("alias")).unwrap();
+    let pattern = root.join("ali*").to_str().unwrap().to_owned();
+    let patterns = HashMap::from([(pattern.clone(), "resources".into())]);
+
+    assert!(matches!(
+      ResourcePaths::from_map(&patterns, false).iter().next(),
+      Some(Err(crate::Error::GlobPathNotFound(path))) if path == pattern
+    ));
+    let entries = ResourcePaths::from_map(&patterns, false)
+      .iter()
+      .include_symlink_dirs()
+      .collect::<crate::Result<Vec<_>>>()
+      .unwrap();
+    assert_eq!(
+      entries,
+      [Resource {
+        path: root.join("alias"),
+        target: PathBuf::from("resources/alias"),
+      }]
+    );
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn resource_paths_iter_include_symlink_dirs_respects_walk_permission() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("real")).unwrap();
+    let alias = root.join("alias");
+    symlink("real", &alias).unwrap();
+    let patterns = [alias.to_str().unwrap().to_owned()];
+
+    assert!(matches!(
+      ResourcePaths::new(&patterns, false)
+        .iter()
+        .include_symlink_dirs()
+        .next(),
+      Some(Err(crate::Error::NotAllowedToWalkDir(path))) if path == alias
+    ));
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn resource_paths_iter_include_symlink_dirs_keeps_glob_descendants_and_watch_paths() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("real")).unwrap();
+    fs::write(root.join("real/file"), b"payload").unwrap();
+    symlink("real", root.join("alias")).unwrap();
+    let patterns = [root.join("**/*").to_str().unwrap().to_owned()];
+
+    for include_symlink_dirs in [false, true] {
+      let iter = ResourcePaths::new(&patterns, false).iter();
+      let mut iter = if include_symlink_dirs {
+        iter.include_symlink_dirs()
+      } else {
+        iter
+      };
+      let mut entries = iter.by_ref().collect::<crate::Result<Vec<_>>>().unwrap();
+      entries.sort_by(|left, right| left.path().cmp(right.path()));
+      let mut expected_paths = vec![root.join("alias/file"), root.join("real/file")];
+      if include_symlink_dirs {
+        expected_paths.insert(0, root.join("alias"));
+      }
+      let expected = expected_paths
+        .into_iter()
+        .map(|path| Resource {
+          target: resource_relpath(&path),
+          path,
+        })
+        .collect::<Vec<_>>();
+
+      assert_eq!(entries, expected);
+      assert_eq!(iter.rerun_if_changed(), [root.to_path_buf()]);
+    }
   }
 
   #[test]

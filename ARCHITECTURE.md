@@ -127,7 +127,7 @@ Because of the many ways to build front-ends, we will stick with a common node.j
 
 The easiest way to do this is to run the following:
 
-```
+```bash
 npm create tauri-app
 ```
 

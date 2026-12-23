@@ -99,23 +99,22 @@ pub fn run_dev<F: Fn(Option<i32>, ExitReason) + Send + Sync + 'static>(
   }?;
   let dev_child = Arc::new(dev_child);
   let dev_child_stderr = dev_child.take_stderr().unwrap();
-  let mut stderr = BufReader::new(dev_child_stderr);
-  // only the last line is needed to detect cargo compilation errors
+  // only the last line is needed to tell an app exit from a cargo error
   let last_stderr_line = Arc::new(Mutex::new(None::<String>));
   let last_stderr_line_ = last_stderr_line.clone();
   // dropped when the reader thread finishes
   let (stderr_done_tx, stderr_done_rx) = std::sync::mpsc::channel::<()>();
   std::thread::spawn(move || {
     let _stderr_done_tx = stderr_done_tx;
+    let mut stderr = BufReader::new(dev_child_stderr);
     let mut buf = Vec::new();
-    let mut io_stderr = std::io::stderr();
-    loop {
-      buf.clear();
-      if let Ok(0) = tauri_utils::io::read_line(&mut stderr, &mut buf) {
-        break;
+    while matches!(tauri_utils::io::read_line(&mut stderr, &mut buf), Ok(n) if n != 0) {
+      let _ = std::io::stderr().write_all(&buf);
+      let line = String::from_utf8_lossy(&buf);
+      if !line.trim().is_empty() {
+        *last_stderr_line_.lock().unwrap() = Some(line.into_owned());
       }
-      let _ = io_stderr.write_all(&buf);
-      *last_stderr_line_.lock().unwrap() = Some(String::from_utf8_lossy(&buf).into_owned());
+      buf.clear();
     }
   });
   let dev_child_ = dev_child.clone();
@@ -128,23 +127,22 @@ pub fn run_dev<F: Fn(Option<i32>, ExitReason) + Send + Sync + 'static>(
       // give the reader a moment to consume the remaining output,
       // without blocking forever if a grandchild process keeps stderr open
       let _ = stderr_done_rx.recv_timeout(Duration::from_secs(1));
-      let is_cargo_compile_error = last_stderr_line
-        .lock()
-        .unwrap()
-        .take()
-        .map(|l| l.contains("could not compile"))
-        .unwrap_or_default();
-
-      on_exit(
-        status.code(),
-        if status.code() == Some(101) && is_cargo_compile_error {
-          ExitReason::CompilationFailed
-        } else if manually_killed_app_.load(Ordering::SeqCst) {
-          ExitReason::TriggeredKill
-        } else {
-          ExitReason::NormalExit
-        },
-      );
+      // cargo only ends with that line when the app itself failed to run,
+      // anything else on exit code 101 is a build error worth watching
+      let reason = if manually_killed_app_.load(Ordering::SeqCst) {
+        ExitReason::TriggeredKill
+      } else if status.code() == Some(101)
+        && last_stderr_line
+          .lock()
+          .unwrap()
+          .as_deref()
+          .is_some_and(|line| !line.contains("process didn't exit successfully"))
+      {
+        ExitReason::CompilationFailed
+      } else {
+        ExitReason::NormalExit
+      };
+      on_exit(status.code(), reason);
     }
   });
 

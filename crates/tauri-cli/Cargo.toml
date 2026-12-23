@@ -107,7 +107,7 @@ oxc_allocator = "0.126"
 oxc_ast = "0.126"
 magic_string = "0.3"
 phf = { version = "0.14", features = ["macros"] }
-walkdir = "2"
+walkdir = "3"
 elf = "0.8"
 memchr = "2"
 tempfile = "3"

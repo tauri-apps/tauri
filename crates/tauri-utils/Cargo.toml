@@ -41,7 +41,7 @@ json-patch = "6.0"
 glob = "0.3.1"
 urlpattern = "0.6"
 regex = "1"
-walkdir = { version = "2", optional = true }
+walkdir = { version = "3", optional = true }
 memchr = "2"
 semver = "1"
 infer = "0.22"

@@ -25,3 +25,32 @@ fn commands_fail_without_panicking_outside_a_project() {
     );
   }
 }
+
+#[test]
+fn bundle_fails_without_panicking_when_the_app_has_no_version() {
+  let temp_dir = tempfile::tempdir().unwrap();
+  let app_dir = temp_dir.path();
+  std::fs::create_dir(app_dir.join("src")).unwrap();
+  std::fs::write(app_dir.join("src/main.rs"), "fn main() {}").unwrap();
+  std::fs::write(
+    app_dir.join("Cargo.toml"),
+    "[package]\nname = \"app\"\nedition = \"2021\"\n",
+  )
+  .unwrap();
+  std::fs::write(
+    app_dir.join("tauri.conf.json"),
+    r#"{ "identifier": "com.example.app" }"#,
+  )
+  .unwrap();
+
+  let output = Command::new(env!("CARGO_BIN_EXE_cargo-tauri"))
+    .arg("bundle")
+    .current_dir(app_dir)
+    .env_remove("TAURI_APP_PATH")
+    .output()
+    .expect("failed to run cargo-tauri");
+  let stderr = String::from_utf8_lossy(&output.stderr);
+
+  assert_eq!(output.status.code(), Some(1), "{stderr}");
+  assert!(stderr.contains("The app version is not set"), "{stderr}");
+}

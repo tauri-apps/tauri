@@ -169,6 +169,8 @@ pub fn join(paths: Vec<String>) -> String {
 #[command(root = "crate")]
 pub fn dirname(path: String) -> Result<PathBuf> {
   match Path::new(&path).parent() {
+    // A bare file name has an empty parent, Node.js returns `"."` for it
+    Some(p) if p.as_os_str().is_empty() => Ok(PathBuf::from(".")),
     Some(p) => Ok(dunce::simplified(p).to_path_buf()),
     None => Err(Error::NoParent),
   }
@@ -323,5 +325,20 @@ mod tests {
     assert_eq!(super::normalize("".into()), ".");
     assert_eq!(super::normalize(".".into()), ".");
     assert_eq!(super::normalize("..".into()), "..");
+  }
+
+  #[test]
+  fn dirname() {
+    use std::path::PathBuf;
+
+    assert_eq!(
+      super::dirname("file.txt".into()).unwrap(),
+      PathBuf::from(".")
+    );
+    assert_eq!(super::dirname("dir/".into()).unwrap(), PathBuf::from("."));
+    assert_eq!(super::dirname("a/b".into()).unwrap(), PathBuf::from("a"));
+    assert_eq!(super::dirname("./a".into()).unwrap(), PathBuf::from("."));
+    #[cfg(not(windows))]
+    assert_eq!(super::dirname("/a".into()).unwrap(), PathBuf::from("/"));
   }
 }

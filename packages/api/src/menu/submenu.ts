@@ -260,9 +260,31 @@ export class Submenu extends MenuItemBase {
    * This will cause macOS to automatically add window-switching items and
    * certain other items to the menu.
    *
+   * This must be called after the menu containing this submenu has been set as
+   * the application menu with {@linkcode Menu.setAsAppMenu}, otherwise it has
+   * no effect.
+   *
+   * A submenu with the `__tauri_window_menu__` id is set as the Window menu
+   * automatically when its menu is set as the application menu.
+   *
    * #### Platform-specific:
    *
    * - **Windows / Linux**: Unsupported.
+   *
+   * @example
+   * ```typescript
+   * import { Menu, Submenu } from '@tauri-apps/api/menu';
+   *
+   * const windowMenu = await Submenu.new({
+   *   text: 'Window',
+   *   items: [{ id: 'zoom', text: 'Zoom' }]
+   * });
+   * const menu = await Menu.new({ items: [windowMenu] });
+   *
+   * // set the app menu first, then mark the submenu as the Window menu
+   * await menu.setAsAppMenu();
+   * await windowMenu.setAsWindowsMenuForNSApp();
+   * ```
    */
   async setAsWindowsMenuForNSApp(): Promise<void> {
     return invoke('plugin:menu|set_as_windows_menu_for_nsapp', {
@@ -275,12 +297,34 @@ export class Submenu extends MenuItemBase {
    *
    * This will cause macOS to automatically add a search box to the menu.
    *
+   * This must be called after the menu containing this submenu has been set as
+   * the application menu with {@linkcode Menu.setAsAppMenu}, otherwise it has
+   * no effect.
+   *
+   * A submenu with the `__tauri_help_menu__` id is set as the Help menu
+   * automatically when its menu is set as the application menu.
+   *
    * If no menu is set as the Help menu, macOS will automatically use any menu
    * which has a title matching the localized word "Help".
    *
    * #### Platform-specific:
    *
    * - **Windows / Linux**: Unsupported.
+   *
+   * @example
+   * ```typescript
+   * import { Menu, Submenu } from '@tauri-apps/api/menu';
+   *
+   * const help = await Submenu.new({
+   *   text: 'Help',
+   *   items: [{ id: 'docs', text: 'Documentation' }]
+   * });
+   * const menu = await Menu.new({ items: [help] });
+   *
+   * // set the app menu first, then mark the submenu as the Help menu
+   * await menu.setAsAppMenu();
+   * await help.setAsHelpMenuForNSApp();
+   * ```
    */
   async setAsHelpMenuForNSApp(): Promise<void> {
     return invoke('plugin:menu|set_as_help_menu_for_nsapp', {

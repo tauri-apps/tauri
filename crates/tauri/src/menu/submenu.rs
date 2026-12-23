@@ -385,6 +385,17 @@ impl<R: Runtime> Submenu<R> {
   ///
   /// This will cause macOS to automatically add window-switching items and
   /// certain other items to the menu.
+  ///
+  /// This must be called after the menu containing this submenu has been set as
+  /// the application menu, for example with [`Menu::set_as_app_menu`] or
+  /// [`AppHandle::set_menu`], otherwise it has no effect.
+  ///
+  /// A submenu with the [`WINDOW_SUBMENU_ID`] id is set as the Window menu
+  /// automatically when its menu is set as the application menu.
+  ///
+  /// [`Menu::set_as_app_menu`]: crate::menu::Menu::set_as_app_menu
+  /// [`AppHandle::set_menu`]: crate::AppHandle::set_menu
+  /// [`WINDOW_SUBMENU_ID`]: crate::menu::WINDOW_SUBMENU_ID
   #[cfg(target_os = "macos")]
   pub fn set_as_windows_menu_for_nsapp(&self) -> crate::Result<()> {
     self.with_inner_blocking(move |inner| inner.set_as_windows_menu_for_nsapp())?;
@@ -395,8 +406,19 @@ impl<R: Runtime> Submenu<R> {
   ///
   /// This will cause macOS to automatically add a search box to the menu.
   ///
+  /// This must be called after the menu containing this submenu has been set as
+  /// the application menu, for example with [`Menu::set_as_app_menu`] or
+  /// [`AppHandle::set_menu`], otherwise it has no effect.
+  ///
+  /// A submenu with the [`HELP_SUBMENU_ID`] id is set as the Help menu
+  /// automatically when its menu is set as the application menu.
+  ///
   /// If no menu is set as the Help menu, macOS will automatically use any menu
   /// which has a title matching the localized word "Help".
+  ///
+  /// [`Menu::set_as_app_menu`]: crate::menu::Menu::set_as_app_menu
+  /// [`AppHandle::set_menu`]: crate::AppHandle::set_menu
+  /// [`HELP_SUBMENU_ID`]: crate::menu::HELP_SUBMENU_ID
   #[cfg(target_os = "macos")]
   pub fn set_as_help_menu_for_nsapp(&self) -> crate::Result<()> {
     self.with_inner_blocking(move |inner| inner.set_as_help_menu_for_nsapp())?;

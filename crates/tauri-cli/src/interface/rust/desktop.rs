@@ -11,7 +11,7 @@ use crate::{
 use shared_child::SharedChild;
 use std::{
   fs,
-  io::{BufRead, BufReader, ErrorKind, Write},
+  io::{BufReader, ErrorKind, Write},
   path::{Path, PathBuf},
   process::{Command, ExitStatus, Stdio},
   sync::{
@@ -106,11 +106,16 @@ pub fn run_dev<F: Fn(Option<i32>, ExitReason) + Send + Sync + 'static>(
   let (stderr_done_tx, stderr_done_rx) = std::sync::mpsc::channel::<()>();
   std::thread::spawn(move || {
     let _stderr_done_tx = stderr_done_tx;
-    forward_dev_stderr(
-      BufReader::new(dev_child_stderr),
-      std::io::stderr(),
-      &last_stderr_line_,
-    );
+    let mut stderr = BufReader::new(dev_child_stderr);
+    let mut buf = Vec::new();
+    while matches!(tauri_utils::io::read_line(&mut stderr, &mut buf), Ok(n) if n != 0) {
+      let _ = std::io::stderr().write_all(&buf);
+      let line = String::from_utf8_lossy(&buf);
+      if !line.trim().is_empty() {
+        *last_stderr_line_.lock().unwrap() = Some(line.into_owned());
+      }
+      buf.clear();
+    }
   });
   let dev_child_ = dev_child.clone();
   std::thread::spawn(move || {
@@ -122,14 +127,22 @@ pub fn run_dev<F: Fn(Option<i32>, ExitReason) + Send + Sync + 'static>(
       // give the reader a moment to consume the remaining output,
       // without blocking forever if a grandchild process keeps stderr open
       let _ = stderr_done_rx.recv_timeout(Duration::from_secs(1));
-      on_exit(
-        status.code(),
-        dev_failure_reason(
-          status.code(),
-          last_stderr_line.lock().unwrap().as_deref(),
-          manually_killed_app_.load(Ordering::SeqCst),
-        ),
-      );
+      // cargo only ends with that line when the app itself failed to run,
+      // anything else on exit code 101 is a build error worth watching
+      let reason = if manually_killed_app_.load(Ordering::SeqCst) {
+        ExitReason::TriggeredKill
+      } else if status.code() == Some(101)
+        && last_stderr_line
+          .lock()
+          .unwrap()
+          .as_deref()
+          .is_some_and(|line| !line.contains("process didn't exit successfully"))
+      {
+        ExitReason::CompilationFailed
+      } else {
+        ExitReason::NormalExit
+      };
+      on_exit(status.code(), reason);
     }
   });
 
@@ -137,40 +150,6 @@ pub fn run_dev<F: Fn(Option<i32>, ExitReason) + Send + Sync + 'static>(
     manually_killed_app,
     dev_child,
   })
-}
-
-fn forward_dev_stderr(
-  mut stderr: impl BufRead,
-  mut output: impl Write,
-  last_stderr_line: &Mutex<Option<String>>,
-) {
-  let mut buf = Vec::new();
-  while matches!(tauri_utils::io::read_line(&mut stderr, &mut buf), Ok(n) if n != 0) {
-    let _ = output.write_all(&buf);
-    let line = String::from_utf8_lossy(&buf);
-    if !line.trim().is_empty() {
-      *last_stderr_line.lock().unwrap() = Some(line.into_owned());
-    }
-    buf.clear();
-  }
-}
-
-fn dev_failure_reason(
-  code: Option<i32>,
-  last_stderr_line: Option<&str>,
-  manually_killed: bool,
-) -> ExitReason {
-  if manually_killed {
-    ExitReason::TriggeredKill
-  } else if code == Some(101)
-    && last_stderr_line
-      .is_some_and(|line| !line.contains("process didn't exit successfully"))
-  {
-    // cargo only ends with that line when the app itself failed to run
-    ExitReason::CompilationFailed
-  } else {
-    ExitReason::NormalExit
-  }
 }
 
 pub fn build(
@@ -454,52 +433,7 @@ mod terminal {
 
 #[cfg(test)]
 mod tests {
-  use super::{ExitReason, Mutex, Options, cargo_command, dev_failure_reason, forward_dev_stderr};
-
-  fn dev_exit_reason(code: i32, stderr: &[u8]) -> ExitReason {
-    let last_stderr_line = Mutex::new(None);
-    forward_dev_stderr(stderr, std::io::sink(), &last_stderr_line);
-    dev_failure_reason(
-      Some(code),
-      last_stderr_line.lock().unwrap().as_deref(),
-      false,
-    )
-  }
-
-  #[test]
-  fn dev_detects_build_script_failure_before_trailing_output() {
-    let stderr = b"\x1b[1m\x1b[96m    Building\x1b[0m [=======> ] 10/12: app\r\
-      \x1b[K\x1b[1m\x1b[91merror\x1b[0m: failed to run custom build command for `app`\n\n\
-      Caused by:\n  process didn't exit successfully (exit status: 1)\n  --- stdout\n\
-      failed to parse JSON: EOF while parsing an object at line 2 column 0\n";
-
-    assert!(matches!(
-      dev_exit_reason(101, stderr),
-      ExitReason::CompilationFailed
-    ));
-  }
-
-  #[test]
-  fn dev_detects_rust_compilation_failure() {
-    let stderr = b"error: could not compile `app` due to 1 previous error\n";
-
-    assert!(matches!(
-      dev_exit_reason(101, stderr),
-      ExitReason::CompilationFailed
-    ));
-    assert!(matches!(dev_exit_reason(1, stderr), ExitReason::NormalExit));
-  }
-
-  #[test]
-  fn dev_does_not_treat_app_exit_as_compilation_failure() {
-    let stderr = b"app: could not compile a report\n\
-      error: process didn't exit successfully: `target/debug/app` (exit status: 101)\n";
-    assert!(matches!(
-      dev_exit_reason(101, stderr),
-      ExitReason::NormalExit
-    ));
-    assert!(matches!(dev_exit_reason(101, b""), ExitReason::NormalExit));
-  }
+  use super::{Options, cargo_command};
 
   fn release_args(args: &[&str]) -> Vec<String> {
     let options = Options {

@@ -7,7 +7,7 @@ use tauri::{
   plugin::{Builder, TauriPlugin},
 };
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(desktop, not(target_os = "macos")))]
 #[command]
 pub fn toggle<R: tauri::Runtime>(window: tauri::Window<R>) {
   if window.is_menu_visible().unwrap_or_default() {
@@ -17,7 +17,7 @@ pub fn toggle<R: tauri::Runtime>(window: tauri::Window<R>) {
   }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 #[command]
 pub fn toggle<R: tauri::Runtime>(
   app: tauri::AppHandle<R>,

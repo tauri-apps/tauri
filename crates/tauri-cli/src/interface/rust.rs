@@ -1082,19 +1082,21 @@ impl RustAppSettings {
       .workspace
       .and_then(|v| v.package);
 
-    let version = config.version.clone().unwrap_or_else(|| {
-      cargo_package_settings
+    let version = match config.version.clone() {
+      Some(version) => version,
+      None => cargo_package_settings
         .version
         .clone()
-        .expect("Cargo manifest must have the `package.version` field")
+        .context(
+          "The app version is not set, add `version` to tauri.conf.json or to the `[package]` section of Cargo.toml",
+        )?
         .resolve("version", || {
           ws_package_settings
             .as_ref()
             .and_then(|p| p.version.clone())
             .context("Couldn't inherit value for `version` from workspace")
-        })
-        .expect("Cargo project does not have a version")
-    });
+        })?,
+    };
 
     let package_settings = PackageSettings {
       product_name: config

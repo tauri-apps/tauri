@@ -272,6 +272,7 @@ object PluginManager {
       if (!plugin.loaded) {
         plugin.load(webView)
       }
+      plugin.instance.onWebViewCreated(webView)
     }
   }
 
@@ -280,7 +281,8 @@ object PluginManager {
     val handle = PluginHandle(this, name, plugin, config, jsonMapper)
     plugins[name] = handle
     if (webView != null) {
-      plugin.load(webView)
+      handle.load(webView)
+      plugin.onWebViewCreated(webView)
     }
   }
 

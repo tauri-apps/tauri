@@ -5,6 +5,7 @@
 package app.tauri.plugin
 
 import android.app.Activity
+import android.content.Context
 import android.content.res.Configuration
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -42,11 +43,17 @@ internal class RemoveListenerArgs {
   var permissions: List<String>? = null
 }
 
-abstract class Plugin(private val activity: Activity) {
+abstract class Plugin(activity: Activity) {
+  private val appContext: Context = activity.applicationContext
   var handle: PluginHandle? = null
   private val listeners: MutableMap<String, MutableList<Channel>> = mutableMapOf()
 
   open fun load(webView: WebView) {}
+
+  /**
+   * Called whenever a WebView is created, including when an activity is recreated or a new window is opened.
+   */
+  open fun onWebViewCreated(webView: WebView) {}
 
   fun jsonMapper(): ObjectMapper {
     return handle!!.jsonMapper
@@ -188,11 +195,11 @@ abstract class Plugin(private val activity: Activity) {
   /**
    * Returns the activity to present UI from. Call on the UI thread before presenting.
    * Contextual calls return null if the origin is unavailable, finishing or destroyed.
-   * Non-contextual calls use the activity the plugin was created with.
+   * Non-contextual calls use the plugin manager's current activity.
    */
   protected fun presentingActivity(invoke: Invoke): Activity? {
     if (!invoke.isContextual) {
-      return activity
+      return PluginManager.activity
     }
     val origin = invoke.activity ?: return null
     return if (origin.isFinishing || origin.isDestroyed) null else origin
@@ -217,7 +224,7 @@ abstract class Plugin(private val activity: Activity) {
    * Convert an URI to an URL that can be loaded by the webview.
    */
   fun assetUrl(u: Uri): String {
-    var path = FsUtils.getFileUrlForUri(activity, u)
+    var path = FsUtils.getFileUrlForUri(appContext, u)
     if (path?.startsWith("file://") == true) {
       path = path.replace("file://", "")
     }
@@ -379,7 +386,7 @@ abstract class Plugin(private val activity: Activity) {
       if (alias.equals(perm.alias, ignoreCase = true)) {
         var result = true
         for (permString in perm.strings) {
-          result = result && PermissionHelper.hasDefinedPermission(activity, permString)
+          result = result && PermissionHelper.hasDefinedPermission(appContext, permString)
         }
         return result
       }
@@ -522,7 +529,7 @@ abstract class Plugin(private val activity: Activity) {
           val key = perm.alias.ifEmpty { permString }
           var permissionStatus: PermissionState
           if (ActivityCompat.checkSelfPermission(
-              activity,
+              appContext,
               permString
             ) == PackageManager.PERMISSION_GRANTED
           ) {
@@ -532,7 +539,7 @@ abstract class Plugin(private val activity: Activity) {
 
             // Check if there is a cached permission state for the "Never ask again" state
             val prefs =
-              activity.getSharedPreferences("PluginPermStates", Activity.MODE_PRIVATE)
+              appContext.getSharedPreferences("PluginPermStates", Activity.MODE_PRIVATE)
             val state = prefs.getString(permString, null)
             if (state != null) {
               permissionStatus = PermissionState.byState(state)

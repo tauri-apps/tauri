@@ -60,21 +60,34 @@ export function prepareItem(
     return [i.rid, i.kind]
   }
 
-  if ('item' in i && typeof i.item === 'object' && i.item.About?.icon) {
-    i.item.About.icon = transformImage(i.item.About.icon)
+  // work on a copy so the caller's options are left untouched
+  const options = { ...i }
+
+  if (
+    'item' in options
+    && typeof options.item === 'object'
+    && options.item.About?.icon
+  ) {
+    options.item = {
+      ...options.item,
+      About: {
+        ...options.item.About,
+        icon: transformImage(options.item.About.icon)
+      }
+    }
   }
 
-  if ('icon' in i && i.icon) {
-    i.icon = transformImage(i.icon)
+  if ('icon' in options && options.icon) {
+    options.icon = transformImage(options.icon)
   }
 
-  if ('items' in i && i.items) {
+  if ('items' in options && options.items) {
     // @ts-expect-error the `prepareItem` return doesn't exactly match
     // this is fine, because the difference is in `[number, string]` variant
-    i.items = i.items.map(prepareItem)
+    options.items = options.items.map(prepareItem)
   }
 
-  return injectChannel(i)
+  return injectChannel(options)
 }
 
 /**
@@ -94,43 +107,49 @@ export async function newMenu(
     | IconMenuItemOptions
 ): Promise<[number, string]> {
   const handler = new Channel<string>()
+  // work on a copy so the caller's options are left untouched
+  const options = opts ? { ...opts } : {}
 
-  if (opts && typeof opts === 'object') {
-    if ('action' in opts && opts.action) {
-      handler.onmessage = opts.action
-      delete opts.action
-    }
+  if ('action' in options && options.action) {
+    handler.onmessage = options.action
+    delete options.action
+  }
 
-    // about predefined menu item icon
-    if (
-      'item' in opts
-      && opts.item
-      && typeof opts.item === 'object'
-      && 'About' in opts.item
-      && opts.item.About
-      && typeof opts.item.About === 'object'
-      && 'icon' in opts.item.About
-      && opts.item.About.icon
-    ) {
-      opts.item.About.icon = transformImage(opts.item.About.icon)
+  // about predefined menu item icon
+  if (
+    'item' in options
+    && options.item
+    && typeof options.item === 'object'
+    && 'About' in options.item
+    && options.item.About
+    && typeof options.item.About === 'object'
+    && 'icon' in options.item.About
+    && options.item.About.icon
+  ) {
+    options.item = {
+      ...options.item,
+      About: {
+        ...options.item.About,
+        icon: transformImage(options.item.About.icon)
+      }
     }
+  }
 
-    // icon menu item icon
-    if ('icon' in opts && opts.icon) {
-      opts.icon = transformImage(opts.icon)
-    }
+  // icon menu item icon
+  if ('icon' in options && options.icon) {
+    options.icon = transformImage(options.icon)
+  }
 
-    // submenu items
-    if ('items' in opts && opts.items) {
-      // @ts-expect-error the `prepareItem` return doesn't exactly match
-      // this is fine, because the difference is in `[number, string]` variant
-      opts.items = opts.items.map(prepareItem)
-    }
+  // submenu items
+  if ('items' in options && options.items) {
+    // @ts-expect-error the `prepareItem` return doesn't exactly match
+    // this is fine, because the difference is in `[number, string]` variant
+    options.items = options.items.map(prepareItem)
   }
 
   return invoke('plugin:menu|new', {
     kind,
-    options: opts,
+    options,
     handler
   })
 }

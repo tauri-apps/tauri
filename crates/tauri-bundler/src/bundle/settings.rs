@@ -932,6 +932,8 @@ pub enum Arch {
 /// The Settings exposed by the module.
 #[derive(Clone, Debug)]
 pub struct Settings {
+  /// Temporary copy used for package-specific patching and signing.
+  pub(super) main_binary_path: Option<PathBuf>,
   /// The log level.
   log_level: log::Level,
   /// the package settings.
@@ -1111,6 +1113,7 @@ impl SettingsBuilder {
     });
 
     Ok(Settings {
+      main_binary_path: None,
       log_level: self.log_level.unwrap_or(log::Level::Error),
       package: self
         .package_settings
@@ -1227,6 +1230,13 @@ impl Settings {
 
   /// Returns the path to the specified binary.
   pub fn binary_path(&self, binary: &BundleBinary) -> PathBuf {
+    // Use the temporary copy of the main binary during package-specific binary patching and signing.
+    if binary.main() {
+      if let Some(path) = &self.main_binary_path {
+        return path.clone();
+      }
+    }
+
     let target_os = self.target_platform();
 
     let path = self.project_out_directory.join(binary.name());

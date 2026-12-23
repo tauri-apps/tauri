@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.11.1]
+
+### Enhancements
+
+- [`0c3c984ee`](https://www.github.com/tauri-apps/tauri/commit/0c3c984eeb0e0b2f3cb99636dcd2297e9fa2de49) ([#16711](https://www.github.com/tauri-apps/tauri/pull/16711) by [@lucasfernog](https://www.github.com/tauri-apps/tauri/../../lucasfernog)) Embed the `asset://` GStreamer plugin in the bundler instead of downloading it when building Linux bundles or running `tauri dev`.
+
+### Bug Fixes
+
+- [`e49ce2a14`](https://www.github.com/tauri-apps/tauri/commit/e49ce2a1425056e5cdb2e9a7a94a0fc93fa19925) ([#16448](https://www.github.com/tauri-apps/tauri/pull/16448) by [@kihyun1998](https://www.github.com/tauri-apps/tauri/../../kihyun1998)) Fix the MSI installer writing its per-machine registry values under `HKEY_CURRENT_USER`, which left them behind when another user uninstalled the app.
+- [`ec79272ee`](https://www.github.com/tauri-apps/tauri/commit/ec79272eee5a6003cd63faa5b5a71c4a2d9362a0) ([#16706](https://www.github.com/tauri-apps/tauri/pull/16706) by [@guru-bharadwaj20](https://www.github.com/tauri-apps/tauri/../../guru-bharadwaj20)) Fix NSIS bundling failing with `macro "NSISCOMCALL" requires 4 parameter(s)` when `productName` contains an apostrophe, such as `Bob's App`.
+- [`34fecc8b2`](https://www.github.com/tauri-apps/tauri/commit/34fecc8b229553eafac2180190745599db6d8215) ([#16712](https://www.github.com/tauri-apps/tauri/pull/16712) by [@jipeng6036-del](https://www.github.com/tauri-apps/tauri/../../jipeng6036-del)) Fix NSIS file association descriptions containing special characters.
+- [`881424a98`](https://www.github.com/tauri-apps/tauri/commit/881424a98439e7f65674d56d4fc3355d99000615) ([#16720](https://www.github.com/tauri-apps/tauri/pull/16720) by [@amrbashir](https://www.github.com/tauri-apps/tauri/../../amrbashir)) Fix NSIS installers and uninstallers interpreting unquoted executable paths with forward slashes as command line flags, which could skip the license page or unexpectedly launch the app.
+- [`56e1d75d1`](https://www.github.com/tauri-apps/tauri/commit/56e1d75d194c64ddf63211ef44d8801640bedf01) ([#16718](https://www.github.com/tauri-apps/tauri/pull/16718) by [@amrbashir](https://www.github.com/tauri-apps/tauri/../../amrbashir)) Fix NSIS upgrades failing with "Error launching installer" after changing `bundle.publisher` and preserve the previous installation location by deriving it from the registered uninstaller path.
+
+### Dependencies
+
+- Upgraded to `tauri-utils@2.11.1`
+
 ## [2.11.0]
 
 ### New Features
@@ -1226,7 +1244,7 @@
 - [`eba8e131`](https://www.github.com/tauri-apps/tauri/commit/eba8e1315ed7078eb9a9479f9e0072b061067341)([#7386](https://www.github.com/tauri-apps/tauri/pull/7386)) On Windows, fix installation packages not showing correct copyright information.
 - [`32218a6f`](https://www.github.com/tauri-apps/tauri/commit/32218a6f8c1d90c2503e7cbc4523e4ab464ba032)([#7326](https://www.github.com/tauri-apps/tauri/pull/7326)) On Windows, fix NSIS installer identifying a previous NSIS-installed app as WiX-installed app and then fails to uninstall it.
 - [`ca977f4b`](https://www.github.com/tauri-apps/tauri/commit/ca977f4b87c66808b4eac31a6d1925842b4c1570)([#7591](https://www.github.com/tauri-apps/tauri/pull/7591)) On Windows, Fix NSIS uninstaller deleting the wrong application data if the delete the application data checkbox is checked.
-- [`0ae53f41`](https://www.github.com/tauri-apps/tauri/commit/0ae53f413948c7b955e595aa9c6c9e777caa8666)([#7361](https://www.github.com/tauri-apps/tauri/pull/7361)) On Windows, fix NSIS installer showing an error dialog even when the previous version was uninstalled sucessfully.
+- [`0ae53f41`](https://www.github.com/tauri-apps/tauri/commit/0ae53f413948c7b955e595aa9c6c9e777caa8666)([#7361](https://www.github.com/tauri-apps/tauri/pull/7361)) On Windows, fix NSIS installer showing an error dialog even when the previous version was uninstalled successfully.
 - [`09f7f57e`](https://www.github.com/tauri-apps/tauri/commit/09f7f57eeadbf94d8e9e14f3ab2b115a4c4aa473)([#7711](https://www.github.com/tauri-apps/tauri/pull/7711)) On Windows, fix NSIS installer trying to kill itself if the installer file name and the app `productName` are the same.
 - [`6e36ebbf`](https://www.github.com/tauri-apps/tauri/commit/6e36ebbf84dee11a98d8df916c316c7d6f67b2a8)([#7342](https://www.github.com/tauri-apps/tauri/pull/7342)) On Windows, fix NSIS uninstaller failing to remove Start Menu shortcut if `perMachine` mode is used.
 

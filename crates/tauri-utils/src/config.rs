@@ -2185,7 +2185,7 @@ pub struct WindowEffectsConfig {
   /// ## Platform-specific
   ///
   /// - **Windows**: Affects [`WindowEffect::Blur`] and [`WindowEffect::Acrylic`] only
-  /// on Windows 10 v1903+. Doesn't have any effect on Windows 7 or Windows 11.
+  ///   on Windows 10 v1903+. Doesn't have any effect on Windows 7 or Windows 11.
   /// - **macOS**: Only affects Liquid Glass effects.
   pub color: Option<Color>,
   /// Enables interactive glass behavior, which adds a visual response to user interactions.
@@ -2488,6 +2488,9 @@ pub struct WindowConfig {
   ///
   /// By default wry passes `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`
   /// so if you set this, you also need to disable these components by yourself if you want.
+  ///
+  /// Setting this prevents wry from automatically adding the proxy argument for
+  /// [`proxy_url`](Self::proxy_url); include `--proxy-server=<url>` in the arguments if you need a proxy.
   #[serde(default, alias = "additional-browser-args")]
   pub additional_browser_args: Option<String>,
   /// Whether or not the window has shadow.
@@ -2497,7 +2500,7 @@ pub struct WindowConfig {
   /// - **Windows:**
   ///   - `false` has no effect on decorated window, shadow are always ON.
   ///   - `true` will make undecorated window have a 1px white border,
-  /// and on Windows 11, it will have a rounded corners.
+  ///     and on Windows 11, it will have a rounded corners.
   /// - **Linux:** Unsupported.
   #[serde(default = "default_true")]
   pub shadow: bool,
@@ -2537,6 +2540,11 @@ pub struct WindowConfig {
   /// ## Platform-specific
   ///
   /// - **macOS**: Requires the `macos-proxy` feature flag and only compiles for macOS 14+.
+  /// - **Windows**:
+  ///   - Implemented via the `--proxy-server` browser argument; webview instances with different
+  ///     proxy URLs must also have different [data directories](Self::data_directory).
+  ///   - Ignored if [`additional_browser_args`](Self::additional_browser_args) is also set;
+  ///     include `--proxy-server=<url>` in `additional_browser_args` instead.
   #[serde(alias = "proxy-url")]
   pub proxy_url: Option<Url>,
   /// Whether page zooming by hotkeys is enabled
@@ -2545,7 +2553,7 @@ pub struct WindowConfig {
   ///
   /// - **Windows**: Controls WebView2's [`IsZoomControlEnabled`](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/winrt/microsoft_web_webview2_core/corewebview2settings?view=webview2-winrt-1.0.2420.47#iszoomcontrolenabled) setting.
   /// - **MacOS / Linux**: Injects a polyfill that zooms in and out with `ctrl/command` + `-/=`,
-  /// 20% in each step, ranging from 20% to 1000%. Requires `webview:allow-set-webview-zoom` permission
+  ///   20% in each step, ranging from 20% to 1000%. Requires `webview:allow-set-webview-zoom` permission
   ///
   /// - **Android / iOS**: Unsupported.
   #[serde(default, alias = "zoom-hotkeys-enabled")]
@@ -2650,7 +2658,7 @@ pub struct WindowConfig {
   ///
   /// #### Platform-specific:
   ///
-  /// - **Windows**: WebViews with different values for settings like `additionalBrowserArgs`, `browserExtensionsEnabled` or `scrollBarStyle` must have different data directories.
+  /// - **Windows**: WebViews with different values for settings like `additionalBrowserArgs`, `proxyUrl`, `browserExtensionsEnabled` or `scrollBarStyle` must have different data directories.
   /// - **macOS / iOS**: Unsupported, use `profileIdentifier` instead.
   /// - **Android**: Unsupported.
   #[serde(default, alias = "data-directory")]
@@ -2918,7 +2926,7 @@ impl CspDirectiveSources {
   /// Whether the given source is configured on this directive or not.
   pub fn contains(&self, source: &str) -> bool {
     match self {
-      Self::Inline(s) => s.contains(&format!("{source} ")) || s.contains(&format!(" {source}")),
+      Self::Inline(s) => s.split_whitespace().any(|token| token == source),
       Self::List(l) => l.contains(&source.into()),
     }
   }
@@ -3451,8 +3459,22 @@ pub struct SecurityConfig {
   /// The Content Security Policy that will be injected on all HTML files on the built application.
   /// If `devCsp` is not specified, this value is also injected on dev.
   ///
+  /// When this option is set, Tauri parses all the frontend assets, and changes the Content Security Policy
+  /// to only allow loading of your own scripts and styles by injecting nonce and hash sources in addition to this setting.
+  ///
   /// This is a really important part of the configuration since it helps you ensure your WebView is secured.
   /// See <https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP>.
+  ///
+  /// ## Common mistakes
+  ///
+  /// Avoid allowing `data:` and `blob:` scheme URLs in `script-src` like `script-src data: blob: ...`,
+  /// this will allow attackers to bypass the protection from the nonces and hashes we inject.
+  /// For example, these will execute when the CSP looks something like `script-src data: blob: 'nonce-rAnd0m';`:
+  ///
+  /// ```html
+  /// <script src="data:text/javascript,alert(document.cookie)"></script>
+  /// <script src="blob:https://app.localhost/abc-123"></script>
+  /// ```
   pub csp: Option<Csp>,
   /// The Content Security Policy that will be injected on all HTML files on development.
   ///
@@ -4665,14 +4687,14 @@ pub struct Config {
   /// ## Platform-specific
   ///
   /// - **macOS**: Names the `.app` bundle and the `.dmg`, and sets the bundle's
-  ///    `CFBundleDisplayName` and `CFBundleName` properties. `CFBundleName` can be overridden with
-  ///    [`bundle > macOS > bundleName`](MacConfig::bundle_name).
+  ///   `CFBundleDisplayName` and `CFBundleName` properties. `CFBundleName` can be overridden with
+  ///   [`bundle > macOS > bundleName`](MacConfig::bundle_name).
   /// - **Linux**: Kebab-cased for the Debian and RPM package names, used as the `Name` entry of
-  ///    the desktop file and as the resource directory name under `/usr/lib`.
+  ///   the desktop file and as the resource directory name under `/usr/lib`.
   /// - **Windows**: Names the installers, the installation directory, the Start Menu folder and
-  ///    the `Software\<publisher>\<product name>` registry key. It also derives the default
-  ///    WiX upgrade code, which must be unique across applications and can be set explicitly with
-  ///    [`bundle > windows > wix > upgradeCode`](WixConfig::upgrade_code).
+  ///   the `Software\<publisher>\<product name>` registry key. It also derives the default
+  ///   WiX upgrade code, which must be unique across applications and can be set explicitly with
+  ///   [`bundle > windows > wix > upgradeCode`](WixConfig::upgrade_code).
   #[serde(alias = "product-name")]
   #[cfg_attr(feature = "schema", validate(regex(pattern = "^[^/\\:*?\"<>|]+$")))]
   pub product_name: Option<String>,
@@ -4699,10 +4721,10 @@ pub struct Config {
   /// ## Platform-specific
   ///
   /// - **macOS**: Translates to the bundle's CFBundleShortVersionString property and is used as the default CFBundleVersion.
-  ///    You can set an specific bundle version using [`bundle > macOS > bundleVersion`](MacConfig::bundle_version).
+  ///   You can set an specific bundle version using [`bundle > macOS > bundleVersion`](MacConfig::bundle_version).
   /// - **iOS**: Translates to the bundle's CFBundleShortVersionString property and is used as the default CFBundleVersion.
-  ///    You can set an specific bundle version using [`bundle > iOS > bundleVersion`](IosConfig::bundle_version).
-  ///    The `tauri ios build` CLI command has a `--build-number <number>` option that lets you append a build number to the app version.
+  ///   You can set an specific bundle version using [`bundle > iOS > bundleVersion`](IosConfig::bundle_version).
+  ///   The `tauri ios build` CLI command has a `--build-number <number>` option that lets you append a build number to the app version.
   /// - **Android**: By default version 1.0 is used. You can set a version code using [`bundle > android > versionCode`](AndroidConfig::version_code).
   ///
   /// By default version 1.0 is used on Android.
@@ -6303,6 +6325,29 @@ mod test {
       HeaderSource::List(vec!["https://a.example".into(), "https://b.example".into()]).to_string(),
       "https://a.example, https://b.example"
     );
+  }
+
+  #[test]
+  fn csp_directive_sources_contains() {
+    let inline = CspDirectiveSources::Inline("self".into());
+    assert!(inline.contains("self"));
+    assert!(!inline.contains("sel"));
+
+    let inline_multi = CspDirectiveSources::Inline("'self' https://tauri.app".into());
+    assert!(inline_multi.contains("'self'"));
+    assert!(inline_multi.contains("https://tauri.app"));
+    assert!(!inline_multi.contains("https://tauri.app.example"));
+    assert!(!inline_multi.contains("tauri.app"));
+
+    let inline_whitespace = CspDirectiveSources::Inline("  'self'\thttps://tauri.app  \n".into());
+    assert!(inline_whitespace.contains("'self'"));
+    assert!(inline_whitespace.contains("https://tauri.app"));
+    assert!(!inline_whitespace.contains("https://tauri.app.example"));
+    assert!(!inline_whitespace.contains("tauri.app"));
+
+    let list = CspDirectiveSources::List(vec!["'self'".into()]);
+    assert!(list.contains("'self'"));
+    assert!(!list.contains("sel"));
   }
 
   #[test]

@@ -16,6 +16,8 @@ use tauri_utils::{
   platform::Target,
 };
 
+use crate::{Result, error::Context};
+
 const TAURI_GITIGNORE: &[u8] = include_bytes!("../../tauri.gitignore");
 // path to the Tauri app (Rust crate) directory, usually `<project>/src-tauri/`
 const ENV_TAURI_APP_PATH: &str = "TAURI_APP_PATH";
@@ -134,20 +136,26 @@ pub fn resolve_tauri_dir() -> Option<PathBuf> {
   })
 }
 
-pub fn resolve_dirs() -> Dirs {
-  let tauri = TAURI_DIR.get_or_init(|| resolve_tauri_dir().unwrap_or_else(|| {
-    let env_var_name = env_tauri_app_path().is_some().then(|| format!("`{ENV_TAURI_APP_PATH}`"));
-    panic!("Couldn't recognize the {} folder as a Tauri project. It must contain a `{}`, `{}` or `{}` file in any subfolder.",
-      env_var_name.as_deref().unwrap_or("current"),
-      ConfigFormat::Json.into_file_name(),
-      ConfigFormat::Json5.into_file_name(),
-      ConfigFormat::Toml.into_file_name()
-    )
-  }));
+pub fn resolve_dirs() -> Result<Dirs> {
+  let tauri = match TAURI_DIR.get() {
+    Some(dir) => dir,
+    None => {
+      let dir = resolve_tauri_dir().with_context(|| {
+        let env_var_name = env_tauri_app_path().is_some().then(|| format!("`{ENV_TAURI_APP_PATH}`"));
+        format!("Couldn't recognize the {} folder as a Tauri project. It must contain a `{}`, `{}` or `{}` file in any subfolder.",
+          env_var_name.as_deref().unwrap_or("current"),
+          ConfigFormat::Json.into_file_name(),
+          ConfigFormat::Json5.into_file_name(),
+          ConfigFormat::Toml.into_file_name()
+        )
+      })?;
+      TAURI_DIR.get_or_init(|| dir)
+    }
+  };
   let frontend = FRONTEND_DIR.get_or_init(|| {
     resolve_frontend_dir().unwrap_or_else(|| tauri.parent().unwrap().to_path_buf())
   });
-  Dirs { tauri, frontend }
+  Ok(Dirs { tauri, frontend })
 }
 
 pub fn resolve_frontend_dir() -> Option<PathBuf> {

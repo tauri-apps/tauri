@@ -13,7 +13,6 @@ use std::{
   io::{BufWriter, Write},
   path::{Path, PathBuf},
   str::FromStr,
-  sync::Arc,
 };
 
 use clap::{Parser, ValueEnum};
@@ -171,20 +170,22 @@ fn read_source(path: PathBuf) -> Result<Source> {
   if let Some(extension) = path.extension() {
     if extension == "svg" {
       let rtree = {
-        let mut fontdb = usvg::fontdb::Database::new();
-        fontdb.load_system_fonts();
+        let font_resolver = usvg::FontdbResolver::system();
+        let resolvers = usvg::Resolvers {
+          font: &font_resolver,
+          ..usvg::Resolvers::default()
+        };
 
         let opt = usvg::Options {
           // Get file's absolute directory.
           resources_dir: std::fs::canonicalize(&path)
             .ok()
             .and_then(|p| p.parent().map(|p| p.to_path_buf())),
-          fontdb: Arc::new(fontdb),
           ..Default::default()
         };
 
         let svg_data = std::fs::read(&path).fs_context("Failed to read source icon", &path)?;
-        usvg::Tree::from_data(&svg_data, &opt).context(format!(
+        usvg::Tree::from_data(&svg_data, &opt, &resolvers).context(format!(
           "failed to parse SVG source icon {}",
           path.display()
         ))?
@@ -311,10 +312,12 @@ fn fit_to_square(source: Source, fit: Fit) -> Source {
 
 pub fn command(options: Options) -> Result<()> {
   let input = options.input;
-  let out_dir = options.output.unwrap_or_else(|| {
-    let dirs = crate::helpers::app_paths::resolve_dirs();
-    dirs.tauri.join("icons")
-  });
+  let out_dir = match options.output {
+    Some(out_dir) => out_dir,
+    None => crate::helpers::app_paths::resolve_dirs()?
+      .tauri
+      .join("icons"),
+  };
   let png_icon_sizes = options.png.unwrap_or_default();
   if png_icon_sizes.contains(&0) {
     crate::error::bail!("PNG icon sizes must be greater than 0");
@@ -1102,7 +1105,7 @@ mod tests {
   fn svg_landscape() -> usvg::Tree {
     // 40x20 opaque red rectangle
     let data = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="red"/></svg>"#;
-    usvg::Tree::from_data(data, &usvg::Options::default()).unwrap()
+    usvg::Tree::from_data(data, &usvg::Options::default(), &usvg::Resolvers::default()).unwrap()
   }
 
   #[test]

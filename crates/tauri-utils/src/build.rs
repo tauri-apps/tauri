@@ -118,6 +118,7 @@ pub fn update_android_manifest(
     path::PathBuf,
   };
 
+  println!("cargo:rerun-if-env-changed=TAURI_ANDROID_PROJECT_PATH");
   if let Some(project_path) = var_os("TAURI_ANDROID_PROJECT_PATH").map(PathBuf::from) {
     let manifest_path = project_path.join("app/src/main/AndroidManifest.xml");
     if !manifest_path.exists() {

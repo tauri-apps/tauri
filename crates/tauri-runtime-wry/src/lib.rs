@@ -1981,9 +1981,29 @@ impl<T: UserEvent> WebviewDispatch<T> for WryWebviewDispatcher<T> {
   }
 
   fn set_zoom(&self, scale_factor: f64) -> Result<()> {
-    self.run_on_main_thread_with_webview(move |_, webview, _, _| {
-      if let Err(e) = webview.zoom(scale_factor) {
-        log::error!("failed to set webview zoom: {e}");
+    self.context.run_threaded(|main_thread| {
+      if let Some(main_thread) = main_thread {
+        // Reparenting may hold window_id on a worker while waiting for this
+        // thread. Resolve the live webview by its stable ID instead of locking.
+        let webview = main_thread.windows.0.borrow().values().find_map(|window| {
+          window
+            .webviews
+            .iter()
+            .find(|webview| webview.id == self.webview_id)
+            .cloned()
+        });
+        if let Some(webview) = webview {
+          if let Err(error) = webview.zoom(scale_factor) {
+            log::error!("failed to set webview zoom: {error}");
+          }
+        }
+        Ok(())
+      } else {
+        self.run_on_main_thread_with_webview(move |_, webview, _, _| {
+          if let Err(e) = webview.zoom(scale_factor) {
+            log::error!("failed to set webview zoom: {e}");
+          }
+        })
       }
     })
   }

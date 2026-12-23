@@ -74,13 +74,15 @@ pub fn run_dev<F: Fn(Option<i32>, ExitReason) + Send + Sync + 'static>(
   dev_cmd.stdout(os_pipe::dup_stdout().unwrap());
   dev_cmd.stderr(Stdio::piped());
 
-  dev_cmd.arg("--");
-  dev_cmd.args(run_args);
+  if !run_args.is_empty() {
+    dev_cmd.arg("--");
+    dev_cmd.args(run_args);
+  }
 
   let manually_killed_app = Arc::new(AtomicBool::default());
   let manually_killed_app_ = manually_killed_app.clone();
 
-  log::info!(action = "Running"; "DevCommand (`{} {}`)", dev_cmd.get_program().to_string_lossy(), dev_cmd.get_args().map(|arg| arg.to_string_lossy()).fold(String::new(), |acc, arg| format!("{acc} {arg}")));
+  log::info!(action = "Running"; "DevCommand (`{} {}`)", dev_cmd.get_program().to_string_lossy(), dev_cmd.get_args().map(|arg| arg.to_string_lossy()).collect::<Vec::<_>>().join(" "));
 
   let dev_child = match SharedChild::spawn(&mut dev_cmd) {
     Ok(c) => Ok(c),

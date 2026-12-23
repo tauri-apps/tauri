@@ -12,13 +12,13 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-sha2 = "0.11"
-base64 = "0.23"
+sha2 = { version = "0.11", optional = true }
+base64 = { version = "0.23", optional = true }
 proc-macro2 = "1"
 quote = "1"
 syn = "2"
 serde_json = "1"
-tauri-utils = { workspace = true, features = ["build-2"] }
+tauri-utils = { workspace = true, features = ["build-core"] }
 thiserror = "2"
 walkdir = "2"
 brotli = { version = "9", optional = true, default-features = false, features = [
@@ -35,7 +35,8 @@ plist = "1"
 
 [features]
 compression = ["brotli", "tauri-utils/compression"]
-isolation = ["tauri-utils/isolation"]
+csp-manipulation = ["dep:base64", "dep:sha2", "tauri-utils/html-manipulation-2"]
+isolation = ["csp-manipulation", "tauri-utils/isolation"]
 config-json5 = ["tauri-utils/config-json5"]
 config-toml = ["tauri-utils/config-toml"]
 url-pattern = ["tauri-utils/url-pattern"]

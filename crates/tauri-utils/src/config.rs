@@ -4100,13 +4100,28 @@ impl AppConfig {
       // TODO: Remove in v3
       "macos-private-api",
       "protocol-asset",
+      "csp-manipulation",
       "isolation",
     ]
   }
 
+  /// Features managed by the CLI for both tauri and tauri-build.
+  pub const BUILD_FEATURES: &'static [&'static str] = &["isolation", "csp-manipulation"];
+
+  /// Returns the build features required by the security configuration.
+  pub fn build_features(&self) -> Vec<&'static str> {
+    if matches!(self.security.pattern, PatternKind::Isolation { .. }) {
+      vec!["isolation"]
+    } else if self.security.csp.is_some() || self.security.dev_csp.is_some() {
+      vec!["csp-manipulation"]
+    } else {
+      vec![]
+    }
+  }
+
   /// Returns the enabled Cargo features.
   pub fn features(&self) -> Vec<&str> {
-    let mut features = Vec::new();
+    let mut features = self.build_features();
     if self.tray_icon.is_some() {
       features.push("tray-icon");
     }
@@ -4116,10 +4131,6 @@ impl AppConfig {
     }
     if self.security.asset_protocol.enable {
       features.push("protocol-asset");
-    }
-
-    if let PatternKind::Isolation { .. } = self.security.pattern {
-      features.push("isolation");
     }
 
     features.sort_unstable();
@@ -4777,7 +4788,7 @@ impl Serialize for PluginConfig {
 /// This allows for a build script to output the values in a `Config` to a `TokenStream`, which can
 /// then be consumed by another crate. Useful for passing a config to both the build script and the
 /// application using tauri while only parsing it once (in the build script).
-#[cfg(any(feature = "build", feature = "build-2"))]
+#[cfg(feature = "build-core")]
 mod build {
   use super::*;
   use crate::{literal_struct, tokens::*};
@@ -5661,6 +5672,22 @@ mod build {
 
 #[cfg(test)]
 mod test {
+  #[test]
+  fn csp_feature_selection() {
+    let mut app = super::AppConfig::default();
+    assert!(app.build_features().is_empty());
+    for field in ["csp", "devCsp"] {
+      app = serde_json::from_value(serde_json::json!({
+        "security": { (field): "default-src 'self'" }
+      }))
+      .unwrap();
+      assert_eq!(app.build_features(), ["csp-manipulation"]);
+      assert!(app.features().contains(&"csp-manipulation"));
+    }
+    app.security.pattern = super::PatternKind::Isolation { dir: "dist".into() };
+    assert_eq!(app.build_features(), ["isolation"]);
+  }
+
   use super::*;
 
   // TODO: create a test that compares a config to a json config

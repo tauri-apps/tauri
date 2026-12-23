@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
+#[cfg(feature = "csp-manipulation")]
 use base64::Engine;
 use proc_macro2::TokenStream;
 use quote::{ToTokens, TokenStreamExt, quote};
+#[cfg(feature = "csp-manipulation")]
 use sha2::{Digest, Sha256};
 use std::{
   collections::BTreeMap,
@@ -102,7 +104,8 @@ struct RawEmbeddedAssets {
 
 impl RawEmbeddedAssets {
   /// Creates a new list of (prefix, entry) from a collection of inputs.
-  fn new(input: EmbeddedAssetsInput, options: &AssetOptions) -> Result<Self, EmbeddedAssetsError> {
+  fn new(input: EmbeddedAssetsInput, _options: &AssetOptions) -> Result<Self, EmbeddedAssetsError> {
+    #[cfg_attr(not(feature = "csp-manipulation"), allow(unused_mut))]
     let mut csp_hashes = CspHashes::default();
 
     input
@@ -131,13 +134,13 @@ impl RawEmbeddedAssets {
 
           // compress all files encountered
           Ok(entry) => {
+            #[cfg(feature = "csp-manipulation")]
             if let Err(error) = csp_hashes
-              .add_if_applicable(&entry, &options.dangerous_disable_asset_csp_modification)
+              .add_if_applicable(&entry, &_options.dangerous_disable_asset_csp_modification)
             {
-              Some(Err(error))
-            } else {
-              Some(Ok((prefix, entry)))
+              return Some(Err(error));
             }
+            Some(Ok((prefix, entry)))
           }
 
           // pass down error through filter to fail when encountering any error
@@ -163,6 +166,7 @@ pub struct CspHashes {
   pub(crate) styles: Vec<String>,
 }
 
+#[cfg(feature = "csp-manipulation")]
 impl CspHashes {
   /// Only add a CSP hash to the appropriate category if we think the file matches
   ///

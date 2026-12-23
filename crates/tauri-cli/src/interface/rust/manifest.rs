@@ -4,7 +4,7 @@
 
 use crate::{
   error::{Context, ErrorExt},
-  helpers::config::{Config, PatternKind},
+  helpers::config::{AppConfig, Config},
 };
 
 use itertools::Itertools;
@@ -286,15 +286,16 @@ pub fn rewrite_manifest(config: &Config, tauri_dir: &Path) -> crate::Result<(Man
   let mut dependencies = Vec::new();
 
   // tauri-build
-  let mut tauri_build_features = HashSet::new();
-  if let PatternKind::Isolation { .. } = config.app.security.pattern {
-    tauri_build_features.insert("isolation".to_string());
-  }
   dependencies.push(DependencyAllowlist {
     name: "tauri-build".into(),
     kind: DependencyKind::Build,
-    all_cli_managed_features: vec!["isolation"],
-    features: tauri_build_features,
+    all_cli_managed_features: AppConfig::BUILD_FEATURES.to_vec(),
+    features: config
+      .app
+      .build_features()
+      .into_iter()
+      .map(String::from)
+      .collect(),
   });
 
   // tauri
@@ -302,7 +303,7 @@ pub fn rewrite_manifest(config: &Config, tauri_dir: &Path) -> crate::Result<(Man
   dependencies.push(DependencyAllowlist {
     name: "tauri".into(),
     kind: DependencyKind::Normal,
-    all_cli_managed_features: crate::helpers::config::AppConfig::all_features()
+    all_cli_managed_features: AppConfig::all_features()
       .into_iter()
       .filter(|f| f != &"tray-icon")
       .collect(),
@@ -342,7 +343,7 @@ pub fn rewrite_manifest(config: &Config, tauri_dir: &Path) -> crate::Result<(Man
 
 #[cfg(test)]
 mod tests {
-  use super::{DependencyAllowlist, DependencyKind};
+  use super::{AppConfig, DependencyAllowlist, DependencyKind};
   use std::collections::{HashMap, HashSet};
 
   fn inject_features(toml: &str, mut dependencies: Vec<DependencyAllowlist>) {
@@ -416,7 +417,7 @@ mod tests {
     DependencyAllowlist {
       name: "tauri".into(),
       kind: DependencyKind::Normal,
-      all_cli_managed_features: vec!["isolation"],
+      all_cli_managed_features: AppConfig::BUILD_FEATURES.to_vec(),
       features,
     }
   }
@@ -425,7 +426,7 @@ mod tests {
     DependencyAllowlist {
       name: "tauri-build".into(),
       kind: DependencyKind::Build,
-      all_cli_managed_features: crate::helpers::config::AppConfig::all_features(),
+      all_cli_managed_features: AppConfig::all_features(),
       features,
     }
   }
@@ -442,9 +443,7 @@ mod tests {
 "#,
       vec![
         tauri_dependency(HashSet::from_iter(
-          crate::helpers::config::AppConfig::all_features()
-            .iter()
-            .map(|f| f.to_string()),
+          AppConfig::all_features().iter().map(|f| f.to_string()),
         )),
         tauri_build_dependency(HashSet::from_iter(vec!["isolation".into()])),
       ],

@@ -25,7 +25,6 @@ use std::{
   io::Cursor,
   path::{Path, PathBuf},
   process::{Command, exit},
-  sync::OnceLock,
   thread::sleep,
   time::Duration,
 };
@@ -270,15 +269,10 @@ fn sync_debug_application_id_suffix(
 }
 
 fn set_debug_application_id_suffix(build_gradle: &str, suffix: Option<&str>) -> Option<String> {
-  static BUILD_TYPES_RE: OnceLock<regex::Regex> = OnceLock::new();
-  static DEBUG_BUILD_TYPE_RE: OnceLock<regex::Regex> = OnceLock::new();
-
-  let build_types_re = BUILD_TYPES_RE
-    .get_or_init(|| regex::Regex::new(r#"\bbuildTypes\s*\{"#).expect("valid build types regex"));
-  let debug_build_type_re = DEBUG_BUILD_TYPE_RE.get_or_init(|| {
+  let build_types_re = regex::Regex::new(r#"\bbuildTypes\s*\{"#).expect("valid build types regex");
+  let debug_build_type_re =
     regex::Regex::new(r#"(?m)(?:\bgetByName\(\s*"debug"\s*\)|\bdebug\b)\s*\{"#)
-      .expect("valid debug build type regex")
-  });
+      .expect("valid debug build type regex");
 
   // only look for the debug block inside `buildTypes { ... }`,
   // so we do not match e.g. `signingConfigs { getByName("debug") { ... } }`
@@ -333,12 +327,9 @@ fn set_application_id_suffix_in_block(
     );
   }
 
-  static APPLICATION_ID_SUFFIX_RE: OnceLock<regex::Regex> = OnceLock::new();
-
-  let application_id_suffix_re = APPLICATION_ID_SUFFIX_RE.get_or_init(|| {
+  let application_id_suffix_re =
     regex::Regex::new(r#"(?m)^[ \t]*applicationIdSuffix\s*=.*(?:\r?\n)?"#)
-      .expect("valid applicationIdSuffix regex")
-  });
+      .expect("valid applicationIdSuffix regex");
 
   if let Some(application_id_suffix_match) = application_id_suffix_re.find(debug_block) {
     let mut updated_debug_block = String::with_capacity(debug_block.len());
@@ -385,12 +376,8 @@ fn set_application_id_suffix_in_single_line_block(
   suffix: Option<&str>,
   closing_indentation: &str,
 ) -> String {
-  static APPLICATION_ID_SUFFIX_STATEMENT_RE: OnceLock<regex::Regex> = OnceLock::new();
-
-  let application_id_suffix_statement_re = APPLICATION_ID_SUFFIX_STATEMENT_RE.get_or_init(|| {
-    regex::Regex::new(r#"^applicationIdSuffix\s*="#)
-      .expect("valid applicationIdSuffix statement regex")
-  });
+  let application_id_suffix_statement_re = regex::Regex::new(r#"^applicationIdSuffix\s*="#)
+    .expect("valid applicationIdSuffix statement regex");
 
   let statements = split_kotlin_statements(&debug_block[1..]);
   let has_application_id_suffix = statements
@@ -1078,7 +1065,7 @@ fn restart_emulator(env: &Env, serial_no: &str, emulator: &emulator::Emulator) -
     );
   }
 
-  adb::adb(env, &["-s", serial_no, "emu", "kill"])
+  adb::adb(env, ["-s", serial_no, "emu", "kill"])
     .run()
     .context("failed to reboot emulator")?;
 

@@ -126,7 +126,7 @@ pub fn generate_desktop_file(
   #[derive(Serialize)]
   struct DesktopTemplateParams<'a> {
     categories: &'a str,
-    comment: Option<&'a str>,
+    comment: Option<String>,
     exec: &'a str,
     icon: &'a str,
     name: &'a str,
@@ -179,6 +179,12 @@ pub fn generate_desktop_file(
     bin_name.to_string()
   };
 
+  // values are a single line, the rest of a multi-line description would be an invalid entry
+  let comment = settings
+    .short_description()
+    .trim()
+    .replace(['\r', '\n'], " ");
+
   handlebars.render_to_write(
     "main.desktop",
     &DesktopTemplateParams {
@@ -186,11 +192,7 @@ pub fn generate_desktop_file(
         .app_category()
         .map(|app_category| app_category.freedesktop_categories())
         .unwrap_or(""),
-      comment: if !settings.short_description().is_empty() {
-        Some(settings.short_description())
-      } else {
-        None
-      },
+      comment: (!comment.is_empty()).then_some(comment),
       exec: &bin_name_exec,
       icon: bin_name,
       name: settings.product_name(),
@@ -214,13 +216,21 @@ mod tests {
     deep_link_protocols: Option<Vec<DeepLinkProtocol>>,
     file_associations: Option<Vec<FileAssociation>>,
   ) -> String {
+    render_with_description("test", deep_link_protocols, file_associations)
+  }
+
+  fn render_with_description(
+    description: &str,
+    deep_link_protocols: Option<Vec<DeepLinkProtocol>>,
+    file_associations: Option<Vec<FileAssociation>>,
+  ) -> String {
     let tmp_dir = tempfile::tempdir().expect("failed to create temp dir");
     let settings = SettingsBuilder::new()
       .project_out_directory(tmp_dir.path())
       .package_settings(PackageSettings {
         product_name: "TestApp".into(),
         version: "0.1.0".into(),
-        description: "test".into(),
+        description: description.into(),
         homepage: None,
         authors: None,
         default_run: None,
@@ -261,6 +271,15 @@ mod tests {
       exported_type: None,
       android_intent_action_filters: None,
     }]
+  }
+
+  #[test]
+  fn comment_keeps_multiline_description_on_one_line() {
+    let desktop = render_with_description("An app\nthat does things\r\n", None, None);
+    assert!(
+      desktop.contains("\nComment=An app that does things\nExec="),
+      "{desktop}"
+    );
   }
 
   #[test]

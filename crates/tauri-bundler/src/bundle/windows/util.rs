@@ -14,7 +14,7 @@ use std::{
 use ureq::ResponseExt;
 
 use crate::bundle::settings::{Arch, Settings};
-use crate::utils::http_utils::{base_ureq_agent, download};
+use crate::utils::http_utils::{base_ureq_agent, download_to_writer};
 
 pub const WEBVIEW2_BOOTSTRAPPER_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
 pub const WEBVIEW2_OFFLINE_INSTALLER_X86_URL: &str =
@@ -51,11 +51,74 @@ pub fn webview2_guid_path(url: &str) -> crate::Result<(String, String)> {
   Ok((guid.into(), filename.into()))
 }
 
-pub fn download_webview2_bootstrapper(base_path: &Path) -> crate::Result<PathBuf> {
-  let file_path = base_path.join("MicrosoftEdgeWebview2Setup.exe");
-  if !file_path.exists() {
-    std::fs::write(&file_path, download(WEBVIEW2_BOOTSTRAPPER_URL)?)?;
+pub fn webview2_bootstrapper_cache_path(tools_dir: &Path) -> PathBuf {
+  tools_dir.join("MicrosoftEdgeWebview2Setup.exe")
+}
+
+pub fn webview2_offline_installer_cache_dir(tools_dir: &Path, arch: &str) -> PathBuf {
+  tools_dir.join(arch)
+}
+
+/// Writes `dest` via a temporary file in the same directory and atomically renames it into place.
+///
+/// This prevents interrupted downloads from leaving a partially written file at `dest` that later
+/// builds would silently reuse, and avoids clobbering a file persisted concurrently by another
+/// build process.
+fn write_file_atomically(
+  dest: &Path,
+  write_fn: impl FnOnce(&mut fs::File) -> crate::Result<()>,
+) -> crate::Result<()> {
+  let parent = dest.parent().ok_or_else(|| {
+    crate::Error::GenericError(format!(
+      "cannot determine parent directory for `{}`",
+      dest.display()
+    ))
+  })?;
+  fs::create_dir_all(parent)?;
+
+  let mut temp_file = tempfile::Builder::new()
+    .prefix(".tmp-")
+    .tempfile_in(parent)?;
+
+  write_fn(temp_file.as_file_mut())?;
+  temp_file.as_file().sync_all()?;
+
+  match temp_file.persist_noclobber(dest) {
+    Ok(_) => Ok(()),
+    Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+    Err(err) => {
+      #[cfg(unix)]
+      {
+        // Some Unix filesystems do not support hard links used by `persist_noclobber`.
+        err
+          .file
+          .persist(dest)
+          .map(|_| ())
+          .map_err(|e| e.error.into())
+      }
+      #[cfg(not(unix))]
+      {
+        Err(err.error.into())
+      }
+    }
   }
+}
+
+fn ensure_cached_file(
+  file_path: &Path,
+  write_fn: impl FnOnce(&mut fs::File) -> crate::Result<()>,
+) -> crate::Result<()> {
+  if !file_path.exists() {
+    write_file_atomically(file_path, write_fn)?;
+  }
+  Ok(())
+}
+
+pub fn download_webview2_bootstrapper(base_path: &Path) -> crate::Result<PathBuf> {
+  let file_path = webview2_bootstrapper_cache_path(base_path);
+  ensure_cached_file(&file_path, |file| {
+    download_to_writer(WEBVIEW2_BOOTSTRAPPER_URL, file)
+  })?;
   Ok(file_path)
 }
 
@@ -68,10 +131,7 @@ pub fn download_webview2_offline_installer(base_path: &Path, arch: &str) -> crat
   let (guid, filename) = webview2_guid_path(url)?;
   let dir_path = base_path.join(guid);
   let file_path = dir_path.join(filename);
-  if !file_path.exists() {
-    fs::create_dir_all(dir_path)?;
-    std::fs::write(&file_path, download(url)?)?;
-  }
+  ensure_cached_file(&file_path, |file| download_to_writer(url, file))?;
   Ok(file_path)
 }
 
@@ -246,7 +306,7 @@ pub fn processor_architecture<'a>() -> Option<&'a str> {
 }
 
 /// Returns the directory where the NSIS and WiX toolsets are cached, along with the WebView2
-/// installers that the NSIS bundler downloads.
+/// installers that the Windows bundlers download.
 ///
 /// This is `<local tools directory>/.tauri` when `bundle > useLocalToolsDir` is enabled,
 /// and `<cache dir>/tauri` otherwise.
@@ -473,5 +533,116 @@ mod tests {
       assert!(starts_with_ignore_ascii_case(&system_dir, &expected));
       assert!(starts_with_ignore_ascii_case(&expected, &system_dir));
     }
+  }
+}
+
+#[cfg(test)]
+mod webview2_cache_tests {
+  use super::*;
+  use std::io::Write;
+
+  #[test]
+  fn webview2_cache_paths_resolve_inside_tools_directory() {
+    let tools_dir = Path::new("cache").join("tauri");
+    assert_eq!(
+      webview2_bootstrapper_cache_path(&tools_dir),
+      tools_dir.join("MicrosoftEdgeWebview2Setup.exe")
+    );
+    assert_eq!(
+      webview2_offline_installer_cache_dir(&tools_dir, "x64"),
+      tools_dir.join("x64")
+    );
+    assert_eq!(
+      webview2_offline_installer_cache_dir(&tools_dir, "x86"),
+      tools_dir.join("x86")
+    );
+  }
+
+  #[test]
+  fn ensure_cached_file_writes_atomically_and_reuses_cached_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir
+      .path()
+      .join("x64")
+      .join("guid-1")
+      .join("MicrosoftEdgeWebView2RuntimeInstallerX64.exe");
+
+    ensure_cached_file(&dest, |file| {
+      file.write_all(b"complete installer payload")?;
+      Ok(())
+    })
+    .unwrap();
+
+    assert_eq!(fs::read(&dest).unwrap(), b"complete installer payload");
+    let entries: Vec<_> = fs::read_dir(dest.parent().unwrap())
+      .unwrap()
+      .map(|entry| entry.unwrap().file_name())
+      .collect();
+    assert_eq!(entries, vec![dest.file_name().unwrap().to_os_string()]);
+
+    ensure_cached_file(&dest, |_file| {
+      panic!("cached file should be reused without re-downloading");
+    })
+    .unwrap();
+  }
+
+  #[test]
+  fn ensure_cached_file_does_not_leave_corrupt_entry_on_failed_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir
+      .path()
+      .join("x64")
+      .join("guid-2")
+      .join("MicrosoftEdgeWebView2RuntimeInstallerX64.exe");
+
+    let err = ensure_cached_file(&dest, |file| {
+      file.write_all(b"partial corrupt bytes")?;
+      Err(crate::Error::GenericError(
+        "simulated interrupted download".into(),
+      ))
+    });
+    assert!(err.is_err());
+    assert!(!dest.exists());
+
+    let leftover: Vec<_> = fs::read_dir(dest.parent().unwrap())
+      .unwrap()
+      .collect::<Result<Vec<_>, _>>()
+      .unwrap();
+    assert!(
+      leftover.is_empty(),
+      "temporary file should be cleaned up on failure"
+    );
+
+    ensure_cached_file(&dest, |file| {
+      file.write_all(b"valid installer bytes")?;
+      Ok(())
+    })
+    .unwrap();
+    assert_eq!(fs::read(&dest).unwrap(), b"valid installer bytes");
+  }
+
+  #[test]
+  fn write_file_atomically_keeps_existing_file_on_concurrent_race() {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir
+      .path()
+      .join("x64")
+      .join("guid-3")
+      .join("MicrosoftEdgeWebView2RuntimeInstallerX64.exe");
+
+    write_file_atomically(&dest, |file| {
+      file.write_all(b"second writer")?;
+      // Simulate a concurrent build persisting the destination first.
+      fs::write(&dest, b"first writer")?;
+      Ok(())
+    })
+    .unwrap();
+
+    assert_eq!(fs::read(&dest).unwrap(), b"first writer");
+    let entries: Vec<_> = fs::read_dir(dest.parent().unwrap())
+      .unwrap()
+      .map(|entry| entry.unwrap().file_name())
+      .collect();
+    assert_eq!(entries, vec![dest.file_name().unwrap().to_os_string()]);
   }
 }

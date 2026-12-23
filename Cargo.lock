@@ -3965,6 +3965,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "itertools"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de7aab33a5f321dcd218eee5771b2b5fab21fcc09c39b40b7e2adb8fd882bfe8"
+dependencies = [
+ "either",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8778,7 +8787,7 @@ dependencies = [
  "image",
  "include_dir",
  "insta",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "json-patch",
  "json5",
  "jsonrpsee",

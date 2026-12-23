@@ -238,6 +238,35 @@ pub struct AppImageSettings {
     note = "Bundling xdg-open in an AppImage does not work and therefore was disabled."
   )]
   pub bundle_xdg_open: bool,
+  /// Use the new AppImage bundler based on sharun and uruntime instead of linuxdeploy.
+  ///
+  /// The resulting AppImage contains more of its own dependencies, so it runs on distributions
+  /// older than the one it was built on, does not depend on the host libc, and supports
+  /// Wayland without forcing the use of XWayland.
+  ///
+  /// This is experimental. The bundler downloads and runs third-party tooling, launches
+  /// your application once during bundling to discover the libraries it loads at runtime,
+  /// and produces a larger AppImage. Only x86_64 and aarch64 are supported, and it cannot
+  /// cross-compile because it deploys the build system's own libraries.
+  ///
+  /// Arch Linux is the only supported and recommended build host. Further, it's recommended to use <https://github.com/pkgforge-dev/Anylinux-AppImages/blob/main/useful-tools/get-debloated-pkgs.sh>.
+  /// Ubuntu 26.04+ may work but is known to lose hardware acceleration on Wayland with the
+  /// proprietary NVIDIA driver and requires you to set the `USE_HOST_DRIVERS=1` env var
+  /// when building the AppImage.
+  /// Fedora and any other distros that puts 32-bit libraries in `/usr/lib` do NOT work.
+  ///
+  /// The tooling (quick-sharun) reads its own configuration from environment variables,
+  /// which the bundler forwards. For example `STRACE_MODE=0` skips launching the application
+  /// during bundling and `DEPLOY_OPENGL=1` forces the OpenGL stack to be bundled.
+  pub use_new_format: bool,
+  /// Update information to forward to the AppImage tooling according to <https://github.com/AppImage/AppImageSpec/blob/master/draft.md#update-information>.
+  /// Can also be provided via the `UPINFO` env var, which takes precedence over this value.
+  ///
+  /// When set, the generated AppImage and its .zsync file must not be renamed
+  /// to keep the update mechanism working.
+  ///
+  /// Only used by the new AppImage format, see `use_new_format`.
+  pub update_information: Option<String>,
 }
 
 /// The RPM bundle settings.

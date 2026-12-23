@@ -15,7 +15,7 @@ use std::{
   path::{Path, PathBuf},
   process::{Command, ExitStatus, Stdio},
   sync::{
-    Arc, LazyLock,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
   },
   time::Duration,
@@ -99,8 +99,9 @@ pub fn run_dev<F: Fn(Option<i32>, ExitReason) + Send + Sync + 'static>(
   }?;
   let dev_child = Arc::new(dev_child);
   let dev_child_stderr = dev_child.take_stderr().unwrap();
-  let cargo_compile_error = Arc::new(AtomicBool::default());
-  let cargo_compile_error_ = cargo_compile_error.clone();
+  // only the last line is needed to tell an app exit from a cargo error
+  let last_stderr_line = Arc::new(Mutex::new(None::<String>));
+  let last_stderr_line_ = last_stderr_line.clone();
   // dropped when the reader thread finishes
   let (stderr_done_tx, stderr_done_rx) = std::sync::mpsc::channel::<()>();
   std::thread::spawn(move || {
@@ -108,7 +109,7 @@ pub fn run_dev<F: Fn(Option<i32>, ExitReason) + Send + Sync + 'static>(
     forward_dev_stderr(
       BufReader::new(dev_child_stderr),
       std::io::stderr(),
-      &cargo_compile_error_,
+      &last_stderr_line_,
     );
   });
   let dev_child_ = dev_child.clone();
@@ -125,7 +126,7 @@ pub fn run_dev<F: Fn(Option<i32>, ExitReason) + Send + Sync + 'static>(
         status.code(),
         dev_failure_reason(
           status.code(),
-          cargo_compile_error.load(Ordering::SeqCst),
+          last_stderr_line.lock().unwrap().as_deref(),
           manually_killed_app_.load(Ordering::SeqCst),
         ),
       );
@@ -138,29 +139,35 @@ pub fn run_dev<F: Fn(Option<i32>, ExitReason) + Send + Sync + 'static>(
   })
 }
 
-fn forward_dev_stderr(mut stderr: impl BufRead, mut output: impl Write, cargo_error: &AtomicBool) {
-  static CARGO_ERROR: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
-    regex::bytes::Regex::new(
-      r"(?:^|\r)(?:\x1b\[[0-9;]*[Km])*error(?:\x1b\[[0-9;]*m)*: (?:could not compile |failed to run custom build command for )",
-    )
-    .unwrap()
-  });
-
+fn forward_dev_stderr(
+  mut stderr: impl BufRead,
+  mut output: impl Write,
+  last_stderr_line: &Mutex<Option<String>>,
+) {
   let mut buf = Vec::new();
   while matches!(tauri_utils::io::read_line(&mut stderr, &mut buf), Ok(n) if n != 0) {
     let _ = output.write_all(&buf);
-    if CARGO_ERROR.is_match(&buf) {
-      cargo_error.store(true, Ordering::SeqCst);
+    let line = String::from_utf8_lossy(&buf);
+    if !line.trim().is_empty() {
+      *last_stderr_line.lock().unwrap() = Some(line.into_owned());
     }
     buf.clear();
   }
 }
 
-fn dev_failure_reason(code: Option<i32>, cargo_error: bool, manually_killed: bool) -> ExitReason {
-  if code == Some(101) && cargo_error {
-    ExitReason::CompilationFailed
-  } else if manually_killed {
+fn dev_failure_reason(
+  code: Option<i32>,
+  last_stderr_line: Option<&str>,
+  manually_killed: bool,
+) -> ExitReason {
+  if manually_killed {
     ExitReason::TriggeredKill
+  } else if code == Some(101)
+    && last_stderr_line
+      .is_some_and(|line| !line.contains("process didn't exit successfully"))
+  {
+    // cargo only ends with that line when the app itself failed to run
+    ExitReason::CompilationFailed
   } else {
     ExitReason::NormalExit
   }
@@ -447,15 +454,16 @@ mod terminal {
 
 #[cfg(test)]
 mod tests {
-  use super::{
-    AtomicBool, ExitReason, Options, Ordering, cargo_command, dev_failure_reason,
-    forward_dev_stderr,
-  };
+  use super::{ExitReason, Mutex, Options, cargo_command, dev_failure_reason, forward_dev_stderr};
 
   fn dev_exit_reason(code: i32, stderr: &[u8]) -> ExitReason {
-    let cargo_error = AtomicBool::default();
-    forward_dev_stderr(stderr, std::io::sink(), &cargo_error);
-    dev_failure_reason(Some(code), cargo_error.load(Ordering::SeqCst), false)
+    let last_stderr_line = Mutex::new(None);
+    forward_dev_stderr(stderr, std::io::sink(), &last_stderr_line);
+    dev_failure_reason(
+      Some(code),
+      last_stderr_line.lock().unwrap().as_deref(),
+      false,
+    )
   }
 
   #[test]
@@ -483,9 +491,11 @@ mod tests {
   }
 
   #[test]
-  fn dev_does_not_treat_app_stderr_as_compilation_failure() {
+  fn dev_does_not_treat_app_exit_as_compilation_failure() {
+    let stderr = b"app: could not compile a report\n\
+      error: process didn't exit successfully: `target/debug/app` (exit status: 101)\n";
     assert!(matches!(
-      dev_exit_reason(101, b"app: could not compile a report\n"),
+      dev_exit_reason(101, stderr),
       ExitReason::NormalExit
     ));
     assert!(matches!(dev_exit_reason(101, b""), ExitReason::NormalExit));

@@ -79,12 +79,12 @@ pub fn run_hook(
   };
   let cwd = script_cwd.unwrap_or_else(|| frontend_dir.to_owned());
   if let Some(script) = script {
-    log::info!(action = "Running"; "{} `{}`", name, script);
+    log::info!(action = "Running"; "{name} `{script}`");
 
     let mut env = command_env(debug);
     env.extend(interface.env());
 
-    log::debug!("Setting environment for hook {:?}", env);
+    log::debug!("Setting environment for hook {env:?}");
 
     #[cfg(target_os = "windows")]
     let status = Command::new("cmd")

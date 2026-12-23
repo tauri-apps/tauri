@@ -157,7 +157,7 @@ pub fn setup(
     };
     let cwd = script_cwd.unwrap_or_else(|| dirs.frontend.to_owned());
     if let Some(before_dev) = script {
-      log::info!(action = "Running"; "BeforeDevCommand (`{}`)", before_dev);
+      log::info!(action = "Running"; "BeforeDevCommand (`{before_dev}`)");
       let mut env = command_env(true);
       env.extend(interface.env());
 

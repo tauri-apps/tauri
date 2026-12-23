@@ -486,6 +486,15 @@ pub trait WindowBuilder: WindowBuilderBase {
   #[must_use]
   fn tabbing_identifier(self, identifier: &str) -> Self;
 
+  /// Creates the window as a nonactivating panel on macOS: an [`NSPanel`] with the
+  /// [`NonactivatingPanel`] style, so clicking or typing into it doesn't activate the application.
+  ///
+  /// [`NSPanel`]: <https://developer.apple.com/documentation/appkit/nspanel>
+  /// [`NonactivatingPanel`]: <https://developer.apple.com/documentation/appkit/nswindow/stylemask-swift.struct/nonactivatingpanel>
+  #[cfg(target_os = "macos")]
+  #[must_use]
+  fn nonactivating_panel(self, nonactivating_panel: bool) -> Self;
+
   /// Forces a theme or uses the system settings if None was provided.
   fn theme(self, theme: Option<Theme>) -> Self;
 

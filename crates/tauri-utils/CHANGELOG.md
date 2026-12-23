@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.11.2]
+
+### Bug Fixes
+
+- [`0f80b2cf8`](https://www.github.com/tauri-apps/tauri/commit/0f80b2cf845491f548a651a239c6c05fa20e9675) ([#16839](https://www.github.com/tauri-apps/tauri/pull/16839) by [@vvhynot](https://www.github.com/tauri-apps/tauri/../../vvhynot)) Fix `CspDirectiveSources::contains` for inline CSP source lists with a single source and avoid matching tokens that are only a prefix of a longer source.
+
+### Dependencies
+
+- [`cb5c75809`](https://www.github.com/tauri-apps/tauri/commit/cb5c75809fd0000f562358a666f522aa08a7cfc3) ([#16850](https://www.github.com/tauri-apps/tauri/pull/16850) by [@renovate](https://www.github.com/tauri-apps/tauri/../../renovate)) Update `json-patch` to v6.
+
 ## [2.11.1]
 
 ### Bug Fixes

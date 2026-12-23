@@ -1,5 +1,27 @@
 # Changelog
 
+## [2.13.2]
+
+### Bug Fixes
+
+- [`f5702eddf`](https://www.github.com/tauri-apps/tauri/commit/f5702eddfb05dd99207091e3e2ff562f322f93d7) ([#16778](https://www.github.com/tauri-apps/tauri/pull/16778) by [@stickerdaniel](https://www.github.com/tauri-apps/tauri/../../stickerdaniel)) Fix `cargo test` sometimes embedding an empty window icon or `include_image!` icon when the binary and its test harness compile in parallel.
+- [`0f80b2cf8`](https://www.github.com/tauri-apps/tauri/commit/0f80b2cf845491f548a651a239c6c05fa20e9675) ([#16839](https://www.github.com/tauri-apps/tauri/pull/16839) by [@vvhynot](https://www.github.com/tauri-apps/tauri/../../vvhynot)) Fix `CspDirectiveSources::contains` for inline CSP source lists with a single source and avoid matching tokens that are only a prefix of a longer source.
+- [`acbafd457`](https://www.github.com/tauri-apps/tauri/commit/acbafd457c499f61f1dab258b9c25838f2389164) ([#16834](https://www.github.com/tauri-apps/tauri/pull/16834) by [@FabianLars](https://www.github.com/tauri-apps/tauri/../../FabianLars)) Fix a panic when handling an IPC message with an invalid URL.
+- [`9b7ecc6d9`](https://www.github.com/tauri-apps/tauri/commit/9b7ecc6d9fe1a5add49834b1d7041a1b09f666a0) ([#16870](https://www.github.com/tauri-apps/tauri/pull/16870) by [@Legend-Master](https://www.github.com/tauri-apps/tauri/../../Legend-Master)) Fix a deadlock calling menu APIs while a popup's open through `Menu.popup`.
+- [`1df0c180c`](https://www.github.com/tauri-apps/tauri/commit/1df0c180ce79bbf2fb01216203fb4800dceecec8) ([#16844](https://www.github.com/tauri-apps/tauri/pull/16844) by [@Dingtaiqi](https://www.github.com/tauri-apps/tauri/../../Dingtaiqi)) Fix a panic when native callbacks access windows during window or webview teardown, for example when WebView2 closes a controller on Windows.
+
+### Performance Improvements
+
+- [`af4e56ebd`](https://www.github.com/tauri-apps/tauri/commit/af4e56ebd66b61f1280c1f6bd912b2796b302afa) ([#16786](https://www.github.com/tauri-apps/tauri/pull/16786) by [@polw1](https://www.github.com/tauri-apps/tauri/../../polw1)) On Android and Windows (Chromium-based WebViews), deliver JSON channel messages smaller than 64 KiB through `eval` instead of a fetch request, up from 8 KiB, and raw channel messages smaller than 16 KiB, up from 1 KiB. On Android this also applies to command responses. Other platforms keep the 8 KiB and 1 KiB thresholds.
+
+### Dependencies
+
+- Upgraded to `tauri-utils@2.11.2`
+- Upgraded to `tauri-build@2.8.2`
+- Upgraded to `tauri-runtime-wry@2.14.1`
+- Upgraded to `tauri-macros@2.8.2`
+- Upgraded to `tauri-runtime@2.13.2`
+
 ## [2.13.1]
 
 ### Bug Fixes

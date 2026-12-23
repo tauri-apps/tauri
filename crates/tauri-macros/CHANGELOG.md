@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.8.2]
+
+### Dependencies
+
+- Upgraded to `tauri-codegen@2.8.2`
+- Upgraded to `tauri-utils@2.11.2`
+
 ## [2.8.1]
 
 ### Bug Fixes

@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.13.2]
+
+### Dependencies
+
+- Upgraded to `tauri-utils@2.11.2`
+
 ## [2.13.1]
 
 ### Dependencies

@@ -1,6 +1,6 @@
 [package]
 name = "tauri-runtime-wry"
-version = "2.14.0"
+version = "2.14.1"
 description = "Wry bindings to the Tauri runtime"
 exclude = ["CHANGELOG.md", "/target"]
 authors.workspace = true

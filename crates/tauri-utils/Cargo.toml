@@ -1,6 +1,6 @@
 [package]
 name = "tauri-utils"
-version = "2.11.1"
+version = "2.11.2"
 description = "Utilities for Tauri"
 exclude = ["CHANGELOG.md", "/target"]
 authors.workspace = true

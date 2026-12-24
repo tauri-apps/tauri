@@ -409,7 +409,7 @@ impl<R: Runtime> TrayIconBuilder<R> {
     mut self,
     f: F,
   ) -> Self {
-    self.on_menu_event.replace(Box::new(f));
+    self.on_menu_event.replace(Arc::new(f));
     self
   }
 
@@ -595,7 +595,7 @@ impl<R: Runtime> TrayIcon<R> {
       .global_event_listeners
       .lock()
       .unwrap()
-      .push(Box::new(f));
+      .push(Arc::new(f));
   }
 
   /// Register a handler for this tray icon events.

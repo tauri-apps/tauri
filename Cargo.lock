@@ -1012,8 +1012,7 @@ dependencies = [
 [[package]]
 name = "cargo-mobile2"
 version = "0.23.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f78e40dbf70956b56c5f4522883316dbc8ac15ab453be8fa4511f82055fda826"
+source = "git+https://github.com/tauri-apps/cargo-mobile2.git?branch=cargo-rustc-crate-type#a5ae827ce2d54cf28ee5ad6b275ca8b1ca6a109c"
 dependencies = [
  "colored 2.2.0",
  "core-foundation 0.10.0",

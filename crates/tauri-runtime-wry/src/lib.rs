@@ -2659,6 +2659,12 @@ pub struct WindowWrapper {
   is_window_transparent: bool,
   #[cfg(windows)]
   focused_webview: Arc<Mutex<FocusState>>,
+  /// Keeps the `NSWindow` alive from the moment we drop `inner` until its `Destroyed` event is handled.
+  ///
+  /// tao uses the address of the `NSWindow` as the window id, so if it was freed earlier
+  /// a new window could get the same id and receive the `Destroyed` event of the old one.
+  #[cfg(target_os = "macos")]
+  destroyed_ns_window: Option<objc2::rc::Retained<objc2_app_kit::NSWindow>>,
 }
 
 impl WindowWrapper {
@@ -2799,6 +2805,8 @@ impl<T: UserEvent> WryHandle<T> {
           is_window_transparent,
           #[cfg(windows)]
           focused_webview: Default::default(),
+          #[cfg(target_os = "macos")]
+          destroyed_ns_window: None,
         },
       );
       Ok(Arc::downgrade(&window))
@@ -4124,11 +4132,14 @@ fn on_close_requested<'a, T: UserEvent>(
 fn on_window_close(window_id: WindowId, windows: &WindowsStore) {
   // Release the store before dropping the native window.
   // See https://github.com/tauri-apps/tauri/issues/16811
-  let window = windows
-    .0
-    .borrow_mut()
-    .get_mut(&window_id)
-    .and_then(|w| w.inner.take());
+  let window = windows.0.borrow_mut().get_mut(&window_id).and_then(|w| {
+    let window = w.inner.take()?;
+    #[cfg(target_os = "macos")]
+    {
+      w.destroyed_ns_window = unsafe { objc2::rc::Retained::retain(window.ns_window().cast()) };
+    }
+    Some(window)
+  });
   drop(window);
 }
 
@@ -4397,6 +4408,8 @@ fn create_window<T: UserEvent, F: Fn(RawWindow) + Send + 'static>(
     is_window_transparent,
     #[cfg(windows)]
     focused_webview,
+    #[cfg(target_os = "macos")]
+    destroyed_ns_window: None,
   })
 }
 

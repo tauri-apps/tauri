@@ -342,6 +342,10 @@ wrap_with_args! {
         let response_store = ThreadSafe(self.response.clone());
         let initialization_scripts = self.initialization_scripts.clone();
         let is_main_frame = self.is_main_frame;
+        let is_document = matches!(
+          request.resource_type(),
+          ResourceType::MAIN_FRAME | ResourceType::SUB_FRAME
+        );
         let responder = Box::new(move |response: http::Response<Cow<'static, [u8]>>| {
           let is_html = response
             .headers()
@@ -352,7 +356,7 @@ wrap_with_args! {
 
           let (parts, body) = response.into_parts();
           let body_bytes = body.into_owned();
-          let body_bytes = if is_html {
+          let body_bytes = if is_html && is_document {
             inject_scripts_into_html_body(&body_bytes, &initialization_scripts, is_main_frame)
               .unwrap_or(body_bytes)
           } else {

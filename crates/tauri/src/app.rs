@@ -55,10 +55,10 @@ use crate::ActivationPolicy;
 pub(crate) mod plugin;
 
 #[cfg(desktop)]
-pub(crate) type GlobalMenuEventListener<T> = Box<dyn Fn(&T, crate::menu::MenuEvent) + Send + Sync>;
+pub(crate) type GlobalMenuEventListener<T> = Arc<dyn Fn(&T, crate::menu::MenuEvent) + Send + Sync>;
 #[cfg(all(desktop, feature = "tray-icon"))]
 pub(crate) type GlobalTrayIconEventListener<T> =
-  Box<dyn Fn(&T, crate::tray::TrayIconEvent) + Send + Sync>;
+  Arc<dyn Fn(&T, crate::tray::TrayIconEvent) + Send + Sync>;
 pub(crate) type GlobalWindowEventListener<R> = Box<dyn Fn(&Window<R>, &WindowEvent) + Send + Sync>;
 pub(crate) type GlobalWebviewEventListener<R> =
   Box<dyn Fn(&Webview<R>, &WebviewEvent) + Send + Sync>;
@@ -2242,7 +2242,7 @@ tauri::Builder::default()
     mut self,
     f: F,
   ) -> Self {
-    self.menu_event_listeners.push(Box::new(f));
+    self.menu_event_listeners.push(Arc::new(f));
     self
   }
 
@@ -2265,7 +2265,7 @@ tauri::Builder::default()
     mut self,
     f: F,
   ) -> Self {
-    self.tray_icon_event_listeners.push(Box::new(f));
+    self.tray_icon_event_listeners.push(Arc::new(f));
     self
   }
 
@@ -2996,30 +2996,42 @@ fn on_event_loop_event<R: Runtime>(
         EventLoopMessage::MenuEvent(ref e) => {
           app_handle.manager.menu.dispatch_menu_item_event(e.clone());
 
-          for listener in &*app_handle
+          // Listeners may register other listeners, so never call them while holding the lock.
+          let listeners = app_handle
             .manager
             .menu
             .global_event_listeners
             .lock()
             .unwrap()
-          {
+            .clone();
+          for listener in listeners {
             listener(app_handle, e.clone());
           }
-          for (label, listener) in &*app_handle.manager.menu.event_listeners.lock().unwrap() {
-            if let Some(w) = app_handle.manager().get_window(label) {
+
+          let window_listeners = app_handle
+            .manager
+            .menu
+            .event_listeners
+            .lock()
+            .unwrap()
+            .clone();
+          for (label, listener) in window_listeners {
+            if let Some(w) = app_handle.manager().get_window(&label) {
               listener(&w, e.clone());
             }
           }
         }
         #[cfg(all(desktop, feature = "tray-icon"))]
         EventLoopMessage::TrayIconEvent(ref e) => {
-          for listener in &*app_handle
+          // Listeners may register other listeners, so never call them while holding the lock.
+          let listeners = app_handle
             .manager
             .tray
             .global_event_listeners
             .lock()
             .unwrap()
-          {
+            .clone();
+          for listener in listeners {
             listener(app_handle, e.clone());
           }
 
@@ -3075,6 +3087,84 @@ mod tests {
     {
       crate::test_utils::assert_send::<super::AssetResolver<crate::Wry>>();
       crate::test_utils::assert_sync::<super::AssetResolver<crate::Wry>>();
+    }
+  }
+
+  #[cfg(desktop)]
+  #[test]
+  fn menu_event_listeners_can_register_listeners() {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let app = crate::test::mock_app();
+    let calls = Arc::new(AtomicUsize::new(0));
+
+    let calls_ = calls.clone();
+    app.on_menu_event(move |app, _| {
+      // fail instead of blocking forever if the lock is held
+      assert!(app.manager.menu.global_event_listeners.try_lock().is_ok());
+      let calls = calls_.clone();
+      app.on_menu_event(move |_, _| {
+        calls.fetch_add(1, Ordering::Relaxed);
+      });
+    });
+    let calls_ = calls.clone();
+    crate::window::WindowBuilder::new(&app, "main")
+      .on_menu_event(move |window, _| {
+        assert!(window.manager.menu.event_listeners.try_lock().is_ok());
+        let calls = calls_.clone();
+        window.on_menu_event(move |_, _| {
+          calls.fetch_add(1, Ordering::Relaxed);
+        });
+      })
+      .build()
+      .unwrap();
+
+    let dispatch = || {
+      let event = EventLoopMessage::MenuEvent(MenuEvent { id: "item".into() });
+      on_event_loop_event(
+        app.handle(),
+        RuntimeRunEvent::UserEvent(event),
+        app.manager(),
+      );
+    };
+    dispatch();
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    dispatch();
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+  }
+
+  #[cfg(all(desktop, feature = "tray-icon"))]
+  #[test]
+  fn tray_icon_event_listeners_can_register_listeners() {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let app = crate::test::mock_app();
+    let calls = Arc::new(AtomicUsize::new(0));
+
+    let calls_ = calls.clone();
+    app.on_tray_icon_event(move |app, _| {
+      // fail instead of blocking forever if the lock is held
+      assert!(app.manager.tray.global_event_listeners.try_lock().is_ok());
+      let calls = calls_.clone();
+      app.on_tray_icon_event(move |_, _| {
+        calls.fetch_add(1, Ordering::Relaxed);
+      });
+    });
+
+    for expected in [0, 1] {
+      let event = TrayIconEvent::Leave {
+        id: "tray".into(),
+        position: Default::default(),
+        rect: Default::default(),
+      };
+      on_event_loop_event(
+        app.handle(),
+        RuntimeRunEvent::UserEvent(EventLoopMessage::TrayIconEvent(event)),
+        app.manager(),
+      );
+      assert_eq!(calls.load(Ordering::Relaxed), expected);
     }
   }
 }

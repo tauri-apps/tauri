@@ -63,34 +63,36 @@ fn bash_completions(cmd: Command) -> String {
     .replace(" -o default tauri\n", " -o default tauri cargo-tauri\n")
 }
 
+// PowerShell completions for the commands that invoke the Tauri CLI directly.
+//
+// PowerShell keeps a single native argument completer per command name, so registering one for the
+// package managers (`cargo`, `npm`...) would replace their own completions; those are not registered.
+fn powershell_completions(cmd: Command) -> String {
+  let mut command = cmd.name("tauri").bin_name("tauri");
+  let mut buf = Vec::new();
+  generate(Shell::PowerShell, &mut command, "tauri", &mut buf);
+  // also register the completer for the `cargo-tauri` binary
+  String::from_utf8_lossy(&buf).replace(
+    "Register-ArgumentCompleter -Native -CommandName 'tauri' ",
+    "Register-ArgumentCompleter -Native -CommandName 'tauri', 'cargo-tauri' ",
+  )
+}
+
 fn get_completions(shell: Shell, cmd: Command) -> Result<String> {
-  let completions = if shell == Shell::Bash {
-    bash_completions(cmd)
-  } else {
-    let mut buffer = String::new();
+  let completions = match shell {
+    Shell::Bash => bash_completions(cmd),
+    Shell::PowerShell => powershell_completions(cmd),
+    _ => {
+      let mut buffer = String::new();
 
-    for (i, manager) in PKG_MANAGERS.iter().enumerate() {
-      let buf = String::from_utf8_lossy(&completions_for(shell, manager, cmd.clone())).into_owned();
+      for manager in PKG_MANAGERS {
+        let buf = completions_for(shell, manager, cmd.clone());
+        buffer.push_str(&String::from_utf8_lossy(&buf));
+        buffer.push('\n');
+      }
 
-      let completions = match shell {
-        Shell::PowerShell => {
-          if i != 0 {
-            // namespaces have already been imported
-            buf
-              .replace("using namespace System.Management.Automation.Language", "")
-              .replace("using namespace System.Management.Automation", "")
-          } else {
-            buf
-          }
-        }
-        _ => buf,
-      };
-
-      buffer.push_str(&completions);
-      buffer.push('\n');
+      buffer
     }
-
-    buffer
   };
 
   Ok(completions)
@@ -136,6 +138,24 @@ mod tests {
         );
         assert!(registration.ends_with(" -o default tauri cargo-tauri"));
       }
+    }
+  }
+
+  #[test]
+  fn powershell_completions_do_not_hijack_other_commands() {
+    for bin_name in ["cargo-tauri", "cargo tauri", "tauri"] {
+      let completions =
+        get_completions(Shell::PowerShell, crate::Cli::command().bin_name(bin_name)).unwrap();
+
+      let registrations: Vec<_> = completions
+        .lines()
+        .filter(|line| line.contains("Register-ArgumentCompleter"))
+        .collect();
+      assert_eq!(registrations.len(), 1);
+      assert!(
+        registrations[0]
+          .starts_with("Register-ArgumentCompleter -Native -CommandName 'tauri', 'cargo-tauri' ")
+      );
     }
   }
 

@@ -43,3 +43,5 @@ jobs:
       - run: pnpm build
         working-directory: packages/api
       - run: pnpm ts:check
+      - run: pnpm ts:check:dist
+        working-directory: packages/api

@@ -4,7 +4,7 @@
 
 /** @ignore */
 
-import type { invoke, transformCallback, convertFileSrc } from './core'
+import type { invoke, transformCallback, convertFileSrc } from './core.js'
 
 /** @ignore */
 declare global {
@@ -20,7 +20,7 @@ declare global {
      * const { event, window: tauriWindow, path } = window.__TAURI__;
      * ```
      */
-    __TAURI__?: typeof import('./index')
+    __TAURI__?: typeof import('./index.js')
     __TAURI_INTERNALS__: {
       invoke: typeof invoke
       transformCallback: typeof transformCallback

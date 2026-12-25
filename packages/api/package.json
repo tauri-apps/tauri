@@ -41,6 +41,7 @@
     "npm-pack": "pnpm build && cd ./dist && npm pack",
     "npm-publish": "pnpm build && cd ./dist && pnpm publish --access public --loglevel debug --no-git-checks",
     "ts:check": "tsc --noEmit",
+    "ts:check:dist": "node test/type-resolution.mjs",
     "eslint:check": "eslint src/**/*.ts",
     "eslint:fix": "eslint src/**/*.ts --fix"
   },

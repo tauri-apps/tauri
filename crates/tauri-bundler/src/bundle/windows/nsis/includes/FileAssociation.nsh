@@ -65,12 +65,23 @@
 ;                 command = <"command string">
 ;
 
-!macro APP_ASSOCIATE EXT FILECLASS DESCRIPTION ICON COMMANDTEXT COMMAND
-  ; Backup the previously associated file class
-  ReadRegStr $R0 SHELL_CONTEXT "Software\Classes\.${EXT}" ""
-  WriteRegStr SHELL_CONTEXT "Software\Classes\.${EXT}" "${FILECLASS}_backup" "$R0"
+!ifndef __APP_ASSOCIATE_UID
+  !define __APP_ASSOCIATE_UID 0
+!endif
 
-  WriteRegStr SHELL_CONTEXT "Software\Classes\.${EXT}" "" "${FILECLASS}"
+!macro APP_ASSOCIATE EXT FILECLASS DESCRIPTION ICON COMMANDTEXT COMMAND
+  !define /redef /math __APP_ASSOCIATE_UID ${__APP_ASSOCIATE_UID} + 1
+  Push $R0
+  ClearErrors
+  ; Backup the previously associated file class unless it is already ours
+  ReadRegStr $R0 SHELL_CONTEXT "Software\Classes\.${EXT}" ""
+  StrCmp "$R0" `${FILECLASS}` _app_assoc_skip_backup_${__APP_ASSOCIATE_UID}
+    WriteRegStr SHELL_CONTEXT "Software\Classes\.${EXT}" `${FILECLASS}_backup` "$R0"
+  _app_assoc_skip_backup_${__APP_ASSOCIATE_UID}:
+  ClearErrors
+  Pop $R0
+
+  WriteRegStr SHELL_CONTEXT "Software\Classes\.${EXT}" "" `${FILECLASS}`
 
   WriteRegStr SHELL_CONTEXT "Software\Classes\${FILECLASS}" "" `${DESCRIPTION}`
   WriteRegStr SHELL_CONTEXT "Software\Classes\${FILECLASS}\DefaultIcon" "" `${ICON}`
@@ -80,11 +91,18 @@
 !macroend
 
 !macro APP_ASSOCIATE_EX EXT FILECLASS DESCRIPTION ICON VERB DEFAULTVERB SHELLNEW COMMANDTEXT COMMAND
-  ; Backup the previously associated file class
+  !define /redef /math __APP_ASSOCIATE_UID ${__APP_ASSOCIATE_UID} + 1
+  Push $R0
+  ClearErrors
+  ; Backup the previously associated file class unless it is already ours
   ReadRegStr $R0 SHELL_CONTEXT "Software\Classes\.${EXT}" ""
-  WriteRegStr SHELL_CONTEXT "Software\Classes\.${EXT}" "${FILECLASS}_backup" "$R0"
+  StrCmp "$R0" `${FILECLASS}` _app_assoc_ex_skip_backup_${__APP_ASSOCIATE_UID}
+    WriteRegStr SHELL_CONTEXT "Software\Classes\.${EXT}" `${FILECLASS}_backup` "$R0"
+  _app_assoc_ex_skip_backup_${__APP_ASSOCIATE_UID}:
+  ClearErrors
+  Pop $R0
 
-  WriteRegStr SHELL_CONTEXT "Software\Classes\.${EXT}" "" "${FILECLASS}"
+  WriteRegStr SHELL_CONTEXT "Software\Classes\.${EXT}" "" `${FILECLASS}`
   StrCmp "${SHELLNEW}" "0" +2
   WriteRegStr SHELL_CONTEXT "Software\Classes\.${EXT}\ShellNew" "NullFile" ""
 
@@ -106,11 +124,31 @@
 
 
 !macro APP_UNASSOCIATE EXT FILECLASS
-  ; Backup the previously associated file class
+  !define /redef /math __APP_ASSOCIATE_UID ${__APP_ASSOCIATE_UID} + 1
+  Push $R0
+  Push $R1
+  ClearErrors
+  ; Read the backup and the current default association
   ReadRegStr $R0 SHELL_CONTEXT "Software\Classes\.${EXT}" `${FILECLASS}_backup`
-  WriteRegStr SHELL_CONTEXT "Software\Classes\.${EXT}" "" "$R0"
+  ReadRegStr $R1 SHELL_CONTEXT "Software\Classes\.${EXT}" ""
+  ; Remove our backup value
+  DeleteRegValue SHELL_CONTEXT "Software\Classes\.${EXT}" `${FILECLASS}_backup`
 
+  ; Only restore or clear the default if it still points to our file class
+  StrCmp "$R1" `${FILECLASS}` 0 _app_unassoc_done_${__APP_ASSOCIATE_UID}
+    StrCmp "$R0" "" _app_unassoc_clear_default_${__APP_ASSOCIATE_UID}
+    StrCmp "$R0" `${FILECLASS}` _app_unassoc_clear_default_${__APP_ASSOCIATE_UID}
+      WriteRegStr SHELL_CONTEXT "Software\Classes\.${EXT}" "" "$R0"
+      Goto _app_unassoc_done_${__APP_ASSOCIATE_UID}
+    _app_unassoc_clear_default_${__APP_ASSOCIATE_UID}:
+      DeleteRegValue SHELL_CONTEXT "Software\Classes\.${EXT}" ""
+  _app_unassoc_done_${__APP_ASSOCIATE_UID}:
+
+  DeleteRegKey /ifempty SHELL_CONTEXT "Software\Classes\.${EXT}"
   DeleteRegKey SHELL_CONTEXT `Software\Classes\${FILECLASS}`
+  ClearErrors
+  Pop $R1
+  Pop $R0
 !macroend
 
 !macro APP_ASSOCIATE_GETFILECLASS OUTPUT EXT

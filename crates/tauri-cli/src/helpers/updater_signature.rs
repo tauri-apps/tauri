@@ -189,7 +189,9 @@ pub fn secret_key<S: AsRef<[u8]>>(
   private_key: S,
   mut password: Option<String>,
 ) -> crate::Result<SecretKey> {
-  let decoded_secret = decode_key(private_key).context("failed to decode base64 secret key")?;
+  // key files and environment variables often end with a newline
+  let decoded_secret =
+    decode_key(private_key.as_ref().trim_ascii()).context("failed to decode base64 secret key")?;
   let sk_box =
     SecretKeyBox::from_string(&decoded_secret).context("failed to load updater private key")?;
   if password.is_none() {
@@ -254,6 +256,13 @@ mod tests {
     let secret_key =
       secret_key(PRIVATE_KEY, Some("".into())).expect("failed to resolve secret key");
     sign_file(&secret_key, &path, None).expect("failed to sign file");
+  }
+
+  #[test]
+  fn secret_key_ignores_surrounding_whitespace() {
+    for key in [format!("{PRIVATE_KEY}\n"), format!(" {PRIVATE_KEY}\r\n")] {
+      secret_key(key, Some("".into())).expect("failed to resolve secret key");
+    }
   }
 
   #[test]

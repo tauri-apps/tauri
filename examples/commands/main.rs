@@ -49,12 +49,8 @@ async fn async_simple_command_snake(the_argument: String) {
 ///
 /// Doc comments are available through `tauri::command_metadata!`.
 #[command]
-async fn async_stateful_command(
-  the_argument: Option<String>,
-  state: State<'_, MyState>,
-) -> Result<(), ()> {
+async fn async_stateful_command(the_argument: Option<String>, state: State<'_, MyState>) {
   println!("{:?} {:?}", the_argument, *state);
-  Ok(())
 }
 // ------------------------ Raw future commands ------------------------
 

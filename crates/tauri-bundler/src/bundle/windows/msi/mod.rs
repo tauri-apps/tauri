@@ -402,13 +402,7 @@ fn run_candle(
     ),
   ];
 
-  if settings
-    .windows()
-    .wix
-    .as_ref()
-    .map(|w| w.fips_compliant)
-    .unwrap_or_default()
-  {
+  if fips_compliant(settings) {
     args.push("-fips".into());
   }
 
@@ -426,8 +420,34 @@ fn run_candle(
   Ok(())
 }
 
+/// Whether the WiX tools must run with FIPS-compliant algorithms.
+fn fips_compliant(settings: &Settings) -> bool {
+  settings
+    .windows()
+    .wix
+    .as_ref()
+    .map(|w| w.fips_compliant)
+    .unwrap_or_default()
+}
+
+/// Builds the argument list for Light.exe. Light hashes files while it builds
+/// the cabinet, so FIPS-compliant builds need `-fips` here as well as on Candle.
+fn light_arguments(
+  output_path: &Path,
+  fips_compliant: bool,
+  arguments: Vec<String>,
+) -> Vec<String> {
+  let mut args: Vec<String> = vec!["-o".to_string(), display_path(output_path)];
+  if fips_compliant {
+    args.push("-fips".into());
+  }
+  args.extend(arguments);
+  args
+}
+
 /// Runs the Light.exe file. Light takes the generated code from Candle and produces an MSI Installer.
 fn run_light(
+  settings: &Settings,
   wix_toolset_path: &Path,
   build_path: &Path,
   arguments: Vec<String>,
@@ -436,9 +456,7 @@ fn run_light(
 ) -> crate::Result<()> {
   let light_exe = wix_toolset_path.join("light.exe");
 
-  let mut args: Vec<String> = vec!["-o".to_string(), display_path(output_path)];
-
-  args.extend(arguments);
+  let args = light_arguments(output_path, fips_compliant(settings), arguments);
 
   let mut cmd = Command::new(light_exe);
   for ext in extensions {
@@ -899,6 +917,7 @@ pub fn build_wix_app_installer(
     log::info!(action = "Running"; "light to produce {}", display_path(&msi_path));
 
     run_light(
+      settings,
       &wix_toolset_path,
       &output_path,
       arguments,
@@ -1109,6 +1128,32 @@ mod tests {
     assert!(validate_wix_version("1.256.1.1").is_err());
     assert!(validate_wix_version("1.1.65536.1").is_err());
     assert!(validate_wix_version("1.1.1.65536").is_err());
+  }
+
+  #[test]
+  fn light_arguments_pass_fips_flag_only_when_enabled() {
+    let output_path = Path::new("bundle/msi/output.msi");
+    let arguments = vec![
+      "-loc".to_string(),
+      "en-US.wxl".to_string(),
+      "*.wixobj".to_string(),
+    ];
+
+    let fips_args = light_arguments(output_path, true, arguments.clone());
+    assert_eq!(
+      fips_args.iter().filter(|arg| *arg == "-fips").count(),
+      1,
+      "light must receive -fips exactly once"
+    );
+    assert_eq!(fips_args[0], "-o");
+    assert_eq!(fips_args[1], display_path(output_path));
+    assert_eq!(
+      &fips_args[fips_args.len() - arguments.len()..],
+      arguments.as_slice()
+    );
+
+    let plain_args = light_arguments(output_path, false, arguments);
+    assert!(!plain_args.iter().any(|arg| arg == "-fips"));
   }
 
   #[test]

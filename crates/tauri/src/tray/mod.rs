@@ -910,16 +910,15 @@ mod tests {
     // NOTE: if this test is ever changed, you probably need to change `TrayIconEvent` in JS as well
 
     use super::*;
-    let event = TrayIconEvent::Click {
-      button: MouseButton::Left,
-      button_state: MouseButtonState::Down,
+    // The activation token is internal and must stay out of the public event.
+    let event = TrayIconEvent::from(tray_icon::TrayIconEvent::Click {
+      button: tray_icon::MouseButton::Left,
+      button_state: tray_icon::MouseButtonState::Down,
       id: TrayIconId::new("id"),
       position: crate::PhysicalPosition::default(),
-      rect: crate::Rect {
-        position: tray_icon::Rect::default().position.into(),
-        size: tray_icon::Rect::default().size.into(),
-      },
-    };
+      rect: tray_icon::Rect::default(),
+      activation_token: Some("test-token".into()),
+    });
 
     let value = serde_json::to_value(&event).unwrap();
     assert_eq!(

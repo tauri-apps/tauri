@@ -45,28 +45,103 @@ pub fn command() -> Result<()> {
   let tauri_version = semver::Version::from_str(&tauri_version)
     .with_context(|| format!("failed to parse tauri version {tauri_version}"))?;
 
-  if tauri_version.major == 1 {
-    migrations::v1::run(&dirs).context("failed to migrate from v1")?;
-  } else if tauri_version.major == 2 {
-    if let Some((pre, _number)) = tauri_version.pre.as_str().split_once('.') {
-      match pre {
-        "beta" => {
-          migrations::v2_beta::run(&dirs).context("failed to migrate from v2 beta")?;
-        }
-        "alpha" => {
-          bail!(
-            "Migrating from v2 alpha ({tauri_version}) to v2 stable is not supported yet, \
-             if your project started early, try downgrading to v1 and then try again"
-          )
-        }
-        _ => {
-          bail!("Migrating from {tauri_version} to v2 stable is not supported yet")
-        }
-      }
-    } else {
+  match resolve_migration(&tauri_version)? {
+    Migration::V1 => migrations::v1::run(&dirs).context("failed to migrate from v1")?,
+    Migration::V2Beta => {
+      migrations::v2_beta::run(&dirs).context("failed to migrate from v2 beta")?;
+    }
+    Migration::UpToDate => {
       log::info!("Nothing to do, the tauri version is already at v2 stable");
     }
   }
 
   Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Migration {
+  V1,
+  V2Beta,
+  UpToDate,
+}
+
+fn resolve_migration(tauri_version: &semver::Version) -> Result<Migration> {
+  match tauri_version.major {
+    1 => Ok(Migration::V1),
+    2 if tauri_version.pre.is_empty() => Ok(Migration::UpToDate),
+    2 => match tauri_version.pre.as_str().split('.').next() {
+      Some("beta") => Ok(Migration::V2Beta),
+      Some("alpha") => bail!(
+        "Migrating from v2 alpha ({tauri_version}) to v2 stable is not supported yet, \
+         if your project started early, try downgrading to v1 and then try again"
+      ),
+      _ => bail!("Migrating from {tauri_version} to v2 stable is not supported yet"),
+    },
+    _ => bail!("Migrating from {tauri_version} is not supported"),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn resolve_migration_handles_supported_and_unsupported_versions() {
+    let parse = |v: &str| semver::Version::from_str(v).unwrap();
+
+    assert_eq!(resolve_migration(&parse("1.8.0")).unwrap(), Migration::V1);
+    assert_eq!(
+      resolve_migration(&parse("2.0.0-beta.20")).unwrap(),
+      Migration::V2Beta
+    );
+    assert_eq!(
+      resolve_migration(&parse("2.0.0-beta")).unwrap(),
+      Migration::V2Beta
+    );
+    assert_eq!(
+      resolve_migration(&parse("2.0.0")).unwrap(),
+      Migration::UpToDate
+    );
+    assert_eq!(
+      resolve_migration(&parse("2.1.0")).unwrap(),
+      Migration::UpToDate
+    );
+
+    assert!(
+      resolve_migration(&parse("2.0.0-alpha.8"))
+        .unwrap_err()
+        .to_string()
+        .contains("v2 alpha")
+    );
+    assert!(
+      resolve_migration(&parse("2.0.0-alpha"))
+        .unwrap_err()
+        .to_string()
+        .contains("v2 alpha")
+    );
+    assert!(
+      resolve_migration(&parse("2.0.0-rc"))
+        .unwrap_err()
+        .to_string()
+        .contains("not supported")
+    );
+    assert!(
+      resolve_migration(&parse("2.0.0-rc.1"))
+        .unwrap_err()
+        .to_string()
+        .contains("not supported")
+    );
+    assert!(
+      resolve_migration(&parse("0.11.0"))
+        .unwrap_err()
+        .to_string()
+        .contains("not supported")
+    );
+    assert!(
+      resolve_migration(&parse("3.0.0"))
+        .unwrap_err()
+        .to_string()
+        .contains("not supported")
+    );
+  }
 }

@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
-const cli = require('./main')
+const cli = require('./index')
 const path = require('path')
 
 const [bin, script, ...args] = process.argv
@@ -51,7 +51,25 @@ else if (/(nodejs|node|bun|electron)-?[0-9]*$/.test(binStem)) {
   args.unshift(bin)
 }
 
-cli.run(args, binName).catch((err) => {
-  cli.logError(err.message)
+// This is a dedicated CLI process. Keep the original exit status and
+// signal handling by starting the native worker in this process.
+try {
+  const vars = cli.envFileVars(args)
+  for (const [key, value] of vars || []) {
+    process.env[key] = value
+  }
+  cli.run(
+    args,
+    binName,
+    (err) => {
+      if (err) {
+        cli.logError(err.message)
+        process.exit(1)
+      }
+    },
+    !!vars
+  )
+} catch (err) {
+  console.error(err.message)
   process.exit(1)
-})
+}

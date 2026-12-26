@@ -591,5 +591,6 @@ if (!nativeBinding) {
 }
 
 module.exports = nativeBinding
+module.exports.envFileVars = nativeBinding.envFileVars
 module.exports.logError = nativeBinding.logError
 module.exports.run = nativeBinding.run

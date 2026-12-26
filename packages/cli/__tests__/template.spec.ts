@@ -2,16 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
+import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import {
   existsSync,
+  mkdtempSync,
   readFileSync,
   writeFileSync,
   rmSync,
   renameSync
 } from 'node:fs'
-import { beforeAll, describe, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 
 // Build CLI before tests, for local usage only.
 // CI builds the CLI on different platforms and architectures
@@ -23,6 +25,52 @@ if (!process.env.CI) {
 }
 
 describe('[CLI] @tauri-apps/cli template', () => {
+  it('preserves CLI usage errors with --env-file', () => {
+    const result = spawnSync(process.execPath, [
+      '--',
+      resolve(__dirname, '../tauri.js'),
+      'build',
+      '--env-file',
+      'ignored.env',
+      '--unknown-option'
+    ])
+    expect(result.status).toBe(2)
+  })
+
+  it('keeps --env-file values out of the calling process', async () => {
+    const cli = await import('../main.js')
+    const cwd = process.cwd()
+    const dir = mkdtempSync(resolve(tmpdir(), 'tauri-cli-'))
+    const key = `TAURI_TEST_ENV_${process.pid}`
+    try {
+      process.chdir(dir)
+      const project = process.cwd()
+      writeFileSync('build.env', `${key}=from-file`)
+      writeFileSync(
+        'Cargo.toml',
+        '[package]\nname="demo"\nversion="0.1.0"\n[[bin]]\nname="demo"\npath="main.rs"\n'
+      )
+      writeFileSync('main.rs', 'fn main() {}')
+      writeFileSync(
+        'tauri.conf.json',
+        JSON.stringify({
+          identifier: 'com.tauri.example',
+          build: {
+            beforeBuildCommand: `node -e "process.exit(process.env.${key} === 'from-file' ? 47 : 48)"`
+          }
+        })
+      )
+      await expect(
+        cli.run(['build', '--env-file', 'build.env'])
+      ).rejects.toThrow('exit code 47')
+      expect(process.env[key]).toBeUndefined()
+      expect(process.cwd()).toBe(project)
+    } finally {
+      process.chdir(cwd)
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('init a project and builds it', { timeout: 15 * 60 * 1000 }, async () => {
     const cwd = process.cwd()
     const fixturePath = resolve(__dirname, './fixtures/empty')

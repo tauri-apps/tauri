@@ -16,6 +16,7 @@ mod build;
 mod bundle;
 mod completions;
 mod dev;
+mod env_file;
 mod error;
 mod helpers;
 mod icon;
@@ -30,6 +31,7 @@ mod remove;
 mod signer;
 
 use clap::{ArgAction, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
+pub use env_file::env_file_vars;
 use env_logger::Builder;
 use env_logger::fmt::style::{AnsiColor, Style};
 pub use error::{Error, ErrorExt, Result};
@@ -144,8 +146,11 @@ pub(crate) struct Cli {
 #[derive(Subcommand)]
 enum Commands {
   Init(init::Options),
+  #[clap(arg(crate::env_file::arg()))]
   Dev(dev::Options),
+  #[clap(arg(crate::env_file::arg()))]
   Build(build::Options),
+  #[clap(arg(crate::env_file::arg()))]
   Bundle(bundle::Options),
   Android(mobile::android::Cli),
   #[cfg(target_os = "macos")]
@@ -194,7 +199,11 @@ where
   A: Into<OsString> + Clone,
 {
   if let Err(e) = try_run(args, bin_name) {
-    log::error!("{e}");
+    if log::log_enabled!(log::Level::Error) {
+      log::error!("{e}");
+    } else {
+      eprintln!("{e}");
+    }
     exit(1);
   }
 }
@@ -207,12 +216,27 @@ where
   I: IntoIterator<Item = A>,
   A: Into<OsString> + Clone,
 {
+  try_run_inner(args, bin_name, false)
+}
+
+/// Internal entry point for the binary and the Node binding. The host must
+/// apply the variables from [env_file_vars] before starting the command.
+#[doc(hidden)]
+pub fn try_run_inner<I, A>(args: I, bin_name: Option<String>, env_prepared: bool) -> Result<()>
+where
+  I: IntoIterator<Item = A>,
+  A: Into<OsString> + Clone,
+{
   let cli = match bin_name {
     Some(bin_name) => Cli::command().bin_name(bin_name),
     None => Cli::command(),
   };
   let cli_ = cli.clone();
   let matches = cli.get_matches_from(args);
+
+  if !env_prepared && env_file::paths(&matches).is_some() {
+    error::bail!("--env-file requires the CLI entry point to prepare the environment");
+  }
 
   let res = Cli::from_arg_matches(&matches).map_err(format_error::<Cli>);
   let cli = match res {

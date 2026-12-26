@@ -122,7 +122,14 @@ async fn get_response(
       };
 
       /// The Maximum bytes we send in one range
-      const MAX_LEN: u64 = 1000 * 1024;
+      ///
+      /// WebKit on macOS and iOS reads the sample tables of an MP4 in ranges as long as the
+      /// tables, and does not ask again for the bytes that a shorter response leaves out
+      const MAX_LEN: u64 = if cfg!(any(target_os = "macos", target_os = "ios")) {
+        8 * 1024 * 1024
+      } else {
+        1000 * 1024
+      };
 
       // single-part range header
       if ranges.len() == 1 {
@@ -255,7 +262,11 @@ fn random_boundary() -> String {
 mod tests {
   use super::get_response;
   use crate::scope::fs::Scope;
-  use http::{Request, header::CONTENT_TYPE, status::StatusCode};
+  use http::{
+    Request,
+    header::{CONTENT_RANGE, CONTENT_TYPE},
+    status::StatusCode,
+  };
   use tauri_utils::config::FsScope;
 
   #[test]
@@ -306,6 +317,49 @@ mod tests {
         .body()
         .ends_with(format!("\r\n--{boundary}--\r\n").as_bytes())
     );
+  }
+
+  // WebKit reads the sample tables of a long MP4 in ranges this long
+  #[cfg(any(target_os = "macos", target_os = "ios"))]
+  #[test]
+  fn long_range_request() {
+    let app = crate::test::mock_app();
+
+    let path = std::env::temp_dir().join(format!(
+      "tauri-asset-protocol-long-range-{}.bin",
+      std::process::id()
+    ));
+    let content = (0..3_000_000_u32)
+      .map(|i| (i % 251) as u8)
+      .collect::<Vec<_>>();
+    std::fs::write(&path, &content).unwrap();
+
+    let scope = Scope::new(&app, &FsScope::default()).unwrap();
+    scope.allow_file(&path).unwrap();
+
+    let encoded_path = percent_encoding::percent_encode(
+      path.to_string_lossy().as_bytes(),
+      percent_encoding::NON_ALPHANUMERIC,
+    )
+    .to_string();
+
+    let request = Request::builder()
+      .uri(format!("asset://localhost/{encoded_path}"))
+      .header("range", "bytes=500000-2499999")
+      .body(Vec::new())
+      .unwrap();
+
+    let response =
+      crate::async_runtime::block_on(get_response(request, &scope, "http://tauri.localhost"))
+        .unwrap();
+    std::fs::remove_file(&path).unwrap();
+
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+      response.headers()[CONTENT_RANGE],
+      "bytes 500000-2499999/3000000"
+    );
+    assert!(response.body()[..] == content[500_000..2_500_000]);
   }
 
   #[test]

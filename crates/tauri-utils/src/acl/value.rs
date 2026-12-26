@@ -65,9 +65,9 @@ impl From<Value> for serde_json::Value {
     match value {
       Value::Null => serde_json::Value::Null,
       Value::Bool(b) => serde_json::Value::Bool(b),
-      Value::Number(Number::Float(f)) => {
-        serde_json::Value::Number(serde_json::Number::from_f64(f).unwrap())
-      }
+      Value::Number(Number::Float(f)) => serde_json::Number::from_f64(f)
+        .map(serde_json::Value::Number)
+        .unwrap_or(serde_json::Value::Null),
       Value::Number(Number::Int(i)) => serde_json::Value::Number(i.into()),
       Value::String(s) => serde_json::Value::String(s),
       Value::List(list) => serde_json::Value::Array(list.into_iter().map(Into::into).collect()),
@@ -196,6 +196,37 @@ mod build {
           quote! { #prefix::Map(#map) }
         }
       });
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn float_to_json_value() {
+    assert_eq!(
+      serde_json::Value::from(Value::Number(Number::Float(3.5))),
+      serde_json::json!(3.5)
+    );
+    for non_finite in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+      assert_eq!(
+        serde_json::Value::from(Value::Number(Number::Float(non_finite))),
+        serde_json::Value::Null
+      );
+    }
+  }
+
+  #[test]
+  fn toml_non_finite_float_to_json_value() {
+    for raw in ["v = inf", "v = -inf", "v = nan"] {
+      let toml_value: toml::Value = toml::from_str(raw).unwrap();
+      let acl_value = Value::from(toml_value);
+      assert_eq!(
+        serde_json::Value::from(acl_value),
+        serde_json::json!({ "v": null })
+      );
     }
   }
 }

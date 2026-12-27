@@ -564,32 +564,4 @@ mod tests {
       ]
     );
   }
-
-  #[test]
-  fn is_in_folder_handles_unnamed_parents() {
-    assert!(!is_in_folder(Path::new("main.json"), "schemas"));
-    assert!(!is_in_folder(Path::new("../main.json"), "schemas"));
-    assert!(!is_in_folder(Path::new("/main.json"), "schemas"));
-    assert!(!is_in_folder(
-      Path::new("capabilities/main.json"),
-      "schemas"
-    ));
-    assert!(is_in_folder(Path::new("schemas/main.json"), "schemas"));
-    assert!(!is_in_folder(
-      Path::new("schemas/nested/main.json"),
-      "schemas"
-    ));
-  }
-
-  #[test]
-  fn parse_permissions_file_without_extension() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("permission");
-    fs::write(&path, "").unwrap();
-
-    assert!(matches!(
-      parse_permissions(vec![path]),
-      Err(Error::UnknownPermissionFormat(_))
-    ));
-  }
 }

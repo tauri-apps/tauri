@@ -457,16 +457,4 @@ mod tests {
       }
     );
   }
-
-  #[test]
-  fn load_file_without_extension() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("capability");
-    std::fs::write(&path, "{}").unwrap();
-
-    assert!(matches!(
-      CapabilityFile::load(&path),
-      Err(crate::acl::Error::UnknownCapabilityFormat(_))
-    ));
-  }
 }

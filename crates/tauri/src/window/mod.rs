@@ -392,10 +392,11 @@ tauri::Builder::default()
     #[cfg(desktop)]
     let window_menu = {
       let is_app_wide = self.menu.is_none();
-      self
-        .menu
-        .or_else(|| self.manager.app_handle().menu())
-        .map(|menu| WindowMenu { is_app_wide, menu })
+      let menu = self.menu;
+      // On macOS, look up the app menu in Window::menu so windows don't retain old menus.
+      #[cfg(not(target_os = "macos"))]
+      let menu = menu.or_else(|| self.manager.app_handle().menu());
+      menu.map(|menu| WindowMenu { is_app_wide, menu })
     };
 
     #[cfg(desktop)]
@@ -1375,9 +1376,14 @@ tauri::Builder::default()
       .unwrap_or(false)
   }
 
-  /// Returns this window menu .
+  /// Returns this window's menu.
+  ///
+  /// On macOS, a window without an explicit menu follows the current app menu.
   pub fn menu(&self) -> Option<Menu<R>> {
-    self.menu_lock().as_ref().map(|m| m.menu.clone())
+    let menu = self.menu_lock().as_ref().map(|m| m.menu.clone());
+    #[cfg(target_os = "macos")]
+    let menu = menu.or_else(|| self.app_handle.menu());
+    menu
   }
 
   /// Sets the window menu and returns the previous one.

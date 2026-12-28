@@ -137,7 +137,15 @@ async fn get_response(
         }
 
         // adjust end byte for MAX_LEN
-        end = start + (end - start).min(len - start).min(MAX_LEN - 1);
+        //
+        // Apple's media player does not request the rest of a shortened `bytes=N-M` range, so it
+        // gets such a range in full. Its requests have an `X-Playback-Session-Id` header.
+        let is_apple_media_player = cfg!(any(target_os = "macos", target_os = "ios"))
+          && request.headers().contains_key("x-playback-session-id");
+        let is_open_ended = range_header.ends_with('-');
+        if !is_apple_media_player || is_open_ended {
+          end = start + (end - start).min(len - start).min(MAX_LEN - 1);
+        }
 
         // calculate number of bytes needed to be read
         let nbytes = end + 1 - start;
@@ -258,6 +266,44 @@ mod tests {
   use http::{Request, header::CONTENT_TYPE, status::StatusCode};
   use tauri_utils::config::FsScope;
 
+  /// Requests `range` from a 3,000,000 byte file and returns the number of bytes sent.
+  fn sent_len(name: &str, range: &str, is_media_player: bool) -> usize {
+    let app = crate::test::mock_app();
+
+    let path = std::env::temp_dir().join(format!(
+      "tauri-asset-protocol-{name}-{}.bin",
+      std::process::id()
+    ));
+    std::fs::File::create(&path)
+      .unwrap()
+      .set_len(3_000_000)
+      .unwrap();
+
+    let scope = Scope::new(&app, &FsScope::default()).unwrap();
+    scope.allow_file(&path).unwrap();
+
+    let encoded_path = percent_encoding::percent_encode(
+      path.to_string_lossy().as_bytes(),
+      percent_encoding::NON_ALPHANUMERIC,
+    )
+    .to_string();
+
+    let mut request = Request::builder()
+      .uri(format!("asset://localhost/{encoded_path}"))
+      .header("range", range);
+    if is_media_player {
+      request = request.header("X-Playback-Session-Id", "session");
+    }
+    let request = request.body(Vec::new()).unwrap();
+
+    let response =
+      crate::async_runtime::block_on(get_response(request, &scope, "http://tauri.localhost"))
+        .unwrap();
+    std::fs::remove_file(&path).unwrap();
+
+    response.body().len()
+  }
+
   #[test]
   fn multi_range_request() {
     let app = crate::test::mock_app();
@@ -306,6 +352,29 @@ mod tests {
         .body()
         .ends_with(format!("\r\n--{boundary}--\r\n").as_bytes())
     );
+  }
+
+  #[test]
+  fn bounded_range_is_limited() {
+    let len = sent_len("bounded", "bytes=1000000-2999999", false);
+    assert_eq!(len, 1_024_000);
+  }
+
+  #[test]
+  fn media_player_open_ended_range_is_limited() {
+    let len = sent_len("media-open-ended", "bytes=1000000-", true);
+    assert_eq!(len, 1_024_000);
+  }
+
+  #[test]
+  fn media_player_bounded_range_is_full_on_apple() {
+    // the range ends at the last byte, where the sample tables of a media file can be
+    let len = sent_len("media-bounded", "bytes=1000000-2999999", true);
+    if cfg!(any(target_os = "macos", target_os = "ios")) {
+      assert_eq!(len, 2_000_000);
+    } else {
+      assert_eq!(len, 1_024_000);
+    }
   }
 
   #[test]

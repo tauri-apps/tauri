@@ -270,7 +270,10 @@ impl CapabilityFile {
     let path = path.as_ref();
     let capability_file =
       std::fs::read_to_string(path).map_err(|e| super::Error::ReadFile(e, path.into()))?;
-    let ext = path.extension().unwrap().to_string_lossy().to_string();
+    let ext = path
+      .extension()
+      .map(|e| e.to_string_lossy().to_string())
+      .unwrap_or_default();
     let file: Self = match ext.as_str() {
       "toml" => toml::from_str(&capability_file)?,
       "json" => serde_json::from_str(&capability_file)?,

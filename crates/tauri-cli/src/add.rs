@@ -127,10 +127,15 @@ pub fn run(options: Options, dirs: &Dirs) -> Result<()> {
       manager.install(&[npm_spec], dirs.frontend)?;
     }
 
-    let _ = acl::permission::add::command(acl::permission::add::Options {
+    // not fatal: the plugin is installed by this point
+    if let Err(e) = acl::permission::add::command(acl::permission::add::Options {
       identifier: format!("{plugin}:default"),
       capability: None,
-    });
+    }) {
+      log::warn!(
+        "Failed to add the permission `{plugin}:default`, add it with `tauri permission add {plugin}:default <CAPABILITY>`: {e}"
+      );
+    }
   }
 
   if plugin == "updater" {

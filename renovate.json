@@ -2,7 +2,7 @@
   "extends": ["config:recommended"],
   "baseBranches": ["dev"],
   "labels": ["type: chore"],
-  "enabledManagers": ["cargo", "npm"],
+  "enabledManagers": ["cargo", "npm", "gradle"],
   "rangeStrategy": "replace",
   "packageRules": [
     {

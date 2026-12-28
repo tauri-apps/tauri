@@ -40,7 +40,12 @@ async fn get_response(
   let path =
     percent_encoding::percent_decode(path.strip_prefix(b"/").unwrap_or(path)).decode_utf8_lossy();
 
-  let mut resp = Response::builder().header("Access-Control-Allow-Origin", window_origin);
+  let mut resp = Response::builder()
+    .header("Access-Control-Allow-Origin", window_origin)
+    // Range requests need a CORS preflight on some webviews (notably WebView2).
+    .header(ACCESS_CONTROL_ALLOW_HEADERS, "Range")
+    .header(ACCESS_CONTROL_EXPOSE_HEADERS, "accept-ranges, content-range")
+    .header(ACCEPT_RANGES, "bytes");
 
   let safe_path = match SafePathBuf::new(path.as_ref().into()) {
     Ok(path) => path,
@@ -99,9 +104,6 @@ async fn get_response(
   // handle 206 (partial range) http requests
   let response =
     if let Some(range_header) = request.headers().get("range").and_then(|r| r.to_str().ok()) {
-      resp = resp.header(ACCEPT_RANGES, "bytes");
-      resp = resp.header(ACCESS_CONTROL_EXPOSE_HEADERS, "content-range");
-
       let not_satisfiable = || {
         Response::builder()
           .status(StatusCode::RANGE_NOT_SATISFIABLE)

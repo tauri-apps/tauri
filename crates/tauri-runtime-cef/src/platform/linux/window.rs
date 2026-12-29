@@ -11,7 +11,7 @@ use std::{
 use tauri_runtime::ProgressBarState;
 use tauri_runtime::dpi::PhysicalSize;
 use tauri_utils::config::Color;
-use winit::platform::gtk4::WindowExtGtk4;
+use winit_gtk4::WindowExtGtk4;
 
 use crate::window::AppWindow;
 
@@ -80,14 +80,12 @@ impl CefX11Host {
     });
 
     if let Some(surface) = gtk_window.surface() {
-      let gtk_window = gtk_window.clone();
-      let layout_webview_area = webview_area.clone();
       let layout_geometry = geometry.clone();
       surface.connect_layout(move |surface, _, _| {
         let size = set_cef_container_bounds(
           xid,
           &gtk_window,
-          &layout_webview_area,
+          &webview_area,
           surface.scale_factor().max(1) as f64,
         );
         if layout_geometry.size.replace(size) != size {

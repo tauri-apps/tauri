@@ -13,18 +13,24 @@ use std::{
 };
 use tauri_utils::config::RpmCompression;
 
-use super::freedesktop;
+use super::{freedesktop, gst_plugin};
 
-// https://docs.fedoraproject.org/en-US/packaging-guidelines/Versioning/
-// TODO: this may not cover it perfectly yet, it's just a hotfix for prerelease semver
+/// Converts a SemVer version string to the RPM `Version` tag format.
+///
+/// RPM reserves `-` as the separator between `Version` and `Release`, and the
+/// `rpm` crate (since v0.20) refuses a `Version` that contains it, so it is
+/// replaced with `~`.
 fn to_rpm_version(version: &str) -> String {
   match semver::Version::parse(version) {
-    Ok(v) if !v.pre.is_empty() => {
-      let pre = v.pre.as_str().replace('-', ".");
-      let mut rpm = format!("{}.{}.{}~{}", v.major, v.minor, v.patch, pre);
+    Ok(v) if !v.pre.is_empty() || !v.build.is_empty() => {
+      let mut rpm = format!("{}.{}.{}", v.major, v.minor, v.patch);
+      if !v.pre.is_empty() {
+        rpm.push('~');
+        rpm.push_str(&v.pre.as_str().replace('-', "."));
+      }
       if !v.build.is_empty() {
         rpm.push('+');
-        rpm.push_str(v.build.as_str());
+        rpm.push_str(&v.build.as_str().replace('-', "."));
       }
       rpm
     }
@@ -228,10 +234,10 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
   }
 
   // Add resources and/or prepare for CEF files
-  if settings.resource_files().count() > 0
-    || settings.webview_runtime().cef_distribution().is_some()
-  {
-    let resource_dir = Path::new("/usr/lib").join(settings.product_name());
+  let resource_dir = Path::new("/usr/lib").join(settings.product_name());
+  let owns_resource_dir = settings.resource_files().count() > 0
+    || settings.webview_runtime().cef_distribution().is_some();
+  if owns_resource_dir {
     builder.with_dir_entry(FileOptions::dir(resource_dir.to_string_lossy()).permissions(0o755))?;
     // Then add the resources files in that directory
     for resource in settings.resource_files().iter() {
@@ -265,9 +271,6 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
       "chrome_100_percent.pak",
       "chrome_200_percent.pak",
       "resources.pak",
-      // ANGLE support
-      "libEGL.so",
-      "libGLESv2.so",
       // SwANGLE support
       "libvk_swiftshader.so",
       "vk_swiftshader_icd.json",
@@ -305,6 +308,27 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
         FileOptions::new(cef_resource_dir.join(f).to_string_lossy()),
       )?;
     }
+  }
+
+  // Add the `asset://` GStreamer plugin
+  if let Some(plugin) = gst_plugin::extract(settings)? {
+    // The plugin directory lives in the resource directory, which the package
+    // must own too or it is left behind on removal.
+    if !owns_resource_dir {
+      builder
+        .with_dir_entry(FileOptions::dir(resource_dir.to_string_lossy()).permissions(0o755))?;
+    }
+    let plugin_dir = Path::new("/").join(gst_plugin::plugin_dir(product_name));
+    builder.with_dir_entry(FileOptions::dir(plugin_dir.to_string_lossy()).permissions(0o755))?;
+    builder.with_file(
+      &plugin,
+      FileOptions::new(
+        plugin_dir
+          .join(gst_plugin::PLUGIN_FILE_NAME)
+          .to_string_lossy(),
+      )
+      .permissions(0o755),
+    )?;
   }
 
   // Add Desktop entry file
@@ -350,4 +374,49 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
   let mut f = fs::File::create(&package_path)?;
   pkg.write(&mut f)?;
   Ok(vec![package_path])
+}
+
+#[cfg(test)]
+mod tests {
+  use super::to_rpm_version;
+
+  #[test]
+  fn plain_release_unchanged() {
+    assert_eq!(to_rpm_version("1.0.0"), "1.0.0");
+    assert_eq!(to_rpm_version("2.4.1"), "2.4.1");
+  }
+
+  #[test]
+  fn semver_prerelease_uses_tilde() {
+    assert_eq!(to_rpm_version("1.0.0-alpha"), "1.0.0~alpha");
+    assert_eq!(to_rpm_version("1.0.0-beta.11"), "1.0.0~beta.11");
+    assert_eq!(to_rpm_version("1.0.0-rc.1"), "1.0.0~rc.1");
+    assert_eq!(
+      to_rpm_version("0.1.11-nightly.20261019.2"),
+      "0.1.11~nightly.20261019.2"
+    );
+  }
+
+  #[test]
+  fn hyphens_in_prerelease_are_normalized_to_dots() {
+    assert_eq!(to_rpm_version("1.0.0-rc-1"), "1.0.0~rc.1");
+    assert_eq!(
+      to_rpm_version("1.0.0-alpha-beta-1"),
+      to_rpm_version("1.0.0-alpha.beta.1")
+    );
+  }
+
+  #[test]
+  fn build_metadata_preserved() {
+    assert_eq!(to_rpm_version("1.0.0+build.1"), "1.0.0+build.1");
+    assert_eq!(to_rpm_version("1.0.0+build-1"), "1.0.0+build.1");
+    assert_eq!(to_rpm_version("1.0.0-alpha+build.1"), "1.0.0~alpha+build.1");
+  }
+
+  #[test]
+  fn non_semver_input_passes_through() {
+    assert_eq!(to_rpm_version("1.0.0.0"), "1.0.0.0");
+    assert_eq!(to_rpm_version("1.0"), "1.0");
+    assert_eq!(to_rpm_version("1.0.0~beta"), "1.0.0~beta");
+  }
 }

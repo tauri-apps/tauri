@@ -8,7 +8,7 @@ use crate::{
 };
 
 use std::{
-  collections::HashMap,
+  collections::BTreeMap,
   fs::{File, create_dir_all},
   io::{BufWriter, Write},
   path::{Path, PathBuf},
@@ -416,12 +416,12 @@ fn appx(source: &Source, out_dir: &Path) -> Result<()> {
 // Main target: macOS
 fn icns(source: &Source, out_dir: &Path) -> Result<()> {
   log::info!(action = "ICNS"; "Creating icon.icns");
-  let entries: HashMap<String, IcnsEntry> =
+  let entries: BTreeMap<String, IcnsEntry> =
     serde_json::from_slice(include_bytes!("helpers/icns.json")).unwrap();
 
   let mut family = IconFamily::new();
 
-  for (_name, entry) in entries {
+  for entry in entries.into_values() {
     let size = entry.size;
     let mut buf = Vec::new();
 
@@ -1170,6 +1170,18 @@ mod tests {
     assert_eq!(color("rgb(0 0 0)"), "#000000");
     assert_eq!(color("#11223380"), "#80112233");
     assert_eq!(color("#fff"), "#FFFFFF");
+  }
+
+  #[test]
+  fn icns_is_reproducible() {
+    let out_dir = tempfile::tempdir().unwrap();
+    let path = out_dir.path().join("icon.icns");
+    let source = landscape(64, 64);
+
+    icns(&source, out_dir.path()).unwrap();
+    let first = std::fs::read(&path).unwrap();
+    icns(&source, out_dir.path()).unwrap();
+    assert!(first == std::fs::read(path).unwrap(), "icon.icns changed");
   }
 
   #[test]

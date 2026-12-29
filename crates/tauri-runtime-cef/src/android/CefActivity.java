@@ -160,6 +160,11 @@ public class CefActivity extends GameActivity {
     public PluginWebView getWebView() { return webView; }
 
     @JniMethod
+    public void onWebViewHistoryChanged() {
+        if (webView != null) PluginManager.INSTANCE.onWebViewHistoryChanged(webView);
+    }
+
+    @JniMethod
     public void postCefTask(long task) {
         runOnUiThread(() -> nativeRunTask(task));
     }

@@ -78,6 +78,15 @@ wrap_with_args! {
         return;
       }
 
+      // CEF reports this after every main frame commit, same-document navigations included.
+      // Popup clients share this handler but the activity only hosts the main webview.
+      #[cfg(target_os = "android")]
+      if browser.as_ref().is_some_and(|browser| {
+        browser.is_popup() == 0 && self.frame_navigation_state.has_browser_id(browser.identifier())
+      }) {
+        self.context.android.notify_history_changed();
+      }
+
       if let Ok(url) = url::Url::parse(&url) {
         crate::frame::emit_frame_event(
           &self.frame_event_handler,

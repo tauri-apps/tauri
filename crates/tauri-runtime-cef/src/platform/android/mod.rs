@@ -159,6 +159,29 @@ impl AndroidContext {
     });
   }
 
+  /// Runs `f` on the UI thread with the activity and its possibly null `PluginWebView`.
+  pub(crate) fn post_with_webview<F>(self: &Arc<Self>, f: F)
+  where
+    F: FnOnce(&mut JNIEnv, &JObject, &JObject) + Send + 'static,
+  {
+    let android = self.clone();
+    self.post(move || {
+      android.with_env(|env, activity| {
+        let webview = env
+          .call_method(
+            activity,
+            "getWebView",
+            "()Lapp/tauri/plugin/PluginWebView;",
+            &[],
+          )
+          .unwrap()
+          .l()
+          .unwrap();
+        f(env, activity, &webview);
+      })
+    });
+  }
+
   pub(crate) fn on_ui<R: Send + 'static>(&self, f: impl FnOnce() -> R + Send + 'static) -> R {
     // Activity.runOnUiThread executes inline when already on the Java UI thread.
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -189,7 +212,7 @@ impl AndroidContext {
     event_loop: &mut winit::event_loop::EventLoop,
     f: F,
   ) -> R {
-    use winit::{application::ApplicationHandler, event_loop::pump_events::EventLoopExtPumpEvents};
+    use winit::application::ApplicationHandler;
     struct Startup;
     impl ApplicationHandler for Startup {
       fn can_create_surfaces(&mut self, _: &dyn ActiveEventLoop) {}
@@ -201,6 +224,9 @@ impl AndroidContext {
       ) {
       }
     }
+    let event_loop = event_loop
+      .pump_events_ext()
+      .expect("winit's Android event loop supports pumping events");
     let mut work = Some(f);
     let pointer = (&mut work as *mut Option<F>) as usize;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -218,6 +244,16 @@ impl AndroidContext {
       }
       event_loop.pump_app_events(Some(std::time::Duration::from_millis(10)), &mut Startup);
     }
+  }
+
+  /// Tells the plugins that the main webview's history changed. Call on the UI thread.
+  pub(crate) fn notify_history_changed(&self) {
+    self.with_env(|env, activity| {
+      if let Err(error) = env.call_method(activity, "onWebViewHistoryChanged", "()V", &[]) {
+        log::error!("failed to report the webview history change: {error}");
+        let _ = env.exception_clear();
+      }
+    });
   }
 
   pub(crate) fn request_permissions(

@@ -1,5 +1,15 @@
 # Changelog
 
+## [3.0.0-alpha.5]
+
+### What's Changed
+
+- [``](https://www.github.com/tauri-apps/tauri/commit/undefined) Pulled latest Tauri v2.13 changes.
+
+### Dependencies
+
+- Upgraded to `tauri-utils@3.0.0-alpha.5`
+
 ## [3.0.0-alpha.4]
 
 ### Dependencies
@@ -54,6 +64,34 @@
 ### Dependencies
 
 - Upgraded to `tauri-utils@3.0.0-alpha.0`
+
+## [2.8.1]
+
+### Dependencies
+
+- Upgraded to `tauri-utils@2.11.1`
+
+## [2.8.0]
+
+### What's Changed
+
+- [`8cbd4f200`](https://www.github.com/tauri-apps/tauri/commit/8cbd4f2001a40ee84c444fa94f3eca8f7d48b174) ([#16170](https://www.github.com/tauri-apps/tauri/pull/16170) by [@Legend-Master](https://www.github.com/tauri-apps/tauri/../../Legend-Master)) Set MSRV to 1.92.
+
+### Dependencies
+
+- Upgraded to `tauri-utils@2.11.0`
+
+## [2.7.4]
+
+### Dependencies
+
+- Upgraded to `tauri-utils@2.10.4`
+
+## [2.7.3]
+
+### Dependencies
+
+- Upgraded to `tauri-utils@2.10.3`
 
 ## [2.7.2]
 

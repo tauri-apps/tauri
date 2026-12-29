@@ -4,9 +4,10 @@
 
 use std::{
   borrow::Cow,
+  cell::OnceCell,
   collections::HashMap,
   fmt,
-  sync::{Arc, Mutex, MutexGuard, OnceLock, atomic::AtomicBool},
+  sync::{Arc, Mutex, MutexGuard, OnceLock},
 };
 
 use serde::Serialize;
@@ -28,7 +29,7 @@ use crate::{
   ipc::{Invoke, InvokeHandler, RuntimeAuthority},
   plugin::PluginStore,
   resources::ResourceTable,
-  utils::{PackageInfo, config::Config},
+  utils::{Env, PackageInfo, config::Config},
 };
 
 use crate::app::OnWebContentProcessTerminate;
@@ -107,16 +108,16 @@ pub(crate) fn set_csp<R: Runtime>(
 }
 
 // inspired by <https://github.com/rust-lang/rust/blob/1be5c8f90912c446ecbdc405cbc4a89f9acd20fd/library/alloc/src/str.rs#L260-L297>
-fn replace_with_callback<F: FnMut() -> String>(
-  original: &str,
-  pattern: &str,
-  mut replacement: F,
-) -> String {
+fn replace_with_callback<F, S>(original: &str, pattern: &str, mut replacement: F) -> String
+where
+  F: FnMut() -> S,
+  S: AsRef<str>,
+{
   let mut result = String::new();
   let mut last_end = 0;
   for (start, part) in original.match_indices(pattern) {
     result.push_str(unsafe { original.get_unchecked(last_end..start) });
-    result.push_str(&replacement());
+    result.push_str(replacement().as_ref());
     last_end = start + part.len();
   }
   result.push_str(unsafe { original.get_unchecked(last_end..original.len()) });
@@ -130,24 +131,27 @@ fn replace_csp_nonce(
   directive: &str,
   hashes: Vec<String>,
 ) {
-  let mut nonces = Vec::new();
+  let nonce = OnceCell::new();
   *asset = replace_with_callback(asset, token, || {
-    let nonce = getrandom::u64().expect("failed to get random bytes");
-    nonces.push(nonce);
-    nonce.to_string()
+    nonce.get_or_init(|| {
+      // > The generated value SHOULD be at least 128 bits (16 bytes) long
+      // > https://w3c.github.io/webappsec-csp/#security-nonces
+      let mut buffer: [u8; 16] = [0; 16];
+      getrandom::fill(&mut buffer).expect("failed to get random bytes");
+      u128::from_ne_bytes(buffer).to_string()
+    })
   });
 
-  if !(nonces.is_empty() && hashes.is_empty()) {
-    let nonce_sources = nonces
-      .into_iter()
-      .map(|n| format!("'nonce-{n}'"))
-      .collect::<Vec<String>>();
+  let nonce = nonce.into_inner().map(|n| format!("'nonce-{n}'"));
+  if nonce.is_some() || !hashes.is_empty() {
     let sources = csp.entry(directive.into()).or_default();
     let self_source = "'self'".to_string();
     if !sources.contains(&self_source) {
       sources.push(self_source);
     }
-    sources.extend(nonce_sources);
+    if let Some(nonce) = nonce {
+      sources.push(nonce);
+    }
     sources.extend(hashes);
   }
 }
@@ -222,9 +226,12 @@ pub struct AppManager<R: Runtime = crate::DynRuntime> {
 
   pub(crate) channel_interceptor: Option<ChannelInterceptor<R>>,
 
-  /// Sets to true in [`AppHandle::request_restart`] and [`AppHandle::restart`]
-  /// and we will call `restart` on the next `RuntimeRunEvent::Exit` event
-  pub(crate) restart_on_exit: AtomicBool,
+  /// Sets to [`crate::process::restart`] in [`AppHandle::request_restart`] and [`AppHandle::restart`]
+  /// and we will call it on the next [`crate::runtime::RunEvent::Exit`] event
+  pub(crate) restart_on_exit: OnceLock<fn(&Env) -> !>,
+
+  /// The origin the `tauri` protocol is served from when `app > androidTauriProtocolHostname` is set on Android.
+  pub(crate) custom_app_origin: Option<Url>,
 }
 
 impl<R: Runtime> fmt::Debug for AppManager<R> {
@@ -293,6 +300,17 @@ impl<R: Runtime> AppManager<R> {
       *key = uuid::Uuid::new_v4().to_string();
     }
 
+    // unit tests exercise the Android-only `app > androidTauriProtocolHostname` on every platform
+    let custom_app_origin = context
+      .config
+      .app
+      .android_tauri_protocol_hostname
+      .as_ref()
+      .filter(|_| cfg!(any(target_os = "android", test)))
+      .map(|hostname| {
+        Url::parse(&format!("https://{hostname}")).expect("`Hostname` is a valid URL host")
+      });
+
     Self {
       runtime_authority: Mutex::new(context.runtime_authority),
       runtime_handle: OnceLock::new(),
@@ -312,13 +330,14 @@ impl<R: Runtime> AppManager<R> {
         event_listeners: Arc::new(webview_event_listeners),
         scoped_event_listeners: Default::default(),
         invoke_initialization_script,
+        #[cfg(windows)]
+        data_directories: Mutex::default(),
       },
       #[cfg(all(desktop, feature = "tray-icon"))]
       tray: tray::TrayManager {
         icon: context.tray_icon,
         icons: Default::default(),
         global_event_listeners: Mutex::new(tray_icon_event_listeners),
-        event_listeners: Default::default(),
       },
       #[cfg(desktop)]
       menu: menu::MenuManager {
@@ -326,6 +345,7 @@ impl<R: Runtime> AppManager<R> {
         menu: Default::default(),
         global_event_listeners: Mutex::new(menu_event_listener),
         event_listeners: Mutex::new(window_menu_event_listeners),
+        item_event_listeners: Default::default(),
       },
       plugins: PluginStore::default(),
       listeners: Listeners::default(),
@@ -343,15 +363,27 @@ impl<R: Runtime> AppManager<R> {
       resources_table: Arc::default(),
       invoke_key,
       channel_interceptor,
-      restart_on_exit: AtomicBool::new(false),
+      restart_on_exit: OnceLock::new(),
+      custom_app_origin,
     }
   }
 
+  /// The `tauri` custom protocol URL we use to serve the embedded assets.
+  /// Returns the custom scheme URL defined by the runtime (e.g. `tauri://localhost/`, or `http://tauri.localhost/`/`https://tauri.localhost/`),
+  /// or `https://<androidTauriProtocolHostname>/` on Android when `app > androidTauriProtocolHostname` is set.
+  pub(crate) fn tauri_protocol_url(&self, https: bool) -> Cow<'_, Url> {
+    match &self.custom_app_origin {
+      Some(origin) => Cow::Borrowed(origin),
+      None => {
+        Cow::Owned(Url::parse(&format!("{}/", self.custom_scheme_url("tauri", https))).unwrap())
+      }
+    }
+  }
   /// Get the base app URL for [`WebviewUrl::App`](tauri_utils::config::WebviewUrl::App).
   ///
   /// * In dev mode, this is the [`devUrl`](tauri_utils::config::BuildConfig::dev_url) configuration value if it exists.
   /// * In production mode, this is the [`frontendDist`](tauri_utils::config::BuildConfig::frontend_dist) configuration value if it's a [`FrontendDist::Url`](tauri_utils::config::FrontendDist::Url).
-  /// * Returns [`Self::tauri_protocol_url`] (e.g. `tauri://localhost`) otherwise.
+  /// * Returns [`Self::tauri_protocol_url`] (e.g. `tauri://localhost/`) otherwise.
   pub(crate) fn get_app_url(&self, https: bool) -> Cow<'_, Url> {
     #[cfg(dev)]
     let url = self.config.build.dev_url.as_ref();
@@ -364,7 +396,7 @@ impl<R: Runtime> AppManager<R> {
     if let Some(url) = url {
       Cow::Borrowed(url)
     } else {
-      Cow::Owned(self.custom_scheme_url("tauri", https).parse().unwrap())
+      self.tauri_protocol_url(https)
     }
   }
 
@@ -557,8 +589,16 @@ impl<R: Runtime> AppManager<R> {
     };
 
     let listeners = self.listeners();
+    // `eval` can block until the main thread runs the script, so holding the webviews lock
+    // while waiting deadlocks any main thread code that takes it (e.g. `get_webview`)
+    let webviews = self
+      .webview
+      .webviews_lock()
+      .values()
+      .cloned()
+      .collect::<Vec<_>>();
 
-    listeners.emit_js(self.webview.webviews_lock().values(), &emit_args)?;
+    listeners.emit_js(webviews, &emit_args)?;
     listeners.emit(emit_args)?;
 
     Ok(())
@@ -586,12 +626,16 @@ impl<R: Runtime> AppManager<R> {
     };
 
     let listeners = self.listeners();
+    // `eval` can block until the main thread runs the script, so holding the webviews lock
+    // while waiting deadlocks any main thread code that takes it (e.g. `get_webview`)
+    let webviews = self
+      .webview
+      .webviews_lock()
+      .values()
+      .cloned()
+      .collect::<Vec<_>>();
 
-    listeners.emit_js_filter(
-      self.webview.webviews_lock().values(),
-      &emit_args,
-      Some(&filter),
-    )?;
+    listeners.emit_js_filter(webviews, &emit_args, Some(&filter))?;
 
     listeners.emit_filter(emit_args, Some(filter))?;
 
@@ -656,11 +700,9 @@ impl<R: Runtime> AppManager<R> {
 
   pub fn get_focused_window(&self) -> Option<Window<R>> {
     self
-      .window
-      .windows_lock()
-      .values()
+      .windows()
+      .into_values()
       .find(|w| w.is_focused().unwrap_or(false))
-      .cloned()
   }
 
   /// Note that this runs *before* [`crate::WindowEvent::Destroyed`] is dispatched, so
@@ -669,6 +711,9 @@ impl<R: Runtime> AppManager<R> {
   /// meantime registers its own, which neither receive the event nor get dropped with the old
   /// window's. Webviews have no equivalent event, so theirs are simply dropped.
   pub(crate) fn on_window_close(&self, label: &str) -> Option<ClosedWindow> {
+    #[cfg(desktop)]
+    self.menu.event_listeners.lock().unwrap().remove(label);
+
     let window = self.window.windows_lock().remove(label)?;
     let closed = ClosedWindow {
       scoped_event_listeners: self
@@ -836,8 +881,8 @@ mod test {
 
     #[cfg(custom_protocol)]
     {
-      assert_eq!(manager.get_app_url(false).to_string(), "tauri://localhost");
-      assert_eq!(manager.get_app_url(true).to_string(), "tauri://localhost");
+      assert_eq!(manager.get_app_url(false).to_string(), "tauri://localhost/");
+      assert_eq!(manager.get_app_url(true).to_string(), "tauri://localhost/");
     }
 
     #[cfg(dev)]

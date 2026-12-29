@@ -276,7 +276,6 @@ pub fn open_offscreen_window(
   offscreen.cursor_handler = Some(Arc::new(move |cursor, _| set_cursor(&cursor_label, cursor)));
 
   let query = if transparent { "?transparent" } else { "" };
-  let popup_app = app.clone();
   let mut builder = WebviewBuilder::new(
     format!("{label}-page"),
     WebviewUrl::App(format!("offscreen.html{query}").into()),
@@ -296,7 +295,7 @@ pub fn open_offscreen_window(
       "popup-offscreen-{}",
       NEXT_POPUP.fetch_add(1, Ordering::Relaxed)
     );
-    match WebviewWindowBuilder::new(&popup_app, label, WebviewUrl::External(url.clone()))
+    match WebviewWindowBuilder::new(&app, label, WebviewUrl::External(url.clone()))
       .window_features(features)
       .title(url.as_str())
       .build()

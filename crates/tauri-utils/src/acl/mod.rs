@@ -29,18 +29,16 @@ use std::{
   fs,
   num::NonZeroU64,
   path::PathBuf,
-  str::FromStr,
-  sync::Arc,
 };
 use thiserror::Error;
-use url::Url;
 
 use crate::{
   config::{CapabilityEntry, Config},
   platform::Target,
+  url::{UrlScope, UrlScopeError},
 };
 
-pub use self::{identifier::*, value::*};
+pub use self::identifier::*;
 
 /// Known foldername of the permission schema files
 pub const PERMISSION_SCHEMAS_FOLDER_NAME: &str = "schemas";
@@ -58,7 +56,7 @@ pub const ALLOWED_COMMANDS_FILE_NAME: &str = "allowed-commands.json";
 /// the value is set to the config's directory
 pub const REMOVE_UNUSED_COMMANDS_ENV_VAR: &str = "REMOVE_UNUSED_COMMANDS";
 
-#[cfg(any(feature = "build", feature = "build-2"))]
+#[cfg(feature = "build")]
 pub mod build;
 pub mod capability;
 pub mod identifier;
@@ -66,7 +64,6 @@ pub mod manifest;
 pub mod resolved;
 #[cfg(feature = "schema")]
 pub mod schema;
-pub mod value;
 
 /// Possible errors while processing ACL files.
 #[derive(Debug, Error)]
@@ -108,13 +105,17 @@ pub enum Error {
   CreateDir(std::io::Error, PathBuf),
 
   /// [`cargo_metadata`] was not able to complete successfully
-  #[cfg(any(feature = "build", feature = "build-2"))]
+  #[cfg(feature = "build")]
   #[error("failed to execute: {0}")]
   Metadata(#[from] ::cargo_metadata::Error),
 
   /// Invalid glob
   #[error("failed to run glob: {0}")]
   Glob(#[from] glob::PatternError),
+
+  /// Invalid remote URL scope.
+  #[error(transparent)]
+  UrlScope(#[from] UrlScopeError),
 
   /// Invalid TOML encountered
   #[error("failed to parse TOML: {0}")]
@@ -206,10 +207,10 @@ pub struct Commands {
 pub struct Scopes {
   /// Data that defines what is allowed by the scope.
   #[serde(skip_serializing_if = "Option::is_none")]
-  pub allow: Option<Vec<Value>>,
+  pub allow: Option<Vec<serde_json::Value>>,
   /// Data that defines what is denied by the scope. This should be prioritized by validation logic.
   #[serde(skip_serializing_if = "Option::is_none")]
-  pub deny: Option<Vec<Value>>,
+  pub deny: Option<Vec<serde_json::Value>>,
 }
 
 impl Scopes {
@@ -277,64 +278,6 @@ pub struct PermissionSet {
   pub permissions: Vec<String>,
 }
 
-/// UrlPattern for [`ExecutionContext::Remote`].
-#[derive(Debug, Clone)]
-pub struct RemoteUrlPattern(Arc<urlpattern::UrlPattern>, String);
-
-impl FromStr for RemoteUrlPattern {
-  type Err = urlpattern::quirks::Error;
-
-  fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
-    let mut init = urlpattern::UrlPatternInit::parse_constructor_string::<regex::Regex>(s, None)?;
-    if init.search.as_ref().map(|p| p.is_empty()).unwrap_or(true) {
-      init.search.replace("*".to_string());
-    }
-    if init.hash.as_ref().map(|p| p.is_empty()).unwrap_or(true) {
-      init.hash.replace("*".to_string());
-    }
-    if init
-      .pathname
-      .as_ref()
-      .map(|p| p.is_empty() || p == "/")
-      .unwrap_or(true)
-    {
-      init.pathname.replace("*".to_string());
-    }
-    let pattern = urlpattern::UrlPattern::parse(init, Default::default())?;
-    Ok(Self(Arc::new(pattern), s.to_string()))
-  }
-}
-
-impl RemoteUrlPattern {
-  #[doc(hidden)]
-  pub fn as_str(&self) -> &str {
-    &self.1
-  }
-
-  /// Test if a given URL matches the pattern.
-  pub fn test(&self, url: &Url) -> bool {
-    self
-      .0
-      .test(urlpattern::UrlPatternMatchInput::Url(url.clone()))
-      .unwrap_or_default()
-  }
-}
-
-impl PartialEq for RemoteUrlPattern {
-  fn eq(&self, other: &Self) -> bool {
-    self.0.protocol() == other.0.protocol()
-      && self.0.username() == other.0.username()
-      && self.0.password() == other.0.password()
-      && self.0.hostname() == other.0.hostname()
-      && self.0.port() == other.0.port()
-      && self.0.pathname() == other.0.pathname()
-      && self.0.search() == other.0.search()
-      && self.0.hash() == other.0.hash()
-  }
-}
-
-impl Eq for RemoteUrlPattern {}
-
 /// Execution context of an IPC call.
 #[derive(Debug, Default, Clone, Eq, PartialEq)]
 pub enum ExecutionContext {
@@ -343,8 +286,8 @@ pub enum ExecutionContext {
   Local,
   /// Remote URL is trying to use the IPC.
   Remote {
-    /// The URL trying to access the IPC (URL pattern).
-    url: RemoteUrlPattern,
+    /// URL scope allowed to access IPC.
+    url: UrlScope,
   },
 }
 
@@ -424,47 +367,7 @@ pub fn read_allowed_commands() -> Option<AllowedCommands> {
   Some(json)
 }
 
-#[cfg(test)]
-mod tests {
-  use crate::acl::RemoteUrlPattern;
-
-  #[test]
-  fn url_pattern_domain_wildcard() {
-    let pattern: RemoteUrlPattern = "http://*".parse().unwrap();
-
-    assert!(pattern.test(&"http://tauri.app/path".parse().unwrap()));
-    assert!(pattern.test(&"http://tauri.app/path?q=1".parse().unwrap()));
-
-    assert!(pattern.test(&"http://localhost/path".parse().unwrap()));
-    assert!(pattern.test(&"http://localhost/path?q=1".parse().unwrap()));
-
-    let pattern: RemoteUrlPattern = "http://*.tauri.app".parse().unwrap();
-
-    assert!(!pattern.test(&"http://tauri.app/path".parse().unwrap()));
-    assert!(!pattern.test(&"http://tauri.app/path?q=1".parse().unwrap()));
-    assert!(pattern.test(&"http://api.tauri.app/path".parse().unwrap()));
-    assert!(pattern.test(&"http://api.tauri.app/path?q=1".parse().unwrap()));
-    assert!(!pattern.test(&"http://localhost/path".parse().unwrap()));
-    assert!(!pattern.test(&"http://localhost/path?q=1".parse().unwrap()));
-  }
-
-  #[test]
-  fn url_pattern_path_wildcard() {
-    let pattern: RemoteUrlPattern = "http://localhost/*".parse().unwrap();
-    assert!(pattern.test(&"http://localhost/path".parse().unwrap()));
-    assert!(pattern.test(&"http://localhost/path?q=1".parse().unwrap()));
-  }
-
-  #[test]
-  fn url_pattern_scheme_wildcard() {
-    let pattern: RemoteUrlPattern = "*://localhost".parse().unwrap();
-    assert!(pattern.test(&"http://localhost/path".parse().unwrap()));
-    assert!(pattern.test(&"https://localhost/path?q=1".parse().unwrap()));
-    assert!(pattern.test(&"custom://localhost/path".parse().unwrap()));
-  }
-}
-
-#[cfg(any(feature = "build", feature = "build-2"))]
+#[cfg(feature = "build")]
 mod build_ {
   use std::convert::identity;
 
@@ -483,8 +386,8 @@ mod build_ {
           quote! { #prefix::Local }
         }
         Self::Remote { url } => {
-          let url = url.as_str();
-          quote! { #prefix::Remote { url: #url.parse().unwrap() } }
+          let url = url_scope_lit(url);
+          quote! { #prefix::Remote { url: #url } }
         }
       });
     }
@@ -500,8 +403,8 @@ mod build_ {
 
   impl ToTokens for Scopes {
     fn to_tokens(&self, tokens: &mut TokenStream) {
-      let allow = opt_vec_lit(self.allow.as_ref(), identity);
-      let deny = opt_vec_lit(self.deny.as_ref(), identity);
+      let allow = opt_vec_lit(self.allow.as_ref(), json_value_lit);
+      let deny = opt_vec_lit(self.deny.as_ref(), json_value_lit);
       literal_struct!(tokens, ::tauri::utils::acl::Scopes, allow, deny)
     }
   }

@@ -1,6 +1,6 @@
 [package]
 name = "tauri-runtime-cef"
-version = "3.0.0-alpha.6"
+version = "3.0.0-alpha.8"
 description = "Tauri runtime interface for Chromium Embedded Framework"
 # lets `tauri-build` detect the CEF runtime through the `DEP_TAURI_RUNTIME_CEF_RUNTIME` env var
 links = "tauri_runtime_cef"
@@ -27,20 +27,18 @@ name = "macos-application-bootstrap"
 harness = false
 
 [build-dependencies]
-tauri-utils = { workspace = true, features = ["build-2"] }
+tauri-utils = { workspace = true, features = ["build"] }
 
 [dependencies]
 tauri = { workspace = true, features = ["gtk4"] }
 tauri-macros = { workspace = true }
 base64 = "0.22"
-cef = { version = "=154.5.0", default-features = false, features = ["resources"] }
+cef = { version = "=156.6.1", default-features = false, features = ["resources"] }
 # Not actually used directly, just locking it.
-cef-dll-sys = { version = "=154.5.0", default-features = false }
+cef-dll-sys = { version = "=156.6.1", default-features = false }
 dirs = "6"
 dioxus-debug-cell = "0.1"
 http = "1"
-kuchiki = { package = "kuchikiki", version = "0.8.8-speedreader" }
-html5ever = "0.29"
 log = "0.4.21"
 raw-window-handle = "0.6"
 serde = { version = "1", features = ["derive"] }
@@ -49,17 +47,15 @@ sha2 = "0.10"
 tauri-runtime = { workspace = true }
 tauri-utils = { workspace = true, features = ["html-manipulation"] }
 url = "2"
-winit = { version = "0.31.0-beta.3", package = "tauri-winit", default-features = false, features = [
-  "gtk4",
-] }
+winit = { version = "=0.31.0-beta.5", default-features = false }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-cef = { version = "=154.5.0", features = ["build-util", "linux-x11"] }
+cef = { version = "=156.6.1", features = ["build-util", "linux-x11"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 libc = "0.2"
-winit = { version = "0.31.0-beta.3", package = "tauri-winit", default-features = false, features = ["android-game-activity"] }
+winit = { version = "=0.31.0-beta.5", default-features = false, features = ["android-game-activity"] }
 
 [target."cfg(windows)".dependencies]
 softbuffer = { version = "0.4", default-features = false }
@@ -133,6 +129,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 [target."cfg(any(target_os = \"linux\", target_os = \"dragonfly\", target_os = \"freebsd\", target_os = \"openbsd\", target_os = \"netbsd\"))".dependencies]
 dlopen2 = { version = "0.8", features = ["derive"] }
 gtk = { package = "gtk4", version = "0.11.4" }
+winit-gtk4 = "0.1"
 libc = "0.2"
 x11-dl = "2.21"
 
@@ -142,3 +139,6 @@ default = []
 devtools = ["tauri-runtime/devtools", "tauri/devtools"]
 # exposes the extension traits for `tauri::webview::WebviewBuilder`
 unstable = ["tauri/unstable"]
+
+[lints]
+workspace = true

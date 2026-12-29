@@ -22,34 +22,60 @@ class AppPlugin(private val activity: Activity): Plugin(activity) {
 
   private var webView: PluginWebView? = null
 
+  // Enabled only while the webview can go back or the app listens for `back-button`, so
+  // that otherwise the system handles back and can play its predictive back animation.
+  private val callback = object : OnBackPressedCallback(false) {
+    override fun handleOnBackPressed() {
+      if (!hasListener(BACK_BUTTON_EVENT)) {
+        if (this@AppPlugin.webView?.canGoBack() == true) {
+          this@AppPlugin.webView!!.goBack()
+        } else {
+          this.isEnabled = false
+          this@AppPlugin.activity.onBackPressed()
+          updateCallback()
+        }
+      } else {
+        val data = JSObject().apply {
+          put("canGoBack", this@AppPlugin.webView?.canGoBack() ?: false)
+        }
+        trigger(BACK_BUTTON_EVENT, data)
+      }
+    }
+  }
+
+  init {
+    (activity as AppCompatActivity).onBackPressedDispatcher.addCallback(activity, callback)
+  }
+
   override fun load(webView: WebView) {
     load(asPluginWebView(webView))
   }
 
   override fun load(webView: PluginWebView) {
     this.webView = webView
+    updateCallback()
   }
 
-  init {
-    val callback = object : OnBackPressedCallback(true) {
-      override fun handleOnBackPressed() {
-        if (!hasListener(BACK_BUTTON_EVENT)) {
-          if (this@AppPlugin.webView?.canGoBack() == true) {
-            this@AppPlugin.webView!!.goBack()
-          } else {
-            this.isEnabled = false
-            this@AppPlugin.activity.onBackPressed()
-            this.isEnabled = true
-          }
-        } else {
-          val data = JSObject().apply {
-            put("canGoBack", this@AppPlugin.webView?.canGoBack() ?: false)
-          }
-          trigger(BACK_BUTTON_EVENT, data)
-        }
-      }
+  override fun onWebViewHistoryChanged(webView: PluginWebView) {
+    updateCallback()
+  }
+
+  @Command
+  override fun registerListener(invoke: Invoke) {
+    super.registerListener(invoke)
+    updateCallback()
+  }
+
+  @Command
+  override fun removeListener(invoke: Invoke) {
+    super.removeListener(invoke)
+    updateCallback()
+  }
+
+  private fun updateCallback() {
+    activity.runOnUiThread {
+      callback.isEnabled = hasListener(BACK_BUTTON_EVENT) || webView?.canGoBack() == true
     }
-    (activity as AppCompatActivity).onBackPressedDispatcher.addCallback(activity, callback)
   }
 
   // Called by the Rust side when the app exits so the activity (and any other activity

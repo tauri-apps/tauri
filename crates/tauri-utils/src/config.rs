@@ -4695,6 +4695,10 @@ pub struct Config {
   ///   the `Software\<publisher>\<product name>` registry key. It also derives the default
   ///   WiX upgrade code, which must be unique across applications and can be set explicitly with
   ///   [`bundle > windows > wix > upgradeCode`](WixConfig::upgrade_code).
+  ///
+  ///   The NSIS installer finds the old version by this name. If you change it after release,
+  ///   updates can be installed alongside the old version instead of replacing it. Use
+  ///   [`bundle > windows > nsis > installerHooks`](NsisConfig::installer_hooks) to migrate it.
   #[serde(alias = "product-name")]
   #[cfg_attr(feature = "schema", validate(regex(pattern = "^[^/\\:*?\"<>|]+$")))]
   pub product_name: Option<String>,

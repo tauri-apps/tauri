@@ -167,11 +167,8 @@ use window::WindowExt as _;
 
 #[derive(Debug)]
 pub struct WebContext {
-  pub inner: WryWebContext,
+  pub inner: Rc<WryWebContext>,
   pub referenced_by_webviews: HashSet<String>,
-  // on Linux the custom protocols are associated with the context
-  // and you cannot register a URI scheme more than once
-  pub registered_custom_protocols: HashSet<String>,
 }
 
 pub type WebContextStore = Arc<Mutex<HashMap<Option<PathBuf>, WebContext>>>;
@@ -4508,7 +4505,6 @@ You may have it installed on another user account, but it is not available for t
     }
   }
 
-  #[allow(unused_mut)]
   let PendingWebview {
     webview_attributes,
     uri_scheme_protocols,
@@ -4518,16 +4514,16 @@ You may have it installed on another user account, but it is not available for t
     ..
   } = pending;
 
-  let mut web_context = context
+  let mut context_store = context
     .main_thread
     .web_context
     .lock()
     .expect("poisoned WebContext store");
-  let is_first_context = web_context.is_empty();
+  let is_first_context = context_store.is_empty();
   // the context must be stored on the HashMap because it must outlive the WebView on macOS
   let automation_enabled = std::env::var("TAURI_WEBVIEW_AUTOMATION").as_deref() == Ok("true");
   let web_context_key = webview_attributes.data_directory;
-  let entry = web_context.entry(web_context_key.clone());
+  let entry = context_store.entry(web_context_key.clone());
   let web_context = match entry {
     Occupied(occupied) => {
       let occupied = occupied.into_mut();
@@ -4542,14 +4538,17 @@ You may have it installed on another user account, but it is not available for t
         false
       });
       vacant.insert(WebContext {
-        inner: web_context,
+        inner: Rc::new(web_context),
         referenced_by_webviews: [label.clone()].into(),
-        registered_custom_protocols: HashSet::new(),
       })
     }
   };
+  // On Windows WebView2, so this can be called during another WebView's creation
+  // because we drive the message loop inside of it, dropping the mutex to avoid dead locking.
+  let web_context = web_context.inner.clone();
+  drop(context_store);
 
-  let mut webview_builder = WebViewBuilder::new_with_web_context(&mut web_context.inner)
+  let mut webview_builder = WebViewBuilder::new_with_web_context(&web_context)
     .with_id(&label)
     .with_focused(webview_attributes.focus)
     .with_transparent(webview_attributes.transparent)
@@ -4976,14 +4975,8 @@ You may have it installed on another user account, but it is not available for t
       target_os = "netbsd",
       target_os = "openbsd"
     ))]
-    {
-      if web_context.registered_custom_protocols.contains(&scheme) {
-        continue;
-      }
-
-      web_context
-        .registered_custom_protocols
-        .insert(scheme.clone());
+    if web_context.is_custom_protocol_registered(&scheme) {
+      continue;
     }
 
     webview_builder = webview_builder.with_asynchronous_custom_protocol(

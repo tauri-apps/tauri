@@ -52,15 +52,6 @@ class AppPlugin(private val activity: Activity): Plugin(activity) {
 
   override fun onWebViewHistoryChanged(webView: WebView) {
     updateCallback()
-
-    // Chromium can mark the entry from `history.pushState` registered in `pointerdown` events as skippable
-    // and later unmark it when the user interaction registers,
-    // so we try to catch that with a delayed call here,
-    // see https://github.com/tauri-apps/tauri/issues/16939
-    // Tony: 100ms seems to be reliable on my tests
-    webView.postDelayed({
-      updateCallback()
-    }, 100)
   }
 
   @Command
@@ -77,7 +68,22 @@ class AppPlugin(private val activity: Activity): Plugin(activity) {
 
   private fun updateCallback() {
     activity.runOnUiThread {
-      callback.isEnabled = hasListener(BACK_BUTTON_EVENT) || webView?.canGoBack() == true
+      callback.isEnabled = hasListener(BACK_BUTTON_EVENT)
+        // Using `copyBackForwardList.currentIndex` check here instead of `canGoBack` because
+        // Chromium can mark the entry from `history.pushState` registered in `pointerdown` events as skippable
+        // and later unmark it when the user interaction registers.
+        // When updating from `onWebViewHistoryChanged` (`doUpdateVisitedHistory`),
+        // we don't get notified for that unmark.
+        //
+        // As a trade-off, we check the history without checking for skippable links,
+        // trading no predictive back animation on skippable links
+        // for having back to work reliably as it's commonly used for dialogs.
+        //
+        // See:
+        //
+        // - https://github.com/tauri-apps/tauri/issues/16939
+        // - https://source.chromium.org/chromium/chromium/src/+/main:content/browser/renderer_host/navigation_controller_impl.cc;drc=00405196e61b2fb13b28167e558d1d8fa3f275fb;l=1338
+        || (webView?.copyBackForwardList()?.currentIndex ?: 0) > 0
     }
   }
 

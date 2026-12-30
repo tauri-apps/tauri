@@ -2488,6 +2488,9 @@ pub struct WindowConfig {
   ///
   /// By default wry passes `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`
   /// so if you set this, you also need to disable these components by yourself if you want.
+  ///
+  /// Setting this prevents wry from automatically adding the proxy argument for
+  /// [`proxy_url`](Self::proxy_url); include `--proxy-server=<url>` in the arguments if you need a proxy.
   #[serde(default, alias = "additional-browser-args")]
   pub additional_browser_args: Option<String>,
   /// Whether or not the window has shadow.
@@ -2537,6 +2540,11 @@ pub struct WindowConfig {
   /// ## Platform-specific
   ///
   /// - **macOS**: Requires the `macos-proxy` feature flag and only compiles for macOS 14+.
+  /// - **Windows**:
+  ///   - Implemented via the `--proxy-server` browser argument; webview instances with different
+  ///     proxy URLs must also have different [data directories](Self::data_directory).
+  ///   - Ignored if [`additional_browser_args`](Self::additional_browser_args) is also set;
+  ///     include `--proxy-server=<url>` in `additional_browser_args` instead.
   #[serde(alias = "proxy-url")]
   pub proxy_url: Option<Url>,
   /// Whether page zooming by hotkeys is enabled
@@ -2650,7 +2658,7 @@ pub struct WindowConfig {
   ///
   /// #### Platform-specific:
   ///
-  /// - **Windows**: WebViews with different values for settings like `additionalBrowserArgs`, `browserExtensionsEnabled` or `scrollBarStyle` must have different data directories.
+  /// - **Windows**: WebViews with different values for settings like `additionalBrowserArgs`, `proxyUrl`, `browserExtensionsEnabled` or `scrollBarStyle` must have different data directories.
   /// - **macOS / iOS**: Unsupported, use `profileIdentifier` instead.
   /// - **Android**: Unsupported.
   #[serde(default, alias = "data-directory")]

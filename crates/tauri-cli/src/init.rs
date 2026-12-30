@@ -186,7 +186,7 @@ fn default_build_command(pm: PackageManager) -> &'static str {
     PackageManager::YarnBerry => "yarn build",
     PackageManager::Npm => "npm run build",
     PackageManager::Pnpm => "pnpm build",
-    PackageManager::Bun => "bun build",
+    PackageManager::Bun => "bun run build",
     PackageManager::Deno => "deno task build",
   }
 }

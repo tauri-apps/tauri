@@ -38,7 +38,7 @@ pub struct Options {
 }
 
 pub fn command(options: Options) -> Result<()> {
-  let dirs = crate::helpers::app_paths::resolve_dirs();
+  let dirs = crate::helpers::app_paths::resolve_dirs()?;
 
   let profile = if options.release {
     Profile::Release

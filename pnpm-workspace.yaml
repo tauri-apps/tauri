@@ -21,14 +21,13 @@ allowBuilds:
   workerd: true
 
 overrides:
-  axios@<1.20.0: ^1.20.0
-  body-parser@>=2.0.0 <2.4.0: ^2.4.0
   css-what@>=2.0.0 <8.1.0: ^8.1.0
+  domutils@>=1.0.0 <=4.0.2: ^4.1.0
   glob@>=9.0.0 <=14.0.1: ^15.0.0
   minimatch@>=7.0.0 <11.0.1: ^11.0.1
   morgan@<1.12.0: ^1.12.0
+  parse5@>=7.0.0 <8.1.1: ^8.1.1
   sharp@<0.35.5: ^0.35.5
-  shell-quote@>=1.8.4 <1.11.0: ^1.11.0
   undici@>=7.0.0 <7.30.1: ^7.30.1
   ws@>=8.0.0 <8.23.0: ^8.23.0
 
@@ -38,32 +37,3 @@ audit:
     - GHSA-gcqx-w48m-w2h4
     # picomatch ReDoS, pulled in by vite, doesn't affect us since only used in dev server, no fix available yet
     - GHSA-fc5q-39xc-vjpf
-
-minimumReleaseAgeExclude:
-  - rollup@5.0.0
-  - '@rollup/rollup-android-arm-eabi@5.0.0'
-  - '@rollup/rollup-android-arm64@5.0.0'
-  - '@rollup/rollup-android-x64@5.0.0'
-  - '@rollup/rollup-darwin-arm64@5.0.0'
-  - '@rollup/rollup-darwin-x64@5.0.0'
-  - '@rollup/rollup-freebsd-arm64@5.0.0'
-  - '@rollup/rollup-freebsd-x64@5.0.0'
-  - '@rollup/rollup-linux-arm-gnueabihf@5.0.0'
-  - '@rollup/rollup-linux-arm-musleabihf@5.0.0'
-  - '@rollup/rollup-linux-arm64-gnu@5.0.0'
-  - '@rollup/rollup-linux-arm64-musl@5.0.0'
-  - '@rollup/rollup-linux-loong64-gnu@5.0.0'
-  - '@rollup/rollup-linux-loong64-musl@5.0.0'
-  - '@rollup/rollup-linux-ppc64-gnu@5.0.0'
-  - '@rollup/rollup-linux-ppc64-musl@5.0.0'
-  - '@rollup/rollup-linux-riscv64-gnu@5.0.0'
-  - '@rollup/rollup-linux-riscv64-musl@5.0.0'
-  - '@rollup/rollup-linux-s390x-gnu@5.0.0'
-  - '@rollup/rollup-linux-x64-gnu@5.0.0'
-  - '@rollup/rollup-linux-x64-musl@5.0.0'
-  - '@rollup/rollup-openbsd-x64@5.0.0'
-  - '@rollup/rollup-openharmony-arm64@5.0.0'
-  - '@rollup/rollup-win32-arm64-msvc@5.0.0'
-  - '@rollup/rollup-win32-ia32-msvc@5.0.0'
-  - '@rollup/rollup-win32-x64-gnu@5.0.0'
-  - '@rollup/rollup-win32-x64-msvc@5.0.0'

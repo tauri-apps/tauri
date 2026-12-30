@@ -128,7 +128,7 @@ impl From<crate::build::Options> for Options {
 }
 
 pub fn command(options: Options, verbosity: u8) -> crate::Result<()> {
-  let dirs = crate::helpers::app_paths::resolve_dirs();
+  let dirs = crate::helpers::app_paths::resolve_dirs()?;
 
   let ci = options.ci;
 

@@ -34,7 +34,7 @@ pub fn command(
   skip_targets_install: bool,
   config: Vec<ConfigValue>,
 ) -> Result<()> {
-  let dirs = crate::helpers::app_paths::resolve_dirs();
+  let dirs = crate::helpers::app_paths::resolve_dirs()?;
   let wrapper = TextWrapper::default();
 
   exec(

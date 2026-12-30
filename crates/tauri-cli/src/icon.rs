@@ -312,10 +312,12 @@ fn fit_to_square(source: Source, fit: Fit) -> Source {
 
 pub fn command(options: Options) -> Result<()> {
   let input = options.input;
-  let out_dir = options.output.unwrap_or_else(|| {
-    let dirs = crate::helpers::app_paths::resolve_dirs();
-    dirs.tauri.join("icons")
-  });
+  let out_dir = match options.output {
+    Some(out_dir) => out_dir,
+    None => crate::helpers::app_paths::resolve_dirs()?
+      .tauri
+      .join("icons"),
+  };
   let png_icon_sizes = options.png.unwrap_or_default();
   if png_icon_sizes.contains(&0) {
     crate::error::bail!("PNG icon sizes must be greater than 0");

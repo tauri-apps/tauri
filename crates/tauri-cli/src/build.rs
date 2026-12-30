@@ -90,7 +90,7 @@ pub struct Options {
 }
 
 pub fn command(mut options: Options, verbosity: u8) -> Result<()> {
-  let dirs = crate::helpers::app_paths::resolve_dirs();
+  let dirs = crate::helpers::app_paths::resolve_dirs()?;
 
   if options.no_sign {
     log::warn!("--no-sign flag detected: Signing will be skipped.");

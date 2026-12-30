@@ -81,7 +81,7 @@ pub fn command(options: Options) -> Result<()> {
     })?;
   }
 
-  let dirs = crate::helpers::app_paths::resolve_dirs();
+  let dirs = crate::helpers::app_paths::resolve_dirs()?;
 
   let profile = profile_from_configuration(&options.configuration);
   let macos = macos_from_platform(&options.platform);

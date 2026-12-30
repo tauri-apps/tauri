@@ -78,7 +78,7 @@ pub fn command(options: Options, noise_level: NoiseLevel) -> Result<()> {
     }
   };
 
-  let dirs = crate::helpers::app_paths::resolve_dirs();
+  let dirs = crate::helpers::app_paths::resolve_dirs()?;
   let mut tauri_config = crate::helpers::config::get_config(
     tauri_utils::platform::Target::Android,
     &options

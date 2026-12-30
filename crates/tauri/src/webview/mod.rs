@@ -386,6 +386,10 @@ impl<R: Runtime> WebviewBuilder<R> {
   /// On Windows, this function deadlocks when used in a synchronous command or event handlers, see [the Webview2 issue].
   /// You should use `async` commands and separate threads when creating webviews.
   ///
+  /// # Platform-specific
+  ///
+  /// - **Android / iOS:** Unsupported.
+  ///
   /// # Examples
   ///
   /// - Create a webview in the setup hook:
@@ -469,6 +473,10 @@ async fn create_window(app: tauri::AppHandle) {
   ///
   /// On Windows, this function deadlocks when used in a synchronous command or event handlers, see [the Webview2 issue].
   /// You should use `async` commands and separate threads when creating webviews.
+  ///
+  /// # Platform-specific
+  ///
+  /// - **Android / iOS:** Unsupported.
   ///
   /// # Examples
   ///
@@ -1129,6 +1137,9 @@ fn main() {
   ///
   /// By default wry passes `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`
   /// so if you use this method, you also need to disable these components by yourself if you want.
+  ///
+  /// Setting this prevents wry from automatically adding the proxy argument for
+  /// [`proxy_url`](Self::proxy_url); include `--proxy-server=<url>` in the arguments if you need a proxy.
   #[must_use]
   pub fn additional_browser_args(mut self, additional_args: &str) -> Self {
     self.webview_attributes.additional_browser_args = Some(additional_args.to_string());
@@ -1156,8 +1167,18 @@ fn main() {
 
   /// Enables clipboard access for the page rendered on **Linux** and **Windows**.
   ///
-  /// **macOS** doesn't provide such method and is always enabled by default,
-  /// but you still need to add menu item accelerators to use shortcuts.
+  /// ## Platform-specific
+  ///
+  /// - **Linux**: The page can copy, cut and paste with `document.execCommand()` without a user
+  ///   gesture, and read the clipboard with `navigator.clipboard` in response to one. By default, it
+  ///   can only copy and cut, and only in response to a user gesture.
+  /// - **Windows**: The page can read the clipboard with `navigator.clipboard.read()` and
+  ///   `navigator.clipboard.readText()` without WebView2's permission prompt. `document.execCommand()`
+  ///   isn't affected. To decide in code instead, answer
+  ///   [`PermissionKind::ClipboardRead`] in [`Self::on_permission_request`].
+  /// - **macOS**: Has no effect. The page always needs a user gesture to access the clipboard, and
+  ///   the user may have to confirm a paste. To use the clipboard shortcuts, you still need to add
+  ///   menu item accelerators.
   #[must_use]
   pub fn enable_clipboard_access(mut self) -> Self {
     self.webview_attributes.clipboard = true;
@@ -1185,6 +1206,11 @@ fn main() {
   /// ## Platform-specific
   ///
   /// - **macOS**: Requires the `macos-proxy` feature flag and only compiles for macOS 14+.
+  /// - **Windows**:
+  ///   - Implemented via the `--proxy-server` browser argument; webview instances with different
+  ///     proxy URLs must also have different [data directories](Self::data_directory).
+  ///   - Ignored if [`additional_browser_args`](Self::additional_browser_args) is also set;
+  ///     include `--proxy-server=<url>` in `additional_browser_args` instead.
   #[must_use]
   pub fn proxy_url(mut self, url: Url) -> Self {
     self.webview_attributes.proxy_url = Some(url);

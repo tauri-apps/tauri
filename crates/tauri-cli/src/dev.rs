@@ -97,7 +97,7 @@ pub struct Options {
 }
 
 pub fn command(options: Options) -> Result<()> {
-  let dirs = crate::helpers::app_paths::resolve_dirs();
+  let dirs = crate::helpers::app_paths::resolve_dirs()?;
 
   let r = command_internal(options, dirs);
   if r.is_err() {
@@ -157,7 +157,7 @@ pub fn setup(
     };
     let cwd = script_cwd.unwrap_or_else(|| dirs.frontend.to_owned());
     if let Some(before_dev) = script {
-      log::info!(action = "Running"; "BeforeDevCommand (`{}`)", before_dev);
+      log::info!(action = "Running"; "BeforeDevCommand (`{before_dev}`)");
       let mut env = command_env(true);
       env.extend(interface.env());
 

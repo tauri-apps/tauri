@@ -127,7 +127,7 @@ Because of the many ways to build front-ends, we will stick with a common node.j
 
 The easiest way to do this is to run the following:
 
-```
+```bash
 npm create tauri-app
 ```
 
@@ -137,7 +137,7 @@ Which will ask you a bunch of questions about the framework you want to install 
 
 Once everything is installed, you can run:
 
-```
+```bash
 pnpm tauri dev
 -or-
 yarn tauri dev
@@ -158,7 +158,7 @@ If you modify your rust code or anything in the Cargo.toml, the window will clos
 
 If you need to get deeper insight into your current project, or triage requires investigation of installed components, just run:
 
-```
+```bash
 pnpm tauri info
 ```
 
@@ -170,7 +170,7 @@ Depending upon the operating system that the developer (or CI) is building the a
 
 To kick off this process, just:
 
-```
+```bash
 pnpm tauri build
 ```
 

@@ -17,7 +17,7 @@ pub struct Options {
 }
 
 pub fn command(options: Options) -> Result<()> {
-  let dirs = crate::helpers::app_paths::resolve_dirs();
+  let dirs = crate::helpers::app_paths::resolve_dirs()?;
   let plugin = options.plugin;
 
   let crate_name = format!("tauri-plugin-{plugin}");

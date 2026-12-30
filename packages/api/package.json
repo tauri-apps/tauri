@@ -56,7 +56,7 @@
     "globals": "^17.4.0",
     "rollup": "5.0.0",
     "tslib": "^2.8.1",
-    "typescript": "^6.0.3",
+    "typescript": "^7.0.0",
     "typescript-eslint": "^8.58.2"
   }
 }

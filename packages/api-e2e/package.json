@@ -28,7 +28,7 @@
     "appium-xcuitest-driver": "^13.11.0",
     "cross-env": "^10.1.0",
     "exit-hook": "^5.1.0",
-    "typescript": "^6.0.3",
+    "typescript": "^7.0.0",
     "webdriverio": "^10.2.0"
   }
 }

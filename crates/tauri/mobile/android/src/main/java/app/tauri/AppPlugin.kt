@@ -52,6 +52,9 @@ class AppPlugin(private val activity: Activity): Plugin(activity) {
 
   override fun onWebViewHistoryChanged(webView: WebView) {
     updateCallback()
+    webView.postDelayed({
+      updateCallback()
+    }, 100)
   }
 
   @Command
@@ -68,7 +71,8 @@ class AppPlugin(private val activity: Activity): Plugin(activity) {
 
   private fun updateCallback() {
     activity.runOnUiThread {
-      callback.isEnabled = hasListener(BACK_BUTTON_EVENT) || webView?.canGoBack() == true    }
+      callback.isEnabled = hasListener(BACK_BUTTON_EVENT) || webView?.canGoBack() == true
+    }
   }
 
   // Called by the Rust side when the app exits so the activity (and any other activity

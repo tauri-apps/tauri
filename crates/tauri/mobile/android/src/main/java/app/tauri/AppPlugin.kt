@@ -52,6 +52,12 @@ class AppPlugin(private val activity: Activity): Plugin(activity) {
 
   override fun onWebViewHistoryChanged(webView: WebView) {
     updateCallback()
+
+    // Chromium can mark the entry from `history.pushState` registered in `pointerdown` events as skippable
+    // and later unmark it when the user interaction registers,
+    // so we try to catch that with a delayed call here,
+    // see https://github.com/tauri-apps/tauri/issues/16939
+    // Tony: 100ms seems to be reliable on my tests
     webView.postDelayed({
       updateCallback()
     }, 100)

@@ -716,13 +716,13 @@ impl BinarySettings {
     }
   }
 
-  fn matches_src_bin(&self, name: &str, path: &Path) -> bool {
+  fn matches_src_bin(&self, name: &str, path: &Path, tauri_dir: &Path) -> bool {
     self.name == name
       || self.file_name() == name
       || self
         .path
         .as_ref()
-        .is_some_and(|src_path| path.ends_with(src_path))
+        .is_some_and(|src_path| path == tauri_dir.join(src_path))
   }
 }
 
@@ -968,16 +968,20 @@ impl AppSettings for RustAppSettings {
         dir
           .into_iter()
           .flatten()
-          .map(|entry| {
-            (
-              entry
-                .path()
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-              entry.path(),
-            )
+          .filter_map(|entry| {
+            // only list what Cargo builds: `{name}.rs` and `{name}/main.rs`, without dotfiles
+            let mut path = entry.path();
+            let name = path.file_stem()?.to_string_lossy().into_owned();
+            if name.starts_with('.') {
+              return None;
+            }
+            if path.extension() != Some(OsStr::new("rs")) {
+              path.push("main.rs");
+              if !entry.file_type().is_ok_and(|t| t.is_dir()) || !path.exists() {
+                return None;
+              }
+            }
+            Some((name, path))
           })
           .collect::<Vec<_>>()
       })
@@ -996,11 +1000,11 @@ impl AppSettings for RustAppSettings {
         bin.name() == name
           || bin
             .src_path()
-            .is_some_and(|src_path| path.ends_with(src_path))
+            .is_some_and(|src_path| path == tauri_dir.join(src_path))
       });
       let bin_disabled = disabled_bins
         .iter()
-        .any(|bin| bin.matches_src_bin(&name, &path));
+        .any(|bin| bin.matches_src_bin(&name, &path, tauri_dir));
       if !bin_exists && !bin_disabled {
         binaries.push(BundleBinary::new(name, false))
       }
@@ -1956,6 +1960,53 @@ mod tests {
     assert!(names.contains(&"app"), "{names:?}");
     assert!(names.contains(&"generate-bindings"), "{names:?}");
     assert_eq!(names.len(), 3, "{names:?}");
+  }
+
+  #[test]
+  fn get_binaries_only_picks_src_bin_entries_cargo_builds() {
+    let cargo_toml = r#"
+      [package]
+      name = "app"
+      version = "0.1.0"
+      default-run = "app"
+
+      [[bin]]
+      name = "app"
+      path = "main.rs"
+
+      [[bin]]
+      name = "renamed"
+      path = "src/bin/declared/main.rs"
+
+      [[bin]]
+      name = "gated"
+      path = "tool/main.rs"
+      required-features = ["gated"]
+    "#;
+
+    let (temp_dir, app_settings) = app_settings_with_manifest(cargo_toml);
+    let tauri_dir = temp_dir.path();
+    let src_bin = tauri_dir.join("src/bin");
+    for dir in ["declared", "shared", "tool"] {
+      fs::create_dir(src_bin.join(dir)).unwrap();
+    }
+    for file in [
+      ".DS_Store",
+      "._generate-bindings.rs",
+      "README.md",
+      "declared/main.rs",
+      "shared/mod.rs",
+      "tool/main.rs",
+    ] {
+      fs::write(src_bin.join(file), "").unwrap();
+    }
+
+    let binaries = app_settings
+      .get_binaries(&Options::default(), tauri_dir)
+      .unwrap();
+    let mut names = binaries.iter().map(|bin| bin.name()).collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(names, ["app", "generate-bindings", "renamed", "tool"]);
   }
 
   #[test]

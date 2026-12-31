@@ -95,6 +95,18 @@ pub fn download(url: &str) -> crate::Result<Vec<u8>> {
 }
 
 #[allow(dead_code)]
+pub fn download_to_writer(url: &str, writer: &mut impl Write) -> crate::Result<()> {
+  let (agent, final_url) = create_agent_and_url(url);
+
+  log::info!(action = "Downloading"; "{}", final_url);
+
+  let response = agent.get(&final_url).call().map_err(Box::new)?;
+  let mut reader = response.into_body().into_reader();
+  std::io::copy(&mut reader, writer)?;
+  Ok(())
+}
+
+#[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub enum HashAlgorithm {
   Sha256,

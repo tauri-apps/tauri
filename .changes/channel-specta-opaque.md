@@ -6,4 +6,6 @@ Represent the synthetic `TAURI_CHANNEL`, `TAURI_REQUEST` and `TAURI_RESPONSE` Sp
 
 At the time we added these impls, opaque types didn't exist hence we didn't use them.
 
-The minimum `specta` version is now `2.0.0-rc.28`, so opaque references are always available.
+The `specta` feature now requires `specta` 2. Exporters can't render these opaque bodies, so integrations that export Specta types themselves must recognize the three stand-ins by name and drop their bodies, as `tauri-specta` 2 does.
+
+The `FunctionArg` impls for `State`, `AppHandle`, `Window`, `Webview` and `WebviewWindow` are removed. `specta` 2 deprecates `FunctionArg` and only keeps it for Tauri v2, and `tauri-specta` 2 no longer uses it.

@@ -5,6 +5,7 @@
 package app.tauri
 
 import android.app.Activity
+import android.content.Context
 import android.database.Cursor
 import android.net.Uri
 import android.os.Build
@@ -25,7 +26,9 @@ class GetFileNameFromUriArgs {
 }
 
 @TauriPlugin
-class PathPlugin(private val activity: Activity): Plugin(activity) {
+class PathPlugin(activity: Activity): Plugin(activity) {
+    private val appContext: Context = activity.applicationContext
+
     private fun resolvePath(invoke: Invoke, path: String?) {
         val obj = JSObject()
         obj.put("path", path)
@@ -35,7 +38,7 @@ class PathPlugin(private val activity: Activity): Plugin(activity) {
     @Command
     fun getFileNameFromUri(invoke: Invoke) {
       val args = invoke.parseArgs(GetFileNameFromUriArgs::class.java)
-      val name = getRealNameFromURI(activity, Uri.parse(args.uri))
+      val name = getRealNameFromURI(appContext, Uri.parse(args.uri))
       val res = JSObject()
       res.put("name", name)
       invoke.resolve(res)
@@ -43,55 +46,55 @@ class PathPlugin(private val activity: Activity): Plugin(activity) {
 
     @Command
     fun getAudioDir(invoke: Invoke) {
-        resolvePath(invoke, activity.getExternalFilesDir(Environment.DIRECTORY_MUSIC)?.absolutePath)
+        resolvePath(invoke, appContext.getExternalFilesDir(Environment.DIRECTORY_MUSIC)?.absolutePath)
     }
 
     @Command
     fun getExternalCacheDir(invoke: Invoke) {
-        resolvePath(invoke, activity.externalCacheDir?.absolutePath)
+        resolvePath(invoke, appContext.externalCacheDir?.absolutePath)
     }
 
     @Command
     fun getConfigDir(invoke: Invoke) {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-        resolvePath(invoke, activity.dataDir.absolutePath)
+        resolvePath(invoke, appContext.dataDir.absolutePath)
       } else {
-        resolvePath(invoke, activity.applicationInfo.dataDir)
+        resolvePath(invoke, appContext.applicationInfo.dataDir)
       }
     }
 
     @Command
     fun getDataDir(invoke: Invoke) {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-        resolvePath(invoke, activity.dataDir.absolutePath)
+        resolvePath(invoke, appContext.dataDir.absolutePath)
       } else {
-        resolvePath(invoke, activity.applicationInfo.dataDir)
+        resolvePath(invoke, appContext.applicationInfo.dataDir)
       }
     }
 
     @Command
     fun getDocumentDir(invoke: Invoke) {
-        resolvePath(invoke, activity.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)?.absolutePath)
+        resolvePath(invoke, appContext.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)?.absolutePath)
     }
 
     @Command
     fun getDownloadDir(invoke: Invoke) {
-        resolvePath(invoke, activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.absolutePath)
+        resolvePath(invoke, appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.absolutePath)
     }
 
     @Command
     fun getPictureDir(invoke: Invoke) {
-        resolvePath(invoke, activity.getExternalFilesDir(Environment.DIRECTORY_PICTURES)?.absolutePath)
+        resolvePath(invoke, appContext.getExternalFilesDir(Environment.DIRECTORY_PICTURES)?.absolutePath)
     }
 
     @Command
     fun getPublicDir(invoke: Invoke) {
-        resolvePath(invoke, activity.getExternalFilesDir(Environment.DIRECTORY_DCIM)?.absolutePath)
+        resolvePath(invoke, appContext.getExternalFilesDir(Environment.DIRECTORY_DCIM)?.absolutePath)
     }
 
     @Command
     fun getVideoDir(invoke: Invoke) {
-        resolvePath(invoke, activity.getExternalFilesDir(Environment.DIRECTORY_MOVIES)?.absolutePath)
+        resolvePath(invoke, appContext.getExternalFilesDir(Environment.DIRECTORY_MOVIES)?.absolutePath)
     }
 
     @Command
@@ -101,7 +104,7 @@ class PathPlugin(private val activity: Activity): Plugin(activity) {
 
     @Command
     fun getCacheDir(invoke: Invoke) {
-        resolvePath(invoke, activity.cacheDir.absolutePath)
+        resolvePath(invoke, appContext.cacheDir.absolutePath)
     }
 
     @Command
@@ -110,11 +113,14 @@ class PathPlugin(private val activity: Activity): Plugin(activity) {
     }
 }
 
-fun getRealNameFromURI(activity: Activity, contentUri: Uri): String? {
+fun getRealNameFromURI(activity: Activity, contentUri: Uri): String? =
+    getRealNameFromURI(activity as Context, contentUri)
+
+fun getRealNameFromURI(context: Context, contentUri: Uri): String? {
     var cursor: Cursor? = null
     try {
         val projection = arrayOf(OpenableColumns.DISPLAY_NAME)
-        cursor = activity.contentResolver.query(contentUri, projection, null, null, null)
+        cursor = context.contentResolver.query(contentUri, projection, null, null, null)
 
         cursor?.let {
             val columnIndex = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)

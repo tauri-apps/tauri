@@ -18,6 +18,9 @@ struct RemoveListenerArgs: Decodable {
 open class Plugin: NSObject {
   public let manager: PluginManager = PluginManager.shared
   var config: String = "{}"
+  // Listeners are registered and removed on the IPC queue, while plugins
+  // trigger events from the main thread or other threads.
+  private let listenersLock = NSLock()
   private var listeners = [String: [Channel]]()
 
   internal func setConfig(_ config: String) {
@@ -41,30 +44,30 @@ open class Plugin: NSObject {
   }
 
   public func trigger(_ event: String, data: JSObject) {
-    if let eventListeners = listeners[event] {
-      for channel in eventListeners {
-        channel.send(data)
-      }
+    for channel in eventListeners(event) {
+      channel.send(data)
     }
   }
 
   public func trigger<T: Encodable>(_ event: String, data: T) throws {
-    if let eventListeners = listeners[event] {
-      for channel in eventListeners {
-        try channel.send(data)
-      }
+    for channel in eventListeners(event) {
+      try channel.send(data)
     }
+  }
+
+  // Returns a copy, so the channels are sent to without holding the lock.
+  private func eventListeners(_ event: String) -> [Channel] {
+    listenersLock.lock()
+    defer { listenersLock.unlock() }
+    return listeners[event] ?? []
   }
 
   @objc func registerListener(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(RegisterListenerArgs.self)
 
-    if var eventListeners = listeners[args.event] {
-      eventListeners.append(args.handler)
-      listeners[args.event] = eventListeners
-    } else {
-      listeners[args.event] = [args.handler]
-    }
+    listenersLock.lock()
+    listeners[args.event, default: []].append(args.handler)
+    listenersLock.unlock()
 
     invoke.resolve()
   }
@@ -72,10 +75,11 @@ open class Plugin: NSObject {
   @objc func removeListener(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(RemoveListenerArgs.self)
 
+    listenersLock.lock()
     if let eventListeners = listeners[args.event] {
-
       listeners[args.event] = eventListeners.filter { $0.id != args.channelId }
     }
+    listenersLock.unlock()
 
     invoke.resolve()
   }

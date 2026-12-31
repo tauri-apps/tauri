@@ -145,7 +145,7 @@ impl From<toml::Value> for Value {
   }
 }
 
-#[cfg(any(feature = "build", feature = "build-2"))]
+#[cfg(feature = "build-core")]
 mod build {
   use std::convert::identity;
 

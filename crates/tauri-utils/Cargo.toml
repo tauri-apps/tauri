@@ -64,23 +64,9 @@ tauri = { path = "../tauri", default-features = false, features = ["wry"] }
 tempfile = "3.15.0"
 
 [features]
-build = [
-  "proc-macro2",
-  "quote",
-  "cargo_metadata",
-  "schema",
-  "swift-rs",
-  "html-manipulation",
-]
-# Same as `build` but uses `html-manipulation-2` to avoid the `kuchikiki` dependency.
-build-2 = [
-  "proc-macro2",
-  "quote",
-  "cargo_metadata",
-  "schema",
-  "swift-rs",
-  "html-manipulation-2",
-]
+build-core = ["proc-macro2", "quote", "cargo_metadata", "schema", "swift-rs"]
+build = ["build-core", "html-manipulation"]
+build-2 = ["build-core", "html-manipulation-2"]
 compression = ["brotli"]
 schema = ["schemars"]
 isolation = ["aes-gcm", "getrandom", "serialize-to-javascript"]

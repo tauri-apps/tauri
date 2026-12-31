@@ -4,7 +4,6 @@
 
 use std::{
   borrow::Cow,
-  cell::OnceCell,
   collections::HashMap,
   fmt,
   sync::{Arc, Mutex, MutexGuard, OnceLock},
@@ -13,10 +12,14 @@ use std::{
 use serde::Serialize;
 use url::Url;
 
+#[cfg(feature = "csp-manipulation")]
+use std::cell::OnceCell;
 use tauri_macros::default_runtime;
+use tauri_utils::{assets::AssetKey, config::Csp};
+#[cfg(feature = "csp-manipulation")]
 use tauri_utils::{
-  assets::{AssetKey, CspHash, SCRIPT_NONCE_TOKEN, STYLE_NONCE_TOKEN},
-  config::{Csp, CspDirectiveSources},
+  assets::{CspHash, SCRIPT_NONCE_TOKEN, STYLE_NONCE_TOKEN},
+  config::CspDirectiveSources,
 };
 
 use crate::{
@@ -42,6 +45,7 @@ mod tray;
 pub mod webview;
 pub mod window;
 
+#[cfg(feature = "csp-manipulation")]
 #[derive(Default)]
 /// Spaced and quoted Content-Security-Policy hash values.
 struct CspHashStrings {
@@ -51,6 +55,7 @@ struct CspHashStrings {
 
 /// Sets the CSP value to the asset HTML if needed (on Linux).
 /// Returns the CSP string for access on the response header (on Windows and macOS).
+#[cfg(feature = "csp-manipulation")]
 pub(crate) fn set_csp<R: Runtime>(
   asset: &mut String,
   assets: &impl std::borrow::Borrow<dyn Assets<R>>,
@@ -108,6 +113,7 @@ pub(crate) fn set_csp<R: Runtime>(
 }
 
 // inspired by <https://github.com/rust-lang/rust/blob/1be5c8f90912c446ecbdc405cbc4a89f9acd20fd/library/alloc/src/str.rs#L260-L297>
+#[cfg(feature = "csp-manipulation")]
 fn replace_with_callback<F, S>(original: &str, pattern: &str, mut replacement: F) -> String
 where
   F: FnMut() -> S,
@@ -124,6 +130,7 @@ where
   result
 }
 
+#[cfg(feature = "csp-manipulation")]
 fn replace_csp_nonce(
   asset: &mut String,
   token: &str,
@@ -449,6 +456,15 @@ impl<R: Runtime> AppManager<R> {
     let mut csp_header = None;
     let is_html = asset_path.as_ref().ends_with(".html");
 
+    #[cfg(not(feature = "csp-manipulation"))]
+    let final_data = {
+      if is_html {
+        csp_header = self.csp().map(|csp| csp.to_string());
+      }
+      asset_response.into_owned()
+    };
+
+    #[cfg(feature = "csp-manipulation")]
     let final_data = if is_html {
       let mut asset = String::from_utf8_lossy(&asset_response).into_owned();
       if let Some(csp) = self.csp() {
@@ -746,7 +762,7 @@ impl<R: Runtime> AppManager<R> {
   }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "csp-manipulation"))]
 mod tests {
   use super::replace_with_callback;
 

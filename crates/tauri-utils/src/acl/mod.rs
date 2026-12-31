@@ -56,7 +56,7 @@ pub const ALLOWED_COMMANDS_FILE_NAME: &str = "allowed-commands.json";
 /// the value is set to the config's directory
 pub const REMOVE_UNUSED_COMMANDS_ENV_VAR: &str = "REMOVE_UNUSED_COMMANDS";
 
-#[cfg(any(feature = "build", feature = "build-2"))]
+#[cfg(feature = "build-core")]
 pub mod build;
 pub mod capability;
 pub mod identifier;
@@ -106,7 +106,7 @@ pub enum Error {
   CreateDir(std::io::Error, PathBuf),
 
   /// [`cargo_metadata`] was not able to complete successfully
-  #[cfg(any(feature = "build", feature = "build-2"))]
+  #[cfg(feature = "build-core")]
   #[error("failed to execute: {0}")]
   Metadata(#[from] ::cargo_metadata::Error),
 
@@ -368,7 +368,7 @@ pub fn read_allowed_commands() -> Option<AllowedCommands> {
   Some(json)
 }
 
-#[cfg(any(feature = "build", feature = "build-2"))]
+#[cfg(feature = "build-core")]
 mod build_ {
   use std::convert::identity;
 

@@ -4,8 +4,10 @@
 
 use std::collections::BTreeMap;
 use std::convert::identity;
+#[cfg(feature = "csp-manipulation")]
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::{ffi::OsStr, str::FromStr};
+use std::str::FromStr;
 
 use crate::{
   embedded_assets::{
@@ -13,11 +15,15 @@ use crate::{
   },
   image::CachedIcon,
 };
+#[cfg(feature = "csp-manipulation")]
 use base64::Engine;
 use proc_macro2::TokenStream;
 use quote::quote;
+#[cfg(feature = "csp-manipulation")]
 use sha2::{Digest, Sha256};
 use syn::Expr;
+#[cfg(feature = "csp-manipulation")]
+use tauri_utils::html2::{Document, inject_nonce_token, parse_doc, serialize_doc};
 use tauri_utils::{
   acl::{
     ACL_MANIFESTS_FILE_NAME, CAPABILITIES_FILE_NAME, get_capabilities, manifest::Manifest,
@@ -25,7 +31,6 @@ use tauri_utils::{
   },
   assets::AssetKey,
   config::{Config, FrontendDist, PatternKind},
-  html2::{Document, inject_nonce_token, parse_doc, serialize_doc},
   platform::Target,
   tokens::{map_lit, str_lit},
 };
@@ -44,6 +49,7 @@ pub struct ContextData {
   pub test: bool,
 }
 
+#[cfg(feature = "csp-manipulation")]
 fn inject_script_hashes(document: &Document, key: &AssetKey, csp_hashes: &mut CspHashes) {
   let script_elements = document.select("script:not(:empty)");
 
@@ -65,6 +71,14 @@ fn inject_script_hashes(document: &Document, key: &AssetKey, csp_hashes: &mut Cs
     .extend(scripts);
 }
 
+#[cfg(not(feature = "csp-manipulation"))]
+fn map_core_assets(
+  _: &AssetOptions,
+) -> impl Fn(&AssetKey, &Path, &mut Vec<u8>, &mut CspHashes) -> EmbeddedAssetsResult<()> + use<> {
+  |_, _, _, _| Ok(())
+}
+
+#[cfg(feature = "csp-manipulation")]
 fn map_core_assets(
   options: &AssetOptions,
 ) -> impl Fn(&AssetKey, &Path, &mut Vec<u8>, &mut CspHashes) -> EmbeddedAssetsResult<()> + use<> {
@@ -127,6 +141,33 @@ fn map_isolation(
     }
 
     Ok(())
+  }
+}
+
+#[test]
+fn asset_csp_manipulation() {
+  let options = AssetOptions::new(PatternKind::Brownfield).with_csp();
+  let html = b"<style>body { color: red }</style><script>foo()</script>";
+  let mut input = html.to_vec();
+  let mut hashes = CspHashes::default();
+  map_core_assets(&options)(
+    &AssetKey::from("index.html"),
+    Path::new("index.html"),
+    &mut input,
+    &mut hashes,
+  )
+  .unwrap();
+
+  if cfg!(feature = "csp-manipulation") {
+    assert!(
+      String::from_utf8(input)
+        .unwrap()
+        .contains(tauri_utils::assets::STYLE_NONCE_TOKEN)
+    );
+    assert_eq!(hashes.inline_scripts.values().flatten().count(), 1);
+  } else {
+    assert_eq!(input, html);
+    assert!(hashes.inline_scripts.is_empty());
   }
 }
 

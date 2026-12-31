@@ -126,7 +126,7 @@ impl Manifest {
   }
 }
 
-#[cfg(any(feature = "build", feature = "build-2"))]
+#[cfg(feature = "build-core")]
 mod build {
   use proc_macro2::TokenStream;
   use quote::{ToTokens, TokenStreamExt, quote};

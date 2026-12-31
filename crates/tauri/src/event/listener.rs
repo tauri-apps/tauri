@@ -258,11 +258,15 @@ impl Listeners {
       .insert(JsHandler::new(target, id));
   }
 
-  pub(crate) fn unlisten_js(&self, event: crate::EventName<&str>, id: EventId) {
+  pub(crate) fn unlisten_js(
+    &self,
+    event: crate::EventName<&str>,
+    source_webview_label: &str,
+    id: EventId,
+  ) {
     let event = event.into_owned();
     let mut js_listeners = self.inner.js_event_listeners.lock().unwrap();
-    let js_listeners = js_listeners.values_mut();
-    for js_listeners in js_listeners {
+    if let Some(js_listeners) = js_listeners.get_mut(source_webview_label) {
       if let Some(handlers) = js_listeners.get_mut(&event) {
         handlers.retain(|h| h.id != id);
 

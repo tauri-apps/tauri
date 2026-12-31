@@ -2401,7 +2401,7 @@ tauri::Builder::default()
   pub(crate) fn unlisten_js(&self, event: EventName<&str>, id: EventId) -> crate::Result<()> {
     let listeners = self.manager().listeners();
 
-    listeners.unlisten_js(event, id);
+    listeners.unlisten_js(event, self.label(), id);
 
     Ok(())
   }

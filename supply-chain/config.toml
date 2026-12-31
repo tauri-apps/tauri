@@ -734,10 +734,6 @@ criteria = "safe-to-deploy"
 version = "0.5.6"
 criteria = "safe-to-deploy"
 
-[[exemptions.softbuffer]]
-version = "0.4.1"
-criteria = "safe-to-deploy"
-
 [[exemptions.soup3]]
 version = "0.5.0"
 criteria = "safe-to-deploy"

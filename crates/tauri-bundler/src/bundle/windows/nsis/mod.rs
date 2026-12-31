@@ -1523,7 +1523,7 @@ mod tests {
         ext: vec![AssociationExt("myext".into())],
         content_types: None,
         name: Some("MyExt".into()),
-        description: Some("My extension".into()),
+        description: Some(r#"Quarterly `draft` "$5" report"#.into()),
         role: Default::default(),
         mime_type: None,
         rank: Default::default(),
@@ -1595,7 +1595,9 @@ mod tests {
     let mut builder = SettingsBuilder::new()
       .project_out_directory(&out)
       .package_settings(PackageSettings {
-        product_name: "NSIS Template Test".into(),
+        // The apostrophe is allowed by the config schema and the template has
+        // to keep it out of the single quoted strings it hands to `System::Call`
+        product_name: "Tauri's NSIS Template Test".into(),
         version: "1.0.0".into(),
         description: "NSIS template test".into(),
         homepage: bundle_settings.homepage.clone(),

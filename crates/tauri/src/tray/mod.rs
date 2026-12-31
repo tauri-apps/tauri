@@ -6,7 +6,7 @@
 
 pub(crate) mod plugin;
 
-use crate::app::{GlobalMenuEventListener, GlobalTrayIconEventListener};
+use crate::app::GlobalMenuEventListener;
 use crate::menu::ContextMenu;
 use crate::menu::MenuEvent;
 use crate::menu::NativeIcon;
@@ -14,7 +14,9 @@ use crate::resources::Resource;
 use crate::{AppHandle, Manager, PhysicalPosition, Rect, Runtime, image::Image};
 use crate::{ResourceId, UnsafeSend};
 use serde::Serialize;
+use std::mem::ManuallyDrop;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 pub use tray_icon::TrayIconId;
 
 /// Describes the mouse button state.
@@ -204,7 +206,7 @@ impl From<tray_icon::TrayIconEvent> for TrayIconEvent {
 #[derive(Default)]
 pub struct TrayIconBuilder<R: Runtime> {
   on_menu_event: Option<GlobalMenuEventListener<AppHandle<R>>>,
-  on_tray_icon_event: Option<GlobalTrayIconEventListener<TrayIcon<R>>>,
+  on_tray_icon_event: Option<Arc<TrayIconEventListener<R>>>,
   inner: tray_icon::TrayIconBuilder,
 }
 
@@ -416,7 +418,7 @@ impl<R: Runtime> TrayIconBuilder<R> {
     mut self,
     f: F,
   ) -> Self {
-    self.on_tray_icon_event.replace(Box::new(f));
+    self.on_tray_icon_event = Some(Arc::new(f));
     self
   }
 
@@ -437,25 +439,19 @@ impl<R: Runtime> TrayIconBuilder<R> {
     // and will be accessed on the main thread
     let unsafe_builder = UnsafeSend(self.inner);
 
-    let (tx, rx) = std::sync::mpsc::channel();
-    let unsafe_tray = app_handle
-      .run_on_main_thread(move || {
-        // SAFETY: will only be accessed on main thread
-        let _ = tx.send(unsafe_builder.take().build().map(UnsafeSend));
-      })
-      .and_then(|_| rx.recv().map_err(|_| crate::Error::FailedToReceiveMessage))??;
+    let unsafe_tray = app_handle.run_on_main_thread_blocking(move || {
+      // SAFETY: will only be accessed on main thread
+      unsafe_builder.take().build().map(UnsafeSend)
+    })??;
 
-    let icon = TrayIcon {
+    let icon = TrayIcon(Arc::new(TrayIconInner {
       id,
-      inner: unsafe_tray.take(),
+      inner: ManuallyDrop::new(unsafe_tray.take()),
       app_handle: app_handle.clone(),
-    };
+      event_listener: Mutex::new(self.on_tray_icon_event),
+    }));
 
-    let rid = icon.register(
-      &icon.app_handle,
-      self.on_menu_event,
-      self.on_tray_icon_event,
-    );
+    let rid = icon.register(&icon.0.app_handle, self.on_menu_event);
 
     Ok((icon, rid))
   }
@@ -467,39 +463,57 @@ impl<R: Runtime> TrayIconBuilder<R> {
   }
 }
 
-/// Tray icon struct and associated methods.
-///
-/// This type is reference-counted and the icon is removed when the last instance is dropped.
-///
-/// See [`TrayIconBuilder`] to construct this type.
-pub struct TrayIcon<R: Runtime = crate::DynRuntime> {
+type TrayIconEventListener<R> = dyn Fn(&TrayIcon<R>, TrayIconEvent) + Send + Sync + 'static;
+
+struct TrayIconInner<R: Runtime> {
   id: TrayIconId,
-  inner: tray_icon::TrayIcon,
+  // SAFETY: we only call `ManuallyDrop::take` in [`Self::drop`] to drop it on main thread
+  inner: ManuallyDrop<tray_icon::TrayIcon>,
   app_handle: AppHandle<R>,
+  event_listener: Mutex<Option<Arc<TrayIconEventListener<R>>>>,
 }
 
-impl<R: Runtime> Clone for TrayIcon<R> {
-  fn clone(&self) -> Self {
-    Self {
-      id: self.id.clone(),
-      inner: self.inner.clone(),
-      app_handle: self.app_handle.clone(),
-    }
+impl<R: Runtime> Drop for TrayIconInner<R> {
+  fn drop(&mut self) {
+    // SAFETY: `inner` is never used again after this
+    let inner = unsafe { ManuallyDrop::take(&mut self.inner) };
+    // SAFETY: inner was created on main thread and is being dropped on main thread
+    let inner = UnsafeSend(inner);
+    // Do not wait for the main thread here: the last reference is usually dropped
+    // while a lock is held (e.g. the resources table), and blocking on the main thread
+    // there can deadlock. `AppHandle::cleanup_before_exit` waits for pending drops instead.
+    //
+    // If the event loop is gone the closure, and the tray icon, is dropped on this thread.
+    let _ = self.app_handle.run_on_main_thread(move || {
+      drop(inner.take());
+    });
   }
 }
 
 /// # Safety
 ///
 /// We make sure it always runs on the main thread.
-unsafe impl<R: Runtime> Sync for TrayIcon<R> {}
-unsafe impl<R: Runtime> Send for TrayIcon<R> {}
+unsafe impl<R: Runtime> Sync for TrayIconInner<R> {}
+unsafe impl<R: Runtime> Send for TrayIconInner<R> {}
+
+/// Tray icon struct and associated methods.
+///
+/// This type is reference-counted and the icon is removed when the last instance is dropped.
+///
+/// See [`TrayIconBuilder`] to construct this type.
+pub struct TrayIcon<R: Runtime = crate::DynRuntime>(Arc<TrayIconInner<R>>);
+
+impl<R: Runtime> Clone for TrayIcon<R> {
+  fn clone(&self) -> Self {
+    Self(self.0.clone())
+  }
+}
 
 impl<R: Runtime> TrayIcon<R> {
   fn register(
     &self,
     app_handle: &AppHandle<R>,
     on_menu_event: Option<GlobalMenuEventListener<AppHandle<R>>>,
-    on_tray_icon_event: Option<GlobalTrayIconEventListener<TrayIcon<R>>>,
   ) -> ResourceId {
     if let Some(handler) = on_menu_event {
       app_handle
@@ -509,16 +523,6 @@ impl<R: Runtime> TrayIcon<R> {
         .lock()
         .unwrap()
         .push(handler);
-    }
-
-    if let Some(handler) = on_tray_icon_event {
-      app_handle
-        .manager
-        .tray
-        .event_listeners
-        .lock()
-        .unwrap()
-        .insert(self.id.clone(), handler);
     }
 
     let rid = app_handle.resources_table().add(self.clone());
@@ -534,7 +538,7 @@ impl<R: Runtime> TrayIcon<R> {
 
   /// The application handle associated with this type.
   pub fn app_handle(&self) -> &AppHandle<R> {
-    &self.app_handle
+    &self.0.app_handle
   }
 
   /// Do something with the inner [`tray_icon::TrayIcon`] on main thread
@@ -565,7 +569,7 @@ impl<R: Runtime> TrayIcon<R> {
       // move the whole `TrayIcon` into the closure so the non-Send `inner` field
       // is only accessed on the main thread
       let self_ = self_;
-      f(&self_.inner)
+      f(&self_.0.inner)
     })
   }
 
@@ -582,6 +586,7 @@ impl<R: Runtime> TrayIcon<R> {
   /// To handle only the events of this tray menu, compare [`MenuEvent::id`] with the IDs of the items in this menu.
   pub fn on_menu_event<F: Fn(&AppHandle<R>, MenuEvent) + Sync + Send + 'static>(&self, f: F) {
     self
+      .0
       .app_handle
       .manager
       .menu
@@ -596,19 +601,19 @@ impl<R: Runtime> TrayIcon<R> {
     &self,
     f: F,
   ) {
-    self
-      .app_handle
-      .manager
-      .tray
-      .event_listeners
-      .lock()
-      .unwrap()
-      .insert(self.id.clone(), Box::new(f));
+    self.0.event_listener.lock().unwrap().replace(Arc::new(f));
+  }
+
+  pub(crate) fn dispatch_event(&self, event: TrayIconEvent) {
+    let listener = self.0.event_listener.lock().unwrap().clone();
+    if let Some(listener) = listener {
+      listener(self, event);
+    }
   }
 
   /// Returns the id associated with this tray icon.
   pub fn id(&self) -> &TrayIconId {
-    &self.id
+    &self.0.id
   }
 
   /// Sets a new tray icon. If `None` is provided, it will remove the icon.
@@ -838,9 +843,9 @@ impl<R: Runtime> TrayIcon<R> {
 
 impl<R: Runtime> Resource for TrayIcon<R> {
   fn close(self: std::sync::Arc<Self>) {
-    let mut icons = self.app_handle.manager.tray.icons.lock().unwrap();
+    let mut icons = self.0.app_handle.manager.tray.icons.lock().unwrap();
     for (i, (tray_icon_id, _rid)) in icons.iter_mut().enumerate() {
-      if tray_icon_id == &self.id {
+      if tray_icon_id == &self.0.id {
         icons.swap_remove(i);
         return;
       }

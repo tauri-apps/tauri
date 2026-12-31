@@ -23,6 +23,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub mod acl;
 pub mod assets;
 pub mod config;
+#[cfg(feature = "config-v1")]
 pub mod config_v1;
 #[cfg(feature = "html-manipulation")]
 pub mod html;

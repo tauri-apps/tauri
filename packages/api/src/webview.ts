@@ -312,7 +312,7 @@ class Webview {
    * ```typescript
    * import { getCurrentWebview } from '@tauri-apps/api/webview';
    * const unlisten = await getCurrentWebview().listen<string>('state-changed', (event) => {
-   *   console.log(`Got error: ${payload}`);
+   *   console.log(`Got payload: ${event.payload}`);
    * });
    *
    * // call unlisten when your handler goes out of scope e.g. the component is unmounted

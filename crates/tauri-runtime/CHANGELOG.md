@@ -1,5 +1,15 @@
 # Changelog
 
+## [3.0.0-alpha.6]
+
+### What's Changed
+
+- [``](https://www.github.com/tauri-apps/tauri/commit/undefined) Pulled latest Tauri v2.13 changes.
+
+### Dependencies
+
+- Upgraded to `tauri-utils@3.0.0-alpha.5`
+
 ## [3.0.0-alpha.5]
 
 ### Breaking Changes
@@ -92,6 +102,13 @@
     - The implementation for `()` was removed, every runtime must define its own attributes type.
     - Runtime crates must implement `From<Self>` for `dynamic::DynRuntimeInitAttrs` so their attributes can be passed to the type-erased builder.
     - `Runtime::WindowOpener` and `window::WindowBuilderBase` now require `'static`, so they can be type-erased.
+
+## [2.13.1]
+
+### Dependencies
+
+- Upgraded to `tauri-utils@2.11.1`
+
 ## [2.13.0]
 
 ### New Features

@@ -171,7 +171,7 @@ fn canonicalize_parent(mut path: PathBuf) -> Option<PathBuf> {
       });
     }
 
-    // grap the last component of the path
+    // grab the last component of the path
     if let Some(mut last) = path.iter().next_back().map(PathBuf::from) {
       // remove the last component of the path so the next iteration checks its parent
       // if there is no more parent components, we failed to canonicalize

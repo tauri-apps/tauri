@@ -427,7 +427,7 @@ mod tests {
     assert!(first.is_same_browser(&first.clone()));
     assert!(!first.is_same_browser(&second));
     let before = first.document().unwrap();
-    assert_eq!(before, first.clone().document().unwrap());
+    assert_eq!(before, first.document().unwrap());
     assert_ne!(before, second.document().unwrap());
     apply(&first, "child", Event::Created);
     assert!(first.document().is_none());

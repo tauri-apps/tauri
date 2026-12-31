@@ -1,5 +1,16 @@
 # Changelog
 
+## [3.0.0-alpha.5]
+
+### What's Changed
+
+- [``](https://www.github.com/tauri-apps/tauri/commit/undefined) Pulled latest Tauri v2.13 changes.
+
+### Dependencies
+
+- Upgraded to `tauri-utils@3.0.0-alpha.5`
+- Upgraded to `tauri-codegen@3.0.0-alpha.5`
+
 ## [3.0.0-alpha.4]
 
 ### Dependencies
@@ -77,6 +88,14 @@
 ### Breaking Changes
 
 - [`1e5ba7b53`](https://www.github.com/tauri-apps/tauri/commit/1e5ba7b53dfb3da97f372b646f15853e5ba0e1a8) ([#15985](https://www.github.com/tauri-apps/tauri/pull/15985)) The CEF runtime is now detected through the `tauri-runtime-cef` dependency of the application (the `DEP_TAURI_RUNTIME_CEF_RUNTIME` env var it exports to the app's build script) instead of the removed `cef` feature of `tauri`.
+
+## [2.8.1]
+
+### Dependencies
+
+- Upgraded to `tauri-utils@2.11.1`
+- Upgraded to `tauri-codegen@2.8.1`
+
 ## [2.8.0]
 
 ### New Features

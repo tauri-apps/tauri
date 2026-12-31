@@ -53,8 +53,6 @@ use crate::{
   sealed::{ManagerBase, RuntimeOrDispatch},
 };
 
-#[cfg(desktop)]
-use std::sync::atomic::AtomicUsize;
 use std::{
   borrow::Cow,
   hash::{Hash, Hasher},
@@ -279,11 +277,11 @@ fn config_new_window_handler<R: Runtime>(
   };
 
   let webview_label = webview_label.to_string();
-  let created_window_count = AtomicUsize::new(0);
 
   let urls = urls.map(Arc::new);
 
   Some(Box::new(move |url: Url, features| {
+    let mut created_window_count = 0;
     let allowed = urls
       .as_ref()
       .is_none_or(|urls| urls.iter().any(|pattern| pattern.test(&url)));
@@ -295,8 +293,8 @@ fn config_new_window_handler<R: Runtime>(
     }
 
     let label = loop {
-      let number = created_window_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-      let label = format!("{webview_label}-created-{number}");
+      let label = format!("{webview_label}-created-{created_window_count}");
+      created_window_count += 1;
       if app_handle.manager.get_webview(&label).is_none()
         && app_handle.manager.get_window(&label).is_none()
       {

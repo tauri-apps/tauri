@@ -1,6 +1,6 @@
 [package]
 name = "tauri"
-version = "3.0.0-alpha.6"
+version = "3.0.0-alpha.7"
 description = "Make tiny, secure apps for all desktop platforms with Tauri"
 exclude = ["/test", "/.scripts", "CHANGELOG.md", "/target"]
 links = "Tauri"
@@ -77,16 +77,6 @@ specta = { version = "^2.0.0-rc.28", optional = true, default-features = false, 
 # WARNING: cookie::Cookie is re-exported so bumping this is a breaking change, documented to be done as a minor bump
 cookie = "0.18"
 
-# dev server proxy
-bytes = { version = "1", features = ["serde"] }
-reqwest = { version = "0.13", default-features = false, features = [
-  "json",
-  "stream",
-] }
-rustls = { version = "0.23", default-features = false, features = [
-  "ring",
-], optional = true }
-
 # desktop
 [target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "windows", target_os = "macos"))'.dependencies]
 muda = { version = "0.22", default-features = false, features = ["serde"] }
@@ -126,7 +116,6 @@ window-vibrancy = "0.8.1"
 
 # windows
 [target."cfg(windows)".dependencies]
-webview2-com = { version = "0.39", optional = true }
 window-vibrancy = "0.8.1"
 windows = { version = "0.62", features = [
   "Win32_Foundation",
@@ -139,6 +128,17 @@ windows = { version = "0.62", features = [
 # mobile
 [target.'cfg(any(target_os = "android", all(target_vendor = "apple", not(target_os = "macos"))))'.dependencies]
 heck = "0.5"
+
+# dev server proxy
+bytes = { version = "1", features = ["serde"] }
+reqwest = { version = "0.13", default-features = false, features = [
+  "json",
+  "stream",
+] }
+rustls = { version = "0.23", default-features = false, features = [
+  "ring",
+], optional = true }
+
 # android
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
@@ -174,7 +174,7 @@ cargo_toml = "1.0"
 http-range = "0.1.5"
 
 [features]
-default = ["compression", "common-controls-v6", "dynamic-acl"]
+default = ["compression", "common-controls-v6"]
 unstable = []
 common-controls-v6 = [
   "tray-icon?/muda-common-controls-v6",

@@ -34,6 +34,11 @@ pub struct AppMenu<R: tauri::Runtime>(pub std::sync::Mutex<Option<tauri::menu::M
 #[cfg(all(desktop, not(test)))]
 pub struct PopupMenu<R: tauri::Runtime>(#[allow(dead_code)] tauri::menu::Menu<R>);
 
+// The CEF runtime wins when both are enabled (`--all-features`); mark wry as used
+// so the `unused_dependencies` lint does not fire.
+#[cfg(all(feature = "wry", feature = "cef"))]
+use tauri_runtime_wry as _;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 #[cfg_attr(feature = "cef", tauri_runtime_cef::cef_entry_point)]
 pub fn run() {

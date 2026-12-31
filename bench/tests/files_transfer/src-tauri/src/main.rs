@@ -23,6 +23,11 @@ async fn read_file<R: Runtime>(app: AppHandle<R>) -> Result<Response, String> {
   Ok(Response::new(contents))
 }
 
+// The CEF runtime wins when both are enabled (`--all-features`); mark wry as used
+// so the `unused_dependencies` lint does not fire.
+#[cfg(all(feature = "wry", feature = "cef"))]
+use tauri_runtime_wry as _;
+
 #[cfg_attr(feature = "cef", tauri_runtime_cef::cef_entry_point)]
 fn main() {
   #[cfg(feature = "cef")]

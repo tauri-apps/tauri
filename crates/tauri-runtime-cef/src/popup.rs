@@ -383,9 +383,9 @@ mod tests {
     let sibling = created(4);
     // Deliberately put a descendant before its opener.
     let nodes = [
-      (nested.clone(), first.clone(), AtomicBool::new(false)),
+      (nested, first.clone(), AtomicBool::new(false)),
       (first.clone(), root.clone(), AtomicBool::new(false)),
-      (sibling.clone(), root.clone(), AtomicBool::new(false)),
+      (sibling, root.clone(), AtomicBool::new(false)),
     ];
     let refs = || {
       nodes

@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-  MobileTarget, OptionsHandle, detect_target_ok, ensure_init, env, get_app, get_config,
-  inject_resources, load_pbxproj, log_finished, open_and_wait, project_config,
-  synchronize_project_config,
+  MobileTarget, OptionsHandle, detect_target_ok, ensure_default_scene_configuration, ensure_init,
+  env, get_app, get_config, inject_resources, load_pbxproj, log_finished, open_and_wait,
+  project_config, synchronize_project_config,
 };
 use crate::{
   ConfigValue, Error, Result,
@@ -263,7 +263,8 @@ pub fn run(options: Options, noise_level: NoiseLevel, dirs: &Dirs) -> Result<Bui
       }
     }
   }
-  let merged_info_plist = merge_plist(src_plists)?;
+  let mut merged_info_plist = merge_plist(src_plists)?;
+  ensure_default_scene_configuration(&mut merged_info_plist);
   merged_info_plist
     .to_file_xml(&info_plist_path)
     .map_err(std::io::Error::other)

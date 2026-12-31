@@ -141,13 +141,16 @@ impl Source {
 
 // `image` does not use premultiplied alpha in resize, so we do it manually here,
 // see https://github.com/image-rs/image/issues/1655
+//
+// This uses floats because rounding premultiplied colors to 8 bits
+// visibly changes the color of translucent pixels
 fn resize_image(image: &DynamicImage, new_width: u32, new_height: u32) -> DynamicImage {
+  let mut premultiplied_image = image.to_rgba32f();
+
   // Premultiply alpha
-  let premultiplied_image = ImageBuffer::from_par_fn(image.width(), image.height(), |x, y| {
-    let mut pixel = image.get_pixel(x, y);
-    let alpha = pixel.0[3] as f32 / u8::MAX as f32;
-    pixel.apply_without_alpha(|channel_value| (channel_value as f32 * alpha) as u8);
-    pixel
+  premultiplied_image.par_pixels_mut().for_each(|pixel| {
+    let alpha = pixel.0[3];
+    pixel.apply_without_alpha(|channel_value| channel_value * alpha);
   });
 
   let mut resized = image::imageops::resize(
@@ -159,11 +162,13 @@ fn resize_image(image: &DynamicImage, new_width: u32, new_height: u32) -> Dynami
 
   // Demultiply alpha
   resized.par_pixels_mut().for_each(|pixel| {
-    let alpha = pixel.0[3] as f32 / u8::MAX as f32;
-    pixel.apply_without_alpha(|channel_value| (channel_value as f32 / alpha) as u8);
+    let alpha = pixel.0[3];
+    if alpha > 0. {
+      pixel.apply_without_alpha(|channel_value| channel_value / alpha);
+    }
   });
 
-  DynamicImage::ImageRgba8(resized)
+  DynamicImage::ImageRgba8(DynamicImage::ImageRgba32F(resized).into_rgba8())
 }
 
 fn read_source(path: PathBuf) -> Result<Source> {
@@ -1129,6 +1134,22 @@ mod tests {
     // top padding band is transparent, the centered content is opaque
     assert_eq!(image.get_pixel(20, 0)[3], 0);
     assert_eq!(image.get_pixel(20, 20)[3], 255);
+  }
+
+  #[test]
+  fn resize_keeps_translucent_colors() {
+    for alpha in [1, 10, 26, 128, 254, 255] {
+      let color = Rgba([255, 200, 100, alpha]);
+      let image = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(64, 64, color));
+      for size in [32, 128] {
+        let resized = resize_image(&image, size, size).into_rgba8();
+        assert!(
+          resized.pixels().all(|pixel| *pixel == color),
+          "{color:?} became {:?} at {size}x{size}",
+          resized.get_pixel(size / 2, size / 2)
+        );
+      }
+    }
   }
 
   #[test]

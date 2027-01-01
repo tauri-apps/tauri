@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.11.2]
+
+### Bug Fixes
+
+- [`cb1e194f5`](https://www.github.com/tauri-apps/tauri/commit/cb1e194f56a33c6ac077fe87c354fe93a389f6ab) ([#16877](https://www.github.com/tauri-apps/tauri/pull/16877) by [@k1yr5](https://www.github.com/tauri-apps/tauri/../../k1yr5)) Fix AppImage GTK plugin `copy_tree` failing on `uutils/coreutils` (`<= 0.13.0`) when passing absolute paths to `cp --parents`.
+- [`c19b6530b`](https://www.github.com/tauri-apps/tauri/commit/c19b6530bc058a03bd470470cc59b1760c234c8c) ([#16819](https://www.github.com/tauri-apps/tauri/pull/16819) by [@hhelibeb](https://www.github.com/tauri-apps/tauri/../../hhelibeb)) Fix a compilation error in custom NSIS templates that use `utils.nsh` or `process.nsh` without explicitly including `Win\RestartManager.nsh`.
+
+### Dependencies
+
+- Upgraded to `tauri-utils@2.11.2`
+- [`d01e7a58e`](https://www.github.com/tauri-apps/tauri/commit/d01e7a58e4522dfaad6b24be3698c82687d2744e) ([#16969](https://www.github.com/tauri-apps/tauri/pull/16969) by [@renovate](https://www.github.com/tauri-apps/tauri/../../renovate)) Updated `rpm` crate to `v0.31`.
+
 ## [2.11.1]
 
 ### Enhancements

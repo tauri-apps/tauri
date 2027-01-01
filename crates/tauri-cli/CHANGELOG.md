@@ -1,5 +1,26 @@
 # Changelog
 
+## [2.13.2]
+
+### Bug Fixes
+
+- [`58698d110`](https://www.github.com/tauri-apps/tauri/commit/58698d1102a6e7e64a529fd395391ea488bec268) ([#16842](https://www.github.com/tauri-apps/tauri/pull/16842) by [@dante01yoon](https://www.github.com/tauri-apps/tauri/../../dante01yoon)) `tauri init` now suggests `bun run build` instead of `bun build` as the `beforeBuildCommand` for Bun projects. `bun build` runs Bun's bundler instead of the `build` script and fails with "Missing entrypoints".
+- [`c438aa1a0`](https://www.github.com/tauri-apps/tauri/commit/c438aa1a072a8de762a6af3a147b8ff545bbfbd8) ([#16881](https://www.github.com/tauri-apps/tauri/pull/16881) by [@shwetankg07](https://www.github.com/tauri-apps/tauri/../../shwetankg07)) Commands run outside of a Tauri project, or in an app that sets no version in `tauri.conf.json` or `Cargo.toml`, now fail with an error message instead of panicking, which aborted the process in release builds.
+- [`624905279`](https://www.github.com/tauri-apps/tauri/commit/624905279085c1063fada1cb851f28d89f310ec8) ([#16902](https://www.github.com/tauri-apps/tauri/pull/16902) by [@shwetankg07](https://www.github.com/tauri-apps/tauri/../../shwetankg07)) Fix signing failing with `Invalid symbol 10` when the updater private key, given as a file or in an environment variable, ends with a newline.
+- [`77f29fef1`](https://www.github.com/tauri-apps/tauri/commit/77f29fef14494f67ea9050cf93b0c18fd39f40e0) ([#16470](https://www.github.com/tauri-apps/tauri/pull/16470) by [@nazarli-shabnam](https://www.github.com/tauri-apps/tauri/../../nazarli-shabnam)) Fix `tauri build --target universal-apple-darwin` failing at the bundling step when the app has more than one binary. Every binary is now merged with `lipo`, not only the main one.
+- [`1e6000227`](https://www.github.com/tauri-apps/tauri/commit/1e6000227feb24f90f6da8ec17519799ce94939a) ([#16943](https://www.github.com/tauri-apps/tauri/pull/16943) by [@Konseptt](https://www.github.com/tauri-apps/tauri/../../Konseptt)) Fixed `tauri icon` darkening or shifting the color of translucent pixels in PNG icons.
+
+### Security fixes
+
+- [`5adfbfd4f`](https://www.github.com/tauri-apps/tauri/commit/5adfbfd4f7a4730ac284016cd4dadd65a156c269) ([#16872](https://www.github.com/tauri-apps/tauri/pull/16872) by [@Legend-Master](https://www.github.com/tauri-apps/tauri/../../Legend-Master)) Hide `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` environment variables in `tauri signer sign --help`
+- [`5595c0470`](https://www.github.com/tauri-apps/tauri/commit/5595c04701ad0041d885dc799ed117c77db7abb8) ([#16835](https://www.github.com/tauri-apps/tauri/pull/16835) by [@FabianLars](https://www.github.com/tauri-apps/tauri/../../FabianLars)) Reject path separators in `tauri plugin new` names.
+
+### Dependencies
+
+- Upgraded to `tauri-utils@2.11.2`
+- Upgraded to `tauri-bundler@2.11.2`
+- [`cb5c75809`](https://www.github.com/tauri-apps/tauri/commit/cb5c75809fd0000f562358a666f522aa08a7cfc3) ([#16850](https://www.github.com/tauri-apps/tauri/pull/16850) by [@renovate](https://www.github.com/tauri-apps/tauri/../../renovate)) Update `json-patch` to v6.
+
 ## [2.13.1]
 
 ### Enhancements

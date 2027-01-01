@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.14.1]
+
+### Bug Fixes
+
+- [`1df0c180c`](https://www.github.com/tauri-apps/tauri/commit/1df0c180ce79bbf2fb01216203fb4800dceecec8) ([#16844](https://www.github.com/tauri-apps/tauri/pull/16844) by [@Dingtaiqi](https://www.github.com/tauri-apps/tauri/../../Dingtaiqi)) Fix a panic when native callbacks access windows during window or webview teardown, for example when WebView2 closes a controller on Windows.
+
+### Dependencies
+
+- Upgraded to `tauri-utils@2.11.2`
+- Upgraded to `tauri-runtime@2.13.2`
+
 ## [2.14.0]
 
 ### Breaking Changes

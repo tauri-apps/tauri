@@ -9,11 +9,9 @@ use crate::{
 };
 
 use tauri_utils::config_v1::Allowlist;
-use toml_edit::{DocumentMut, Entry, Item, TableLike, Value};
+use toml_edit::{DocumentMut, Item, TableLike, Value};
 
 use std::path::Path;
-
-const CRATE_TYPES: [&str; 3] = ["lib", "staticlib", "cdylib"];
 
 pub fn migrate(tauri_dir: &Path) -> Result<()> {
   let manifest_path = tauri_dir.join("Cargo.toml");
@@ -86,37 +84,6 @@ fn migrate_manifest(manifest: &mut DocumentMut) -> Result<()> {
         );
       } else {
         migrate_dependency(item, &version, &remove_features, &rename_features);
-      }
-    }
-  }
-
-  if let Some(lib) = manifest
-    .as_table_mut()
-    .get_mut("lib")
-    .and_then(|l| l.as_table_mut())
-  {
-    match lib.entry("crate-type") {
-      Entry::Occupied(mut e) => {
-        if let Item::Value(Value::Array(types)) = e.get_mut() {
-          let mut crate_types_to_add = CRATE_TYPES.to_vec();
-          for t in types.iter() {
-            // type is already in the manifest, skip adding it
-            if let Some(i) = crate_types_to_add
-              .iter()
-              .position(|ty| Some(ty) == t.as_str().as_ref())
-            {
-              crate_types_to_add.remove(i);
-            }
-          }
-          for t in crate_types_to_add {
-            types.push(t);
-          }
-        }
-      }
-      Entry::Vacant(e) => {
-        let mut arr = toml_edit::Array::new();
-        arr.extend(CRATE_TYPES.to_vec());
-        e.insert(Item::Value(arr.into()));
       }
     }
   }
@@ -422,37 +389,6 @@ mod tests {
           vec!["tray-icon"]
         );
       }
-    }
-  }
-
-  #[test]
-  fn migrate_add_crate_types() {
-    let toml = r#"
-    [lib]
-    crate-type = ["something"]"#;
-
-    let mut manifest = toml
-      .parse::<toml_edit::DocumentMut>()
-      .expect("invalid toml");
-    super::migrate_manifest(&mut manifest).expect("failed to migrate manifest");
-
-    if let Some(crate_types) = manifest
-      .as_table()
-      .get("lib")
-      .and_then(|l| l.get("crate-type"))
-      .and_then(|c| c.as_array())
-    {
-      let mut not_added_crate_types = super::CRATE_TYPES.to_vec();
-      for t in crate_types {
-        let t = t.as_str().expect("crate-type must be a string");
-        if let Some(i) = not_added_crate_types.iter().position(|ty| ty == &t) {
-          not_added_crate_types.remove(i);
-        }
-      }
-      assert!(
-        not_added_crate_types.is_empty(),
-        "missing crate-type: {not_added_crate_types:?}"
-      );
     }
   }
 }

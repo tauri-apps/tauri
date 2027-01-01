@@ -234,6 +234,12 @@ dynamic-acl = []
 specta = ["dep:specta"]
 url-pattern = ["tauri-utils/url-pattern", "tauri-macros/url-pattern"]
 
+# macOS requires native menus to be created on the main thread.
+[[test]]
+name = "app_menu"
+harness = false
+required-features = ["test"]
+
 [[example]]
 name = "commands"
 path = "../../examples/commands/main.rs"

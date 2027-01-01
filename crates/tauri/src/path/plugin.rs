@@ -60,10 +60,13 @@ fn normalize_path_no_absolute(path: &Path) -> PathBuf {
         ret.push(component.as_os_str());
       }
       Component::CurDir => {}
-      Component::ParentDir => {
+      Component::ParentDir if ret.file_name().is_some() => {
         ret.pop();
       }
-      Component::Normal(c) => {
+      // `..` at the root stays at the root
+      Component::ParentDir if ret.has_root() => {}
+      // a relative path that can't go up any further keeps its `..`, like Node.js
+      Component::ParentDir | Component::Normal(_) => {
         // Using PathBuf::push here will replace the whole path if an absolute path is encountered
         // which is not the intended behavior, so instead of that, convert the current resolved path
         // to a string and do simple string concatenation with the current component then convert it
@@ -74,7 +77,7 @@ fn normalize_path_no_absolute(path: &Path) -> PathBuf {
         if !p.is_empty() && !p.ends_with('/') && !p.ends_with('\\') {
           p.push(MAIN_SEPARATOR);
         }
-        if let Some(c) = c.to_str() {
+        if let Some(c) = component.as_os_str().to_str() {
           p.push_str(c);
         }
         ret = PathBuf::from(p);
@@ -126,19 +129,15 @@ pub fn normalize(path: String) -> String {
     .to_string_lossy()
     .to_string();
 
-  // Node.js behavior is to return `".."` for `normalize("..")`
-  // and `"."` for `normalize("")` or `normalize(".")`
-  if p.is_empty() && path == ".." {
-    "..".into()
-  } else if p.is_empty() && (path.is_empty() || path == ".") {
-    ".".into()
-  } else {
-    // Add a trailing separator if the path passed to this functions had a trailing separator. That's how Node.js behaves.
-    if (path.ends_with('/') || path.ends_with('\\')) && (!p.ends_with('/') || !p.ends_with('\\')) {
-      p.push(MAIN_SEPARATOR);
-    }
-    p
+  // Node.js behavior is to return `"."` for a path that normalizes to nothing, e.g. `normalize("")` or `normalize("a/..")`
+  if p.is_empty() {
+    p.push('.');
   }
+  // Add a trailing separator if the path passed to this functions had a trailing separator. That's how Node.js behaves.
+  if (path.ends_with('/') || path.ends_with('\\')) && !p.ends_with('/') && !p.ends_with('\\') {
+    p.push(MAIN_SEPARATOR);
+  }
+  p
 }
 
 #[command(root = "crate")]
@@ -316,6 +315,9 @@ mod tests {
     check(vec!["a", "/b", "c"], "a/b/c", r"a\b\c");
     check(vec!["a", "b/c", "d"], "a/b/c/d", r"a\b\c\d");
     check(vec!["a/", "b"], "a/b", r"a\b");
+    check(vec!["..", "a"], "../a", r"..\a");
+    check(vec!["a", "..", ".."], "..", "..");
+    check(vec!["/a", "..", ".."], "/", r"\");
   }
 
   #[test]
@@ -323,5 +325,15 @@ mod tests {
     assert_eq!(super::normalize("".into()), ".");
     assert_eq!(super::normalize(".".into()), ".");
     assert_eq!(super::normalize("..".into()), "..");
+    assert_eq!(super::normalize("a/..".into()), ".");
+    #[cfg(not(windows))]
+    {
+      assert_eq!(super::normalize("/".into()), "/");
+      assert_eq!(super::normalize("/../a".into()), "/a");
+      assert_eq!(super::normalize("./".into()), "./");
+      assert_eq!(super::normalize("../a".into()), "../a");
+      assert_eq!(super::normalize("foo/../../bar".into()), "../bar");
+      assert_eq!(super::normalize("../".into()), "../");
+    }
   }
 }

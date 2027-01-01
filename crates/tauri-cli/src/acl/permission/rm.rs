@@ -7,6 +7,7 @@ use std::path::Path;
 use clap::Parser;
 use tauri_utils::acl::{PERMISSION_SCHEMA_FILE_NAME, manifest::PermissionFile};
 
+use super::{json_capabilities_mut, toml_capabilities_mut};
 use crate::{
   Result,
   acl::FileFormat,
@@ -129,24 +130,47 @@ fn rm_permission_from_capabilities(identifier: &str, dir: &Path) -> Result<()> {
         let content = std::fs::read_to_string(&path)
           .fs_context("failed to read capability file", path.clone())?;
         if let Ok(mut value) = content.parse::<toml_edit::DocumentMut>() {
-          if let Some(permissions) = value.get_mut("permissions").and_then(|p| p.as_array_mut()) {
-            let prev_len = permissions.len();
-            permissions.retain(|p| match p {
-              toml_edit::Value::String(s) => !identifier_match(identifier, s.value()),
-              toml_edit::Value::InlineTable(o) => {
-                if let Some(toml_edit::Value::String(permission_name)) = o.get("identifier") {
-                  return !identifier_match(identifier, permission_name.value());
-                }
+          let mut updated = false;
+          for capability in toml_capabilities_mut(&mut value) {
+            if let Some(permissions) = capability
+              .get_mut("permissions")
+              .and_then(|p| p.as_array_mut())
+            {
+              let prev_len = permissions.len();
+              permissions.retain(|p| match p {
+                toml_edit::Value::String(s) => !identifier_match(identifier, s.value()),
+                toml_edit::Value::InlineTable(o) => {
+                  if let Some(toml_edit::Value::String(permission_name)) = o.get("identifier") {
+                    return !identifier_match(identifier, permission_name.value());
+                  }
 
-                true
+                  true
+                }
+                _ => false,
+              });
+              updated |= prev_len != permissions.len();
+            } else if let Some(tables) = capability
+              .get_mut("permissions")
+              .and_then(|p| p.as_array_of_tables_mut())
+            {
+              let prev_len = tables.len();
+              tables.retain(|t| {
+                t.get("identifier")
+                  .and_then(|i| i.as_str())
+                  .is_none_or(|i| !identifier_match(identifier, i))
+              });
+              updated |= prev_len != tables.len();
+              if tables.is_empty() {
+                // an empty list of tables is not written, but `permissions` is required
+                capability.remove("permissions");
+                capability.insert("permissions", toml_edit::value(toml_edit::Array::new()));
               }
-              _ => false,
-            });
-            if prev_len != permissions.len() {
-              std::fs::write(&path, value.to_string())
-                .fs_context("failed to write capability file", path.clone())?;
-              log::info!(action = "Removed"; "permission from capability at {}", dunce::simplified(&path).display());
             }
+          }
+          if updated {
+            std::fs::write(&path, value.to_string())
+              .fs_context("failed to write capability file", path.clone())?;
+            log::info!(action = "Removed"; "permission from capability at {}", dunce::simplified(&path).display());
           }
         }
       }
@@ -154,27 +178,34 @@ fn rm_permission_from_capabilities(identifier: &str, dir: &Path) -> Result<()> {
         let content =
           std::fs::read(&path).fs_context("failed to read capability file", path.clone())?;
         if let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&content) {
-          if let Some(permissions) = value.get_mut("permissions").and_then(|p| p.as_array_mut()) {
-            let prev_len = permissions.len();
-            permissions.retain(|p| match p {
-              serde_json::Value::String(s) => !identifier_match(identifier, s),
-              serde_json::Value::Object(o) => {
-                if let Some(serde_json::Value::String(permission_name)) = o.get("identifier") {
-                  return !identifier_match(identifier, permission_name);
-                }
+          let mut updated = false;
+          for capability in json_capabilities_mut(&mut value) {
+            if let Some(permissions) = capability
+              .get_mut("permissions")
+              .and_then(|p| p.as_array_mut())
+            {
+              let prev_len = permissions.len();
+              permissions.retain(|p| match p {
+                serde_json::Value::String(s) => !identifier_match(identifier, s),
+                serde_json::Value::Object(o) => {
+                  if let Some(serde_json::Value::String(permission_name)) = o.get("identifier") {
+                    return !identifier_match(identifier, permission_name);
+                  }
 
-                true
-              }
-              _ => false,
-            });
-            if prev_len != permissions.len() {
-              std::fs::write(
-                &path,
-                serde_json::to_vec_pretty(&value).context("failed to serialize capability JSON")?,
-              )
-              .fs_context("failed to write capability file", path.clone())?;
-              log::info!(action = "Removed"; "permission from capability at {}", dunce::simplified(&path).display());
+                  true
+                }
+                _ => false,
+              });
+              updated |= prev_len != permissions.len();
             }
+          }
+          if updated {
+            std::fs::write(
+              &path,
+              serde_json::to_vec_pretty(&value).context("failed to serialize capability JSON")?,
+            )
+            .fs_context("failed to write capability file", path.clone())?;
+            log::info!(action = "Removed"; "permission from capability at {}", dunce::simplified(&path).display());
           }
         }
       }

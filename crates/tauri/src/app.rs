@@ -2733,6 +2733,10 @@ tauri::Builder::default()
       }
     }
 
+    // Media embedded in the frontend, played by the same plugin over `tauri://`.
+    #[cfg(target_os = "linux")]
+    crate::embedded_media::setup(&manager);
+
     #[cfg(any(windows, target_os = "linux"))]
     let mut runtime = if self.runtime_any_thread {
       R::new_any_thread(runtime_args)?

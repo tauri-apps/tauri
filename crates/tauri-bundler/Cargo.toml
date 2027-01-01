@@ -15,6 +15,7 @@ rust-version = "1.92"
 exclude = ["CHANGELOG.md", "/target", "rustfmt.toml"]
 
 [dependencies]
+aho-corasick = "1"
 tauri-utils = { workspace = true, features = ["resources"] }
 image = "0.25"
 flate2 = "1"

@@ -174,10 +174,10 @@ impl Keychain {
     Ok(keychain)
   }
 
-  pub fn signing_identity(&self) -> String {
+  pub fn signing_identity(&self) -> &str {
     match &self.signing_identity {
       SigningIdentity::Team(t) => t.certificate_name(),
-      SigningIdentity::Identifier(i) => i.to_string(),
+      SigningIdentity::Identifier(i) => i,
     }
   }
 
@@ -196,7 +196,7 @@ impl Keychain {
   ) -> Result<()> {
     let identity = match &self.signing_identity {
       SigningIdentity::Team(t) => t.certificate_name(),
-      SigningIdentity::Identifier(i) => i.clone(),
+      SigningIdentity::Identifier(i) => i,
     };
     println!("Signing with identity \"{identity}\"");
 

@@ -562,7 +562,7 @@ pub fn project_config(
   provisioning_profile: Option<&tauri_macos_sign::ProvisioningProfile>,
 ) -> Result<ProjectConfig> {
   Ok(ProjectConfig {
-    code_sign_identity: keychain.map(|k| k.signing_identity()),
+    code_sign_identity: keychain.map(|k| k.signing_identity().to_string()),
     team_id: keychain.and_then(|k| k.team_id().map(ToString::to_string)),
     provisioning_profile_uuid: provisioning_profile.and_then(|p| p.uuid().ok()),
   })

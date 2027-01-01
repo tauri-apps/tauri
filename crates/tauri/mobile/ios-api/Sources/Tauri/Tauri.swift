@@ -113,8 +113,10 @@ private var stdoutRedirector: StdoutRedirector?
 
 @_cdecl("log_stdout")
 public func logStdout() {
-  stdoutRedirector = StdoutRedirector()
-  stdoutRedirector!.start()
+  guard stdoutRedirector == nil else { return }
+  let redirector = StdoutRedirector()
+  redirector.start()
+  stdoutRedirector = redirector
 }
 
 @_cdecl("register_plugin")

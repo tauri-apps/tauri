@@ -120,21 +120,21 @@ impl NsisPlugin {
 const NSIS_PLUGINS: &[NsisPlugin] = &[NsisPlugin {
   name: "nsis_tauri_utils",
   filename: "nsis_tauri_utils.dll",
-  version: "0.6.1",
-  url: "https://github.com/tauri-apps/nsis-tauri-utils/releases/download/nsis_tauri_utils-v0.6.1/nsis_tauri_utils.zip",
-  sha256: "83AEDE92017AC290A7F2BD606B01950CAB2C0E88093D5F2DC9D2AE83BD94DB96",
+  version: "0.6.2",
+  url: "https://github.com/tauri-apps/nsis-tauri-utils/releases/download/nsis_tauri_utils-v0.6.2/nsis_tauri_utils.zip",
+  sha256: "527425FA704DF1633B19D4D2A60A73B85B08EF9B1A600A275DB3A254D90FC318",
   dll_sha256: &[
     (
       "x86-unicode",
-      "FC918620B9B0CF5166BF2D341E961C60A10B27161F668225E6BFF41E5371A8B9",
+      "E471B9C9F4D4C08953EFFB73CFAFF3BB48F6082420F6050C125E501B3FE364A6",
     ),
     (
       "x86-ansi",
-      "F4987CF181A1B52DCDCE0FC0CE5E1674BEE9B6D10BDA9BFD69E136B36D517014",
+      "359149345904E77E2C633B1F3F86EBF680E1FA88B932E93FE1B0610CF89C661E",
     ),
     (
       "amd64-unicode",
-      "5DC24F5CEB783D7E90BFBE62548CFBB059B1CB9AD7618CBDBFA28FA5D3B992D6",
+      "7EAD598CCCB47270883D092F1451CB8ADD135CC180ED5B9E266596764DAC331A",
     ),
   ],
 }];

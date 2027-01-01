@@ -93,7 +93,9 @@ pub struct InitOptions {
 #[derive(Subcommand)]
 enum Commands {
   Init(InitOptions),
+  #[clap(arg(crate::env_file::arg()))]
   Dev(dev::Options),
+  #[clap(arg(crate::env_file::arg()))]
   Build(build::Options),
   Run(run::Options),
   #[clap(hide(true))]

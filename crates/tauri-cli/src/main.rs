@@ -39,5 +39,18 @@ fn main() {
     }
   };
 
-  tauri_cli::run(args, bin_name)
+  let args = args.collect::<Vec<_>>();
+  let env = tauri_cli::env_file_vars(&args).unwrap_or_else(|err| {
+    eprintln!("{err}");
+    exit(1);
+  });
+  let env_prepared = env.is_some();
+  for (key, value) in env.into_iter().flatten() {
+    // SAFETY: this is the single-threaded binary entry point, before starting the CLI.
+    unsafe { std::env::set_var(key, value) };
+  }
+  if let Err(e) = tauri_cli::try_run_inner(args, bin_name, env_prepared) {
+    log::error!("{e}");
+    exit(1);
+  }
 }

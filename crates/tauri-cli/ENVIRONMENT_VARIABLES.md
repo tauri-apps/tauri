@@ -2,6 +2,20 @@
 
 This is a documentation of all environment variables used by tauri core crates and tauri CLI.
 
+### Loading environment files
+
+Use `--env-file <PATH>` with `dev`, `build`, `bundle`, `android dev`, `android build`, `ios dev` or `ios build`. Paths are relative to the directory where you run the command. The CLI never loads a `.env` file automatically.
+
+```sh
+cargo tauri build --env-file .env.build --env-file .env.local
+```
+
+Later assignments override earlier ones, including across files. Existing environment variables take precedence even when empty. For example, an explicit `--port` overrides `TAURI_CLI_PORT`.
+
+Use one `KEY=value` per line, optionally prefixed by `export`. Blank lines and comments starting with `#` are ignored. Quote values to preserve whitespace or span lines. Double quotes support `\n`, `\r`, `\t`, `\"` and `\\`. Single quotes preserve text literally. The CLI does not expand shell variables or run commands in values.
+
+Only load files you trust. Build hooks and child processes inherit these variables. Keep files containing credentials out of version control.
+
 ### Tauri CLI
 
 These environment variables are inputs to the CLI which may have an equivalent CLI flag.

@@ -500,11 +500,7 @@ class Window {
     handler: EventCallback<T>
   ): Promise<UnlistenFn> {
     if (this._handleTauriEvent(event, handler)) {
-      return () => {
-        // eslint-disable-next-line security/detect-object-injection
-        const listeners = this.listeners[event]
-        listeners.splice(listeners.indexOf(handler), 1)
-      }
+      return () => this._removeTauriEvent(event, handler)
     }
     return listen(event, handler, {
       target: { kind: 'Window', label: this.label }
@@ -537,11 +533,22 @@ class Window {
     event: EventName,
     handler: EventCallback<T>
   ): Promise<UnlistenFn> {
-    if (this._handleTauriEvent(event, handler)) {
+    let active = true
+    const onceHandler: EventCallback<T> = (eventData) => {
+      if (!active) {
+        return
+      }
+      active = false
+      this._removeTauriEvent(event, onceHandler)
+      handler(eventData)
+    }
+    if (this._handleTauriEvent(event, onceHandler)) {
       return () => {
-        // eslint-disable-next-line security/detect-object-injection
-        const listeners = this.listeners[event]
-        listeners.splice(listeners.indexOf(handler), 1)
+        if (!active) {
+          return
+        }
+        active = false
+        this._removeTauriEvent(event, onceHandler)
       }
     }
     return once(event, handler, {
@@ -563,7 +570,7 @@ class Window {
   async emit<T>(event: string, payload?: T): Promise<void> {
     if (localTauriEvents.includes(event)) {
       // eslint-disable-next-line
-      for (const handler of this.listeners[event] || []) {
+      for (const handler of [...(this.listeners[event] || [])]) {
         handler({
           event,
           id: -1,
@@ -594,7 +601,7 @@ class Window {
   ): Promise<void> {
     if (localTauriEvents.includes(event)) {
       // eslint-disable-next-line security/detect-object-injection
-      for (const handler of this.listeners[event] || []) {
+      for (const handler of [...(this.listeners[event] || [])]) {
         handler({
           event,
           id: -1,
@@ -619,6 +626,19 @@ class Window {
       return true
     }
     return false
+  }
+
+  /** @ignore */
+  _removeTauriEvent<T>(event: string, handler: EventCallback<T>): void {
+    // eslint-disable-next-line security/detect-object-injection
+    const listeners = this.listeners[event]
+    if (!listeners) {
+      return
+    }
+    const index = listeners.indexOf(handler)
+    if (index !== -1) {
+      listeners.splice(index, 1)
+    }
   }
 
   // Getters

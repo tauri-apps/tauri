@@ -30,7 +30,7 @@ tauri-utils = { workspace = true, features = ["build-2", "resources"] }
 cargo_toml = "1.0"
 serde_json = "1"
 json-patch = "6"
-walkdir = "2"
+walkdir = "3"
 tauri-winres = "0.3.7"
 semver = "1"
 dirs = "7"

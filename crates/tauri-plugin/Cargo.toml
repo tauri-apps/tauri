@@ -36,7 +36,7 @@ glob = { version = "0.3", optional = true }
 schemars = { version = "0.8.22", features = [
   "preserve_order",
 ], optional = true }
-walkdir = { version = "2", optional = true }
+walkdir = { version = "3", optional = true }
 
 [target."cfg(target_os = \"macos\")".dependencies]
 plist = { version = "1", optional = true }

@@ -150,8 +150,13 @@ const NSIS_SHA1: &str = "DB14F8AF2EA346B786C6AE19343F61AAF5E09B8E";
 #[cfg(target_os = "windows")]
 const NSIS_EXE_SHA1: &str = "6D45D4E8CCF18FE1FDAC9164058F356102A2ECF2";
 
-const NSIS_BUILTIN_PLUGIN_FILES: &[&str] =
-  &["NSISdl.dll", "StartMenu.dll", "System.dll", "nsDialogs.dll"];
+const NSIS_BUILTIN_PLUGIN_FILES: &[&str] = &[
+  "NSISdl.dll",
+  "StartMenu.dll",
+  "System.dll",
+  "nsDialogs.dll",
+  "LangDLL.dll",
+];
 
 /// Files included by `installer.nsi`, copied next to it as-is,
 /// preserving the directory structure.

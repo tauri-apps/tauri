@@ -4,7 +4,7 @@
 
 use super::{
   MobileTarget, configure_cargo, delete_codegen_vars, device_prompt, ensure_init, env, get_app,
-  get_config, grant_local_network_permission, inject_resources, open_and_wait,
+  get_config, grant_local_network_permission, inject_resources, manifest, open_and_wait,
   sync_debug_application_id_suffix,
 };
 use crate::{
@@ -340,6 +340,7 @@ fn run_dev(
       let _handle = write_options(MobileTarget::Android, dirs.tauri, cli_options)?;
 
       inject_resources(config, tauri_config)?;
+      manifest::prepare(config)?;
 
       if open {
         open_and_wait(config, &env)

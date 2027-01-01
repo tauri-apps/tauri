@@ -175,6 +175,7 @@ fn exec(
         wrapper,
         skip_targets_install,
       )?;
+      super::android::manifest::prepare(&config)?;
       app
     }
     #[cfg(target_os = "macos")]

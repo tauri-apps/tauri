@@ -4,7 +4,8 @@
 
 use super::{
   MobileTarget, OptionsHandle, configure_cargo, delete_codegen_vars, ensure_init, env, get_app,
-  get_config, inject_resources, log_finished, open_and_wait, sync_debug_application_id_suffix,
+  get_config, inject_resources, log_finished, manifest, open_and_wait,
+  sync_debug_application_id_suffix,
 };
 use crate::{
   ConfigValue, Error, Result,
@@ -280,6 +281,10 @@ fn run_build(
   let handle = write_options(MobileTarget::Android, tauri_dir, cli_options)?;
 
   inject_resources(config, tauri_config)?;
+
+  if options.apk || options.aab || options.open {
+    manifest::prepare(config)?;
+  }
 
   let apk_outputs = if options.apk {
     apk::build(

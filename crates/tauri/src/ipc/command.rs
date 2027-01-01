@@ -295,7 +295,7 @@ pub mod private {
     pub async fn future<T, F>(self, value: F) -> Result<InvokeResponseBody, InvokeError>
     where
       T: IpcResponse,
-      F: Future<Output = T> + Send + 'static,
+      F: Future<Output = T> + Send,
     {
       Ok(value.await.body()?)
     }
@@ -328,5 +328,93 @@ pub mod private {
       let response = value.await.map_err(Into::into)?;
       Ok(response.body()?)
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use crate::{
+    Manager, State,
+    ipc::{CallbackFn, InvokeBody},
+    test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets},
+    webview::InvokeRequest,
+  };
+  use serde_json::{Value, json};
+
+  struct Greeting(String);
+
+  #[crate::command(root = "crate")]
+  async fn async_state(greeting: State<'_, Greeting>) -> usize {
+    tokio::task::yield_now().await;
+    greeting.0.len()
+  }
+
+  #[crate::command(root = "crate")]
+  async fn async_state_no_return_type(greeting: State<'_, Greeting>) {
+    tokio::task::yield_now().await;
+    assert_eq!(greeting.0, "Hello");
+  }
+
+  #[crate::command(root = "crate")]
+  async fn async_state_result(greeting: State<'_, Greeting>) -> Result<usize, String> {
+    tokio::task::yield_now().await;
+    Err(greeting.0.clone())
+  }
+
+  #[crate::command(root = "crate")]
+  async fn async_borrowed_response<'a>(
+    greeting: State<'a, Greeting>,
+    name: &'a str,
+  ) -> [&'a str; 2] {
+    tokio::task::yield_now().await;
+    [&greeting.inner().0, name]
+  }
+
+  #[test]
+  fn async_commands_with_borrowed_arguments() {
+    let app = mock_builder()
+      .invoke_handler(crate::generate_handler![
+        async_state,
+        async_state_no_return_type,
+        async_state_result,
+        async_borrowed_response
+      ])
+      .build(mock_context(noop_assets()))
+      .unwrap();
+    app.manage(Greeting("Hello".into()));
+    let webview =
+      crate::WebviewWindowBuilder::<MockRuntime, _>::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+
+    let invoke = |cmd: &str| {
+      get_ipc_response(
+        &webview,
+        InvokeRequest {
+          cmd: cmd.into(),
+          callback: CallbackFn(0),
+          error: CallbackFn(1),
+          url: if cfg!(any(windows, target_os = "android")) {
+            "http://tauri.localhost"
+          } else {
+            "tauri://localhost"
+          }
+          .parse()
+          .unwrap(),
+          body: InvokeBody::Json(json!({ "name": "Tauri" })),
+          headers: Default::default(),
+          invoke_key: INVOKE_KEY.to_string(),
+        },
+      )
+      .map(|response| response.deserialize::<Value>().unwrap())
+    };
+
+    assert_eq!(invoke("async_state"), Ok(json!(5)));
+    assert_eq!(invoke("async_state_no_return_type"), Ok(Value::Null));
+    assert_eq!(invoke("async_state_result"), Err(json!("Hello")));
+    assert_eq!(
+      invoke("async_borrowed_response"),
+      Ok(json!(["Hello", "Tauri"]))
+    );
   }
 }

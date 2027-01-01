@@ -2757,7 +2757,34 @@ tauri::Builder::default()
       #[cfg(feature = "tray-icon")]
       {
         let proxy = runtime.create_proxy();
+        #[cfg(any(
+          target_os = "linux",
+          target_os = "dragonfly",
+          target_os = "freebsd",
+          target_os = "netbsd",
+          target_os = "openbsd"
+        ))]
+        let runtime_handle = runtime.handle();
         tray_icon::TrayIconEvent::set_event_handler(Some(move |e: tray_icon::TrayIconEvent| {
+          // Hand the click's XDG activation token to GDK before the click reaches the app,
+          // so a window the app shows or focuses in response may come to the front on Wayland.
+          // Both go through the same event loop proxy, so the token is set first.
+          #[cfg(any(
+            target_os = "linux",
+            target_os = "dragonfly",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd"
+          ))]
+          if let tray_icon::TrayIconEvent::Click {
+            activation_token: Some(token),
+            ..
+          } = &e
+          {
+            let token = token.clone();
+            let _ = runtime_handle
+              .run_on_main_thread(move || crate::tray::set_wayland_activation_token(&token));
+          }
           let _ = proxy.send_event(EventLoopMessage::TrayIconEvent(e.into()));
         }));
       }

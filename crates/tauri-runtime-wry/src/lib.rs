@@ -129,11 +129,11 @@ use std::{
     hash_map::Entry::{Occupied, Vacant},
   },
   fmt,
-  ops::Deref,
+  ops::{Deref, DerefMut},
   path::PathBuf,
   rc::Rc,
   sync::{
-    Arc, Mutex, Weak,
+    Arc, Mutex, MutexGuard, Weak,
     atomic::{AtomicBool, AtomicU32, Ordering},
     mpsc::{Sender, channel},
   },
@@ -174,7 +174,125 @@ pub struct WebContext {
   pub registered_custom_protocols: HashSet<String>,
 }
 
-pub type WebContextStore = Arc<Mutex<HashMap<Option<PathBuf>, WebContext>>>;
+type WebContextMap = HashMap<Option<PathBuf>, WebContext>;
+type WebContextStorePtr = *const Mutex<WebContextMap>;
+pub type WebContextStore = Arc<Mutex<WebContextMap>>;
+
+struct PendingWebContextCleanup {
+  context_store: WebContextStore,
+  context_key: Option<PathBuf>,
+  label: String,
+}
+
+thread_local! {
+  static HELD_WEB_CONTEXT_STORE: Cell<Option<WebContextStorePtr>> = const { Cell::new(None) };
+  static PENDING_WEB_CONTEXT_CLEANUPS: RefCell<Vec<PendingWebContextCleanup>> =
+    const { RefCell::new(Vec::new()) };
+}
+
+struct WebContextStoreGuard<'a> {
+  guard: Option<MutexGuard<'a, WebContextMap>>,
+  previous_held: Option<WebContextStorePtr>,
+}
+
+impl<'a> WebContextStoreGuard<'a> {
+  fn lock(store: &'a WebContextStore) -> Self {
+    let guard = store.lock().expect("poisoned WebContext store");
+    let previous_held = HELD_WEB_CONTEXT_STORE.with(|held| held.replace(Some(Arc::as_ptr(store))));
+    Self {
+      guard: Some(guard),
+      previous_held,
+    }
+  }
+}
+
+impl Deref for WebContextStoreGuard<'_> {
+  type Target = HashMap<Option<PathBuf>, WebContext>;
+
+  fn deref(&self) -> &Self::Target {
+    self.guard.as_ref().unwrap()
+  }
+}
+
+impl DerefMut for WebContextStoreGuard<'_> {
+  fn deref_mut(&mut self) -> &mut Self::Target {
+    self.guard.as_mut().unwrap()
+  }
+}
+
+impl Drop for WebContextStoreGuard<'_> {
+  fn drop(&mut self) {
+    // Release the mutex before clearing thread-local state and draining deferred cleanups.
+    self.guard.take();
+    HELD_WEB_CONTEXT_STORE.with(|held| held.set(self.previous_held));
+    if self.previous_held.is_none() {
+      drain_pending_web_context_cleanups();
+    }
+  }
+}
+
+fn remove_webview_from_web_context(
+  context_store: &mut HashMap<Option<PathBuf>, WebContext>,
+  context_key: &Option<PathBuf>,
+  label: &str,
+) {
+  if let Some(web_context) = context_store.get_mut(context_key) {
+    web_context.referenced_by_webviews.remove(label);
+
+    // https://github.com/tauri-apps/tauri/issues/14626
+    // Because WebKit does not close its network process even when no webviews are running,
+    // we need to ensure to re-use the existing process on Linux by keeping the WebContext
+    // alive for the lifetime of the app.
+    // WebKit on macOS handles this itself.
+    #[cfg(not(any(
+      target_os = "linux",
+      target_os = "dragonfly",
+      target_os = "freebsd",
+      target_os = "netbsd",
+      target_os = "openbsd"
+    )))]
+    if web_context.referenced_by_webviews.is_empty() {
+      context_store.remove(context_key);
+    }
+  }
+}
+
+fn cleanup_webview_context(
+  context_store: &WebContextStore,
+  context_key: &Option<PathBuf>,
+  label: &str,
+) {
+  // On Windows, `create_webview` holds the `WebContextStore` lock while WebView2 pumps
+  // messages on the main thread. If a window/webview close runs inside that nested pump,
+  // `WebviewWrapperInner::drop` executes on the same thread and re-locking would deadlock.
+  // Defer the cleanup until `WebContextStoreGuard` releases the lock.
+  let store_ptr = Arc::as_ptr(context_store);
+  let held_by_current_thread = HELD_WEB_CONTEXT_STORE.with(|held| held.get() == Some(store_ptr));
+
+  if held_by_current_thread {
+    PENDING_WEB_CONTEXT_CLEANUPS.with(|pending| {
+      pending.borrow_mut().push(PendingWebContextCleanup {
+        context_store: context_store.clone(),
+        context_key: context_key.clone(),
+        label: label.to_string(),
+      });
+    });
+    return;
+  }
+
+  let mut store = context_store.lock().unwrap();
+  remove_webview_from_web_context(&mut store, context_key, label);
+}
+
+fn drain_pending_web_context_cleanups() {
+  let cleanups =
+    PENDING_WEB_CONTEXT_CLEANUPS.with(|pending| std::mem::take(&mut *pending.borrow_mut()));
+  for cleanup in cleanups {
+    if let Ok(mut store) = cleanup.context_store.lock() {
+      remove_webview_from_web_context(&mut store, &cleanup.context_key, &cleanup.label);
+    }
+  }
+}
 // window
 pub type WindowEventHandler = Box<dyn Fn(&WindowEvent) + Send>;
 pub type WindowEventListeners = Arc<Mutex<HashMap<WindowEventId, WindowEventHandler>>>;
@@ -2593,27 +2711,7 @@ impl Deref for WebviewWrapper {
 
 impl Drop for WebviewWrapperInner {
   fn drop(&mut self) {
-    let mut context_store = self.context_store.lock().unwrap();
-
-    if let Some(web_context) = context_store.get_mut(&self.context_key) {
-      web_context.referenced_by_webviews.remove(&self.label);
-
-      // https://github.com/tauri-apps/tauri/issues/14626
-      // Because WebKit does not close its network process even when no webviews are running,
-      // we need to ensure to re-use the existing process on Linux by keeping the WebContext
-      // alive for the lifetime of the app.
-      // WebKit on macOS handles this itself.
-      #[cfg(not(any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd"
-      )))]
-      if web_context.referenced_by_webviews.is_empty() {
-        context_store.remove(&self.context_key);
-      }
-    }
+    cleanup_webview_context(&self.context_store, &self.context_key, &self.label);
   }
 }
 
@@ -4518,11 +4616,7 @@ You may have it installed on another user account, but it is not available for t
     ..
   } = pending;
 
-  let mut web_context = context
-    .main_thread
-    .web_context
-    .lock()
-    .expect("poisoned WebContext store");
+  let mut web_context = WebContextStoreGuard::lock(&context.main_thread.web_context);
   let is_first_context = web_context.is_empty();
   // the context must be stored on the HashMap because it must outlive the WebView on macOS
   let automation_enabled = std::env::var("TAURI_WEBVIEW_AUTOMATION").as_deref() == Ok("true");
@@ -5264,5 +5358,144 @@ fn add_focus_change_listeners<T: UserEvent>(
     log::error!(
       "Failed to attach WebView2 `add_LostFocus` handler, `WindowEvent::Focused` will not be sent: {error}"
     );
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn insert_context(store: &WebContextStore, key: Option<PathBuf>, labels: &[&str]) {
+    let mut map = store.lock().unwrap();
+    map.insert(
+      key.clone(),
+      WebContext {
+        inner: WryWebContext::new(key),
+        referenced_by_webviews: labels.iter().map(|s| (*s).to_string()).collect(),
+        registered_custom_protocols: HashSet::new(),
+      },
+    );
+  }
+
+  #[test]
+  fn cleanup_webview_context_immediate_when_unlocked() {
+    let store = WebContextStore::default();
+    let key = None;
+    insert_context(&store, key.clone(), &["main", "secondary"]);
+
+    cleanup_webview_context(&store, &key, "secondary");
+    {
+      let map = store.lock().unwrap();
+      let ctx = map
+        .get(&key)
+        .expect("context should remain while referenced");
+      assert!(ctx.referenced_by_webviews.contains("main"));
+      assert!(!ctx.referenced_by_webviews.contains("secondary"));
+    }
+
+    cleanup_webview_context(&store, &key, "main");
+    let map = store.lock().unwrap();
+    #[cfg(not(any(
+      target_os = "linux",
+      target_os = "dragonfly",
+      target_os = "freebsd",
+      target_os = "netbsd",
+      target_os = "openbsd"
+    )))]
+    assert!(!map.contains_key(&key));
+    #[cfg(any(
+      target_os = "linux",
+      target_os = "dragonfly",
+      target_os = "freebsd",
+      target_os = "netbsd",
+      target_os = "openbsd"
+    ))]
+    assert!(map.get(&key).unwrap().referenced_by_webviews.is_empty());
+  }
+
+  #[test]
+  fn cleanup_webview_context_defers_while_store_held_on_same_thread() {
+    let store = WebContextStore::default();
+    let key = None;
+    insert_context(&store, key.clone(), &["closing", "creating"]);
+
+    {
+      let guard = WebContextStoreGuard::lock(&store);
+      // Simulates `WebviewWrapperInner::drop` running inside WebView2's message pump
+      // on the same thread that holds the `WebContextStore` lock.
+      cleanup_webview_context(&store, &key, "closing");
+
+      // Still present while the guard is held because cleanup was deferred.
+      assert!(
+        guard
+          .get(&key)
+          .unwrap()
+          .referenced_by_webviews
+          .contains("closing")
+      );
+    }
+
+    // Drained automatically once `WebContextStoreGuard` drops.
+    let map = store.lock().unwrap();
+    let ctx = map
+      .get(&key)
+      .expect("context should remain for creating webview");
+    assert!(!ctx.referenced_by_webviews.contains("closing"));
+    assert!(ctx.referenced_by_webviews.contains("creating"));
+  }
+
+  #[test]
+  fn cleanup_webview_context_drains_multiple_deferred_cleanups_across_keys() {
+    let store = WebContextStore::default();
+    let key_a = Some(PathBuf::from("profile-a"));
+    let key_b = Some(PathBuf::from("profile-b"));
+    insert_context(&store, key_a.clone(), &["win-a"]);
+    insert_context(&store, key_b.clone(), &["win-b1", "win-b2"]);
+
+    {
+      let _guard = WebContextStoreGuard::lock(&store);
+      cleanup_webview_context(&store, &key_a, "win-a");
+      cleanup_webview_context(&store, &key_b, "win-b1");
+    }
+
+    let map = store.lock().unwrap();
+    #[cfg(not(any(
+      target_os = "linux",
+      target_os = "dragonfly",
+      target_os = "freebsd",
+      target_os = "netbsd",
+      target_os = "openbsd"
+    )))]
+    assert!(!map.contains_key(&key_a));
+    let ctx_b = map
+      .get(&key_b)
+      .expect("profile-b still referenced by win-b2");
+    assert!(!ctx_b.referenced_by_webviews.contains("win-b1"));
+    assert!(ctx_b.referenced_by_webviews.contains("win-b2"));
+  }
+
+  #[test]
+  fn cleanup_webview_context_drains_on_early_return_error() {
+    let store = WebContextStore::default();
+    let key = None;
+    insert_context(&store, key.clone(), &["old"]);
+
+    let simulated_create = || -> std::result::Result<(), &'static str> {
+      let _guard = WebContextStoreGuard::lock(&store);
+      cleanup_webview_context(&store, &key, "old");
+      Err("simulated build failure")
+    };
+
+    assert!(simulated_create().is_err());
+
+    let map = store.lock().unwrap();
+    #[cfg(not(any(
+      target_os = "linux",
+      target_os = "dragonfly",
+      target_os = "freebsd",
+      target_os = "netbsd",
+      target_os = "openbsd"
+    )))]
+    assert!(!map.contains_key(&key));
   }
 }

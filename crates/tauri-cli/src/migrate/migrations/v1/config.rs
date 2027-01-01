@@ -121,6 +121,18 @@ fn migrate_config(config: &mut Value) -> Result<MigratedConfig> {
         for window in windows {
           if let Some(window) = window.as_object_mut() {
             window.insert("useHttpsScheme".to_string(), (!dangerous_use_http).into());
+
+            if let Some((file_drop_enabled, key)) = window
+              .remove("fileDropEnabled")
+              .map(|v| (v, "dragDropEnabled"))
+              .or_else(|| {
+                window
+                  .remove("file-drop-enabled")
+                  .map(|v| (v, "drag-drop-enabled"))
+              })
+            {
+              window.insert(key.into(), file_drop_enabled);
+            }
           }
         }
       }
@@ -283,7 +295,10 @@ fn process_bundle(config: &mut Map<String, Value>, migrated: &MigratedConfig) {
           .map(|l| l.insert("appimage".into(), appimage));
       }
 
-      if let Some(rpm) = bundle_config.remove("rpm") {
+      if let Some(mut rpm) = bundle_config.remove("rpm") {
+        if let Some(license) = rpm.as_object_mut().and_then(|rpm| rpm.remove("license")) {
+          bundle_config.insert("license".into(), license);
+        }
         bundle_config
           .entry("linux")
           .or_insert_with(|| Value::Object(Default::default()))
@@ -312,10 +327,16 @@ fn process_bundle(config: &mut Map<String, Value>, migrated: &MigratedConfig) {
       // Windows
       if let Some(windows) = bundle_config.get_mut("windows") {
         if let Some(windows) = windows.as_object_mut() {
+          let mut skip_webview_install = false;
           if let Some(wix) = windows.get_mut("wix").and_then(|v| v.as_object_mut()) {
             if let Some(license_path) = wix.remove("license") {
               license_file = Some(license_path);
             }
+            skip_webview_install = wix
+              .remove("skipWebviewInstall")
+              .or_else(|| wix.remove("skip-webview-install"))
+              .and_then(|v| v.as_bool())
+              .unwrap_or_default();
           }
           if let Some(nsis) = windows.get_mut("nsis").and_then(|v| v.as_object_mut()) {
             if let Some(license_path) = nsis.remove("license") {
@@ -341,6 +362,16 @@ fn process_bundle(config: &mut Map<String, Value>, migrated: &MigratedConfig) {
                 }),
               );
             }
+          }
+
+          if skip_webview_install
+            && !windows.contains_key("webviewInstallMode")
+            && !windows.contains_key("webview-install-mode")
+          {
+            windows.insert(
+              "webviewInstallMode".into(),
+              serde_json::json!({ "type": "skip" }),
+            );
           }
         }
       }
@@ -788,9 +819,13 @@ mod test {
           "macOS": {
             "license": "license-file.txt"
           },
+          "rpm": {
+            "license": "MIT"
+          },
           "windows": {
             "wix": {
-              "license": "license-file.txt"
+              "license": "license-file.txt",
+              "skipWebviewInstall": true
             },
             "nsis": {
               "license": "license-file.txt"
@@ -852,7 +887,7 @@ mod test {
         "security": {
           "csp": "default-src 'self' tauri:"
         },
-        "windows": [{}]
+        "windows": [{ "fileDropEnabled": false }, { "file-drop-enabled": false }]
       }
     });
 
@@ -935,6 +970,18 @@ mod test {
       original["tauri"]["bundle"]["appimage"]
     );
 
+    // rpm license
+    assert_eq!(
+      migrated["bundle"]["license"],
+      original["tauri"]["bundle"]["rpm"]["license"]
+    );
+
+    // wix skipWebviewInstall
+    assert_eq!(
+      migrated["bundle"]["windows"]["webviewInstallMode"]["type"],
+      "skip"
+    );
+
     // app information
     assert_eq!(migrated["productName"], original["package"]["productName"]);
     assert_eq!(
@@ -959,6 +1006,10 @@ mod test {
     );
 
     assert_eq!(migrated["app"]["windows"][0]["useHttpsScheme"], true);
+
+    // fileDropEnabled
+    assert_eq!(migrated["app"]["windows"][0]["dragDropEnabled"], false);
+    assert_eq!(migrated["app"]["windows"][1]["drag-drop-enabled"], false);
   }
 
   #[test]

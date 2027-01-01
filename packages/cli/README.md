@@ -40,6 +40,7 @@ $ npm add -D @tauri-apps/cli
 ## Semver
 
 **tauri** is following [Semantic Versioning 2.0](https://semver.org/).
+For the CLI, this applies to the command line usage only: the CLI's Rust APIs (the `tauri-cli` crate behind `cargo-tauri`, and the napi bindings behind `@tauri-apps/cli`) do not follow semver, though breaking changes to them are limited to minor releases where possible.
 
 ## Licenses
 

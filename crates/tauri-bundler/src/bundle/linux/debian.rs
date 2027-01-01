@@ -64,7 +64,7 @@ pub fn bundle_project(settings: &Settings) -> crate::Result<Vec<PathBuf>> {
   };
   let package_base_name = format!(
     "{}_{}_{}",
-    settings.product_name(),
+    heck::AsKebabCase(settings.product_name()),
     settings.version_string(),
     arch
   );

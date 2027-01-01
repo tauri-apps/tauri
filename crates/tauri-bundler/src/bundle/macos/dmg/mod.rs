@@ -3,7 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-License-Identifier: MIT
 
-use super::{app, icon::create_icns_file};
+use super::{
+  app,
+  icon::{create_dmg_volume_icon, create_icns_file},
+};
 use crate::{
   PackageType, Settings,
   bundle::{Bundle, settings::Arch},
@@ -14,9 +17,13 @@ use crate::{
 use std::{
   env,
   fs::{self, write},
-  path::PathBuf,
+  path::{Path, PathBuf},
   process::{Command, Stdio},
 };
+
+/// The icon macOS shows for mounted disk images.
+const DISK_ICON_PATH: &str =
+  "/System/Library/Extensions/IOStorageFamily.kext/Contents/Resources/Removable.icns";
 
 pub struct Bundled {
   pub dmg: Vec<PathBuf>,
@@ -165,8 +172,13 @@ pub fn bundle_project(settings: &Settings, bundles: &[Bundle]) -> crate::Result<
 
   let icns_icon_path = create_icns_file(&output_path, settings)?;
   if let Some(icon) = &icns_icon_path {
+    let volume_icon = create_dmg_volume_icon(&output_path, icon, Path::new(DISK_ICON_PATH))
+      .unwrap_or_else(|e| {
+        log::warn!("Failed to create the DMG volume icon, using the app icon instead: {e}");
+        icon.clone()
+      });
     bundle_dmg_cmd.arg("--volicon");
-    bundle_dmg_cmd.arg(icon);
+    bundle_dmg_cmd.arg(volume_icon);
   }
 
   let license_path = if let Some(license_path) = settings.license_file() {

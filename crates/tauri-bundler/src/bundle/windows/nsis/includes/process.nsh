@@ -1,4 +1,9 @@
-; Check for running instances of the installed executable by full path.
+; Checks whether the app is running or not and prompts to kill it.
+
+; We find and only shutdown the app processes
+; instead of registering the exe path to the Restart Manager,
+; because anti-virus and telemetry software can be holding on a handle of that file
+; without blocking us from writing to it, see <https://github.com/tauri-apps/tauri/issues/16809>
 
 Var AppProcessStatus
 Var AppRunningMessage

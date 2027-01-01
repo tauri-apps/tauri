@@ -314,11 +314,242 @@ pub fn get_ipc_response<W: AsRef<Webview<MockRuntime>>>(
   }
 }
 
+/// An error dispatching a URI scheme request through [MockRuntime].
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum UriSchemeRequestError {
+  /// The request URI has no scheme.
+  #[error("the request URI has no scheme")]
+  MissingScheme,
+  /// The requested scheme is absent from the webview's protocol handlers.
+  #[error("URI scheme {0:?} is not registered on this webview")]
+  UnregisteredScheme(String),
+  /// The mock webview or its runtime has closed.
+  #[error("the mock webview has closed")]
+  WebviewClosed,
+  /// The handler dropped its responder without sending a response.
+  #[error("the URI scheme responder was dropped without sending a response")]
+  ResponderDropped,
+}
+
+/// Dispatches a URI scheme request to a mock webview and awaits its response.
+///
+/// Use an absolute URI with the registered scheme, such as `probe://localhost/example`.
+/// The mock passes the request directly to the handler prepared for this webview.
+/// Use the registered scheme on every platform.
+///
+/// A handler may move its responder into another task or thread. This future waits until
+/// the responder sends a response or is dropped. Any HTTP status is returned as part of
+/// the response.
+///
+/// # Examples
+///
+/// ```rust
+/// use tauri::{
+///   http::{Request, Response, StatusCode},
+///   test::{get_uri_scheme_response, mock_builder, mock_context, noop_assets},
+///   WebviewWindowBuilder,
+/// };
+///
+/// # tauri::async_runtime::block_on(async {
+/// let app = mock_builder()
+///   .register_asynchronous_uri_scheme_protocol("probe", |_, _, responder| {
+///     tauri::async_runtime::spawn(async move {
+///       responder.respond(Response::new(&b"response"[..]));
+///     });
+///   })
+///   .build(mock_context(noop_assets()))
+///   .unwrap();
+/// let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
+///   .build()
+///   .unwrap();
+/// let request = Request::get("probe://localhost/example")
+///   .body(Vec::new())
+///   .unwrap();
+/// let response = get_uri_scheme_response(webview.as_ref(), request).await.unwrap();
+/// assert_eq!(response.status(), StatusCode::OK);
+/// assert_eq!(response.body().as_ref(), b"response");
+/// # });
+/// ```
+pub async fn get_uri_scheme_response(
+  webview: &Webview<MockRuntime>,
+  request: http::Request<Vec<u8>>,
+) -> Result<http::Response<Cow<'static, [u8]>>, UriSchemeRequestError> {
+  let (tx, rx) = tokio::sync::oneshot::channel();
+  webview.webview.dispatcher.dispatch_uri_scheme_request(
+    webview.label(),
+    request,
+    Box::new(move |response| {
+      let _ = tx.send(response);
+    }),
+  )?;
+  rx.await
+    .map_err(|_| UriSchemeRequestError::ResponderDropped)
+}
+
 #[cfg(test)]
 mod tests {
   use std::time::Duration;
 
-  use super::mock_app;
+  use super::{
+    UriSchemeRequestError, get_uri_scheme_response, mock_app, mock_builder, mock_context,
+    noop_assets,
+  };
+  use crate::{
+    Manager, WebviewUrl, WebviewWindowBuilder,
+    http::{Method, Request, Response, StatusCode},
+  };
+
+  #[tokio::test]
+  async fn uri_scheme_request_awaits_registered_handler() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let app = mock_builder()
+      .manage(AtomicUsize::new(0))
+      .register_asynchronous_uri_scheme_protocol("probe", |context, request, responder| {
+        assert_eq!(context.webview_label(), "protocol-probe");
+        context
+          .app_handle()
+          .state::<AtomicUsize>()
+          .fetch_add(1, Ordering::SeqCst);
+        assert_eq!(request.method(), Method::POST);
+        assert_eq!(request.uri(), "probe://localhost/example?mode=test");
+        assert_eq!(request.headers()["x-probe"], "request");
+
+        tokio::spawn(async move {
+          let response = Response::builder()
+            .status(StatusCode::UNPROCESSABLE_ENTITY)
+            .header("x-probe", "response")
+            .body(request.into_body())
+            .unwrap();
+          responder.respond(response);
+        });
+      })
+      .build(mock_context(noop_assets()))
+      .unwrap();
+    let uri = "probe://localhost/example?mode=test";
+    let url = WebviewUrl::External(uri.parse().unwrap());
+    let webview = WebviewWindowBuilder::new(&app, "protocol-probe", url.clone())
+      .build()
+      .unwrap();
+    assert_eq!(app.state::<AtomicUsize>().load(Ordering::SeqCst), 0);
+
+    let request = Request::post(uri)
+      .header("x-probe", "request")
+      .body(vec![0, 42, 255])
+      .unwrap();
+    let response = get_uri_scheme_response(webview.as_ref(), request.clone())
+      .await
+      .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(response.headers()["x-probe"], "response");
+    assert_eq!(response.body().as_ref(), &[0, 42, 255]);
+    assert_eq!(app.state::<AtomicUsize>().load(Ordering::SeqCst), 1);
+
+    let app_without_protocol = mock_app();
+    let webview_without_protocol =
+      WebviewWindowBuilder::new(&app_without_protocol, "protocol-probe", url)
+        .build()
+        .unwrap();
+    assert!(matches!(
+      get_uri_scheme_response(webview_without_protocol.as_ref(), request).await,
+      Err(UriSchemeRequestError::UnregisteredScheme(scheme)) if scheme == "probe"
+    ));
+  }
+
+  #[tokio::test]
+  async fn uri_scheme_request_requires_scheme() {
+    let app = mock_app();
+    let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
+      .build()
+      .unwrap();
+    let request = Request::get("/example").body(Vec::new()).unwrap();
+    assert!(matches!(
+      get_uri_scheme_response(webview.as_ref(), request).await,
+      Err(UriSchemeRequestError::MissingScheme)
+    ));
+  }
+
+  #[tokio::test]
+  async fn uri_scheme_request_reports_dropped_responder() {
+    let app = mock_builder()
+      .register_asynchronous_uri_scheme_protocol("probe", |_, _, responder| {
+        tokio::spawn(async move { drop(responder) });
+      })
+      .build(mock_context(noop_assets()))
+      .unwrap();
+    let webview = WebviewWindowBuilder::new(&app, "main", Default::default())
+      .build()
+      .unwrap();
+    let request = Request::get("probe://localhost/example")
+      .body(Vec::new())
+      .unwrap();
+    assert!(matches!(
+      get_uri_scheme_response(webview.as_ref(), request).await,
+      Err(UriSchemeRequestError::ResponderDropped)
+    ));
+  }
+
+  #[cfg(desktop)]
+  #[tokio::test]
+  async fn uri_scheme_request_uses_the_target_webview() {
+    use crate::{LogicalPosition, LogicalSize, webview::WebviewBuilder, window::WindowBuilder};
+
+    let app = mock_builder()
+      .register_uri_scheme_protocol("probe", |context, _| {
+        Response::new(context.webview_label().as_bytes().to_vec())
+      })
+      .build(mock_context(noop_assets()))
+      .unwrap();
+    let window = WindowBuilder::new(&app, "parent").build().unwrap();
+    let child = window
+      .add_child(
+        WebviewBuilder::new("child", Default::default()),
+        LogicalPosition::new(0, 0),
+        LogicalSize::new(100, 100),
+      )
+      .unwrap();
+    let from_handle = WebviewWindowBuilder::new(app.handle(), "from-handle", Default::default())
+      .build()
+      .unwrap();
+    let from_window = WebviewWindowBuilder::new(&window, "from-window", Default::default())
+      .build()
+      .unwrap();
+    let request = Request::get("probe://localhost/example")
+      .body(Vec::new())
+      .unwrap();
+    for webview in [&child, from_handle.as_ref(), from_window.as_ref()] {
+      let response = get_uri_scheme_response(webview, request.clone())
+        .await
+        .unwrap();
+      assert_eq!(response.body().as_ref(), webview.label().as_bytes());
+    }
+
+    let new_parent = WindowBuilder::new(&app, "new-parent").build().unwrap();
+    child.reparent(&new_parent).unwrap();
+    window.destroy().unwrap();
+    let response = get_uri_scheme_response(&child, request.clone())
+      .await
+      .unwrap();
+    assert_eq!(response.body().as_ref(), b"child");
+
+    child.close().unwrap();
+    assert!(matches!(
+      get_uri_scheme_response(&child, request.clone()).await,
+      Err(UriSchemeRequestError::WebviewClosed)
+    ));
+    from_window.destroy().unwrap();
+    assert!(matches!(
+      get_uri_scheme_response(from_window.as_ref(), request.clone()).await,
+      Err(UriSchemeRequestError::WebviewClosed)
+    ));
+
+    drop(app);
+    assert!(matches!(
+      get_uri_scheme_response(from_handle.as_ref(), request).await,
+      Err(UriSchemeRequestError::WebviewClosed)
+    ));
+  }
 
   #[test]
   fn run_app() {

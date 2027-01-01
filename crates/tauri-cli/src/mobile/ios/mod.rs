@@ -765,9 +765,60 @@ fn synchronize_export_options(
   }
 }
 
+/// Ensures that if `UIApplicationSceneManifest` is present in an iOS `Info.plist`,
+/// `UISceneConfigurations` contains a non-empty `UIWindowSceneSessionRoleApplication` entry.
+///
+/// Starting with the iOS 27 SDK, UIKit's launch-time validator traps if `UIApplicationSceneManifest`
+/// is declared with an empty `UISceneConfigurations` dictionary. Injecting tao's default
+/// `TaoSceneDelegate` entry satisfies the static validator without forcing scene adoption on apps
+/// that have not declared `UIApplicationSceneManifest`.
+fn ensure_default_scene_configuration(info_plist: &mut plist::Value) {
+  let Some(scene_manifest) = info_plist
+    .as_dictionary_mut()
+    .and_then(|dict| dict.get_mut("UIApplicationSceneManifest"))
+    .and_then(|value| value.as_dictionary_mut())
+  else {
+    return;
+  };
+
+  if !scene_manifest.contains_key("UISceneConfigurations") {
+    scene_manifest.insert(
+      "UISceneConfigurations".into(),
+      plist::Value::Dictionary(plist::Dictionary::new()),
+    );
+  }
+
+  let Some(scene_configurations) = scene_manifest
+    .get_mut("UISceneConfigurations")
+    .and_then(|value| value.as_dictionary_mut())
+  else {
+    return;
+  };
+
+  let needs_default_application_role =
+    match scene_configurations.get("UIWindowSceneSessionRoleApplication") {
+      None => true,
+      Some(plist::Value::Array(entries)) => entries.is_empty(),
+      Some(_) => false,
+    };
+
+  if needs_default_application_role {
+    let mut default_scene = plist::Dictionary::new();
+    default_scene.insert(
+      "UISceneConfigurationName".into(),
+      "Default Configuration".into(),
+    );
+    default_scene.insert("UISceneDelegateClassName".into(), "TaoSceneDelegate".into());
+    scene_configurations.insert(
+      "UIWindowSceneSessionRoleApplication".into(),
+      plist::Value::Array(vec![plist::Value::Dictionary(default_scene)]),
+    );
+  }
+}
+
 #[cfg(test)]
 mod tests {
-  use super::{ProjectConfig, synchronize_export_options};
+  use super::{ProjectConfig, ensure_default_scene_configuration, synchronize_export_options};
   use crate::helpers::pbxproj;
 
   const IDENTIFIER: &str = "com.tauri.test";
@@ -945,5 +996,280 @@ mod tests {
     assert!(!export_options.contains_key("signingCertificate"));
     assert!(!export_options.contains_key("provisioningProfiles"));
     assert_eq!(string(&export_options, "teamID"), Some("Q93MBH6S2F"));
+  }
+
+  fn expected_default_application_scenes() -> plist::Value {
+    let mut default_scene = plist::Dictionary::new();
+    default_scene.insert(
+      "UISceneConfigurationName".into(),
+      "Default Configuration".into(),
+    );
+    default_scene.insert("UISceneDelegateClassName".into(), "TaoSceneDelegate".into());
+    plist::Value::Array(vec![plist::Value::Dictionary(default_scene)])
+  }
+
+  #[test]
+  fn scene_configuration_leaves_plist_without_manifest_unchanged() {
+    let mut dict = plist::Dictionary::new();
+    dict.insert("CFBundleName".into(), "MyApp".into());
+    let original = plist::Value::Dictionary(dict);
+    let mut info_plist = original.clone();
+
+    ensure_default_scene_configuration(&mut info_plist);
+
+    assert_eq!(info_plist, original);
+  }
+
+  #[test]
+  fn scene_configuration_injects_default_into_empty_scene_configurations() {
+    let mut manifest = plist::Dictionary::new();
+    manifest.insert("UIApplicationSupportsMultipleScenes".into(), true.into());
+    manifest.insert(
+      "UISceneConfigurations".into(),
+      plist::Value::Dictionary(plist::Dictionary::new()),
+    );
+    let mut root = plist::Dictionary::new();
+    root.insert(
+      "UIApplicationSceneManifest".into(),
+      plist::Value::Dictionary(manifest),
+    );
+    let mut info_plist = plist::Value::Dictionary(root);
+
+    ensure_default_scene_configuration(&mut info_plist);
+
+    let manifest = info_plist
+      .as_dictionary()
+      .unwrap()
+      .get("UIApplicationSceneManifest")
+      .unwrap()
+      .as_dictionary()
+      .unwrap();
+    assert_eq!(
+      manifest
+        .get("UIApplicationSupportsMultipleScenes")
+        .and_then(|v| v.as_boolean()),
+      Some(true)
+    );
+    let configs = manifest
+      .get("UISceneConfigurations")
+      .unwrap()
+      .as_dictionary()
+      .unwrap();
+    assert_eq!(
+      configs.get("UIWindowSceneSessionRoleApplication"),
+      Some(&expected_default_application_scenes())
+    );
+  }
+
+  #[test]
+  fn scene_configuration_creates_missing_scene_configurations_dict() {
+    let mut manifest = plist::Dictionary::new();
+    manifest.insert("UIApplicationSupportsMultipleScenes".into(), true.into());
+    let mut root = plist::Dictionary::new();
+    root.insert(
+      "UIApplicationSceneManifest".into(),
+      plist::Value::Dictionary(manifest),
+    );
+    let mut info_plist = plist::Value::Dictionary(root);
+
+    ensure_default_scene_configuration(&mut info_plist);
+
+    let configs = info_plist
+      .as_dictionary()
+      .unwrap()
+      .get("UIApplicationSceneManifest")
+      .unwrap()
+      .as_dictionary()
+      .unwrap()
+      .get("UISceneConfigurations")
+      .unwrap()
+      .as_dictionary()
+      .unwrap();
+    assert_eq!(
+      configs.get("UIWindowSceneSessionRoleApplication"),
+      Some(&expected_default_application_scenes())
+    );
+  }
+
+  #[test]
+  fn scene_configuration_populates_empty_application_role_array() {
+    let mut configs = plist::Dictionary::new();
+    configs.insert(
+      "UIWindowSceneSessionRoleApplication".into(),
+      plist::Value::Array(Vec::new()),
+    );
+    let mut manifest = plist::Dictionary::new();
+    manifest.insert(
+      "UISceneConfigurations".into(),
+      plist::Value::Dictionary(configs),
+    );
+    let mut root = plist::Dictionary::new();
+    root.insert(
+      "UIApplicationSceneManifest".into(),
+      plist::Value::Dictionary(manifest),
+    );
+    let mut info_plist = plist::Value::Dictionary(root);
+
+    ensure_default_scene_configuration(&mut info_plist);
+
+    let configs = info_plist
+      .as_dictionary()
+      .unwrap()
+      .get("UIApplicationSceneManifest")
+      .unwrap()
+      .as_dictionary()
+      .unwrap()
+      .get("UISceneConfigurations")
+      .unwrap()
+      .as_dictionary()
+      .unwrap();
+    assert_eq!(
+      configs.get("UIWindowSceneSessionRoleApplication"),
+      Some(&expected_default_application_scenes())
+    );
+  }
+
+  #[test]
+  fn scene_configuration_preserves_custom_application_role() {
+    let mut custom_scene = plist::Dictionary::new();
+    custom_scene.insert("UISceneConfigurationName".into(), "Custom".into());
+    custom_scene.insert(
+      "UISceneDelegateClassName".into(),
+      "CustomSceneDelegate".into(),
+    );
+    let custom_roles = plist::Value::Array(vec![plist::Value::Dictionary(custom_scene)]);
+
+    let mut configs = plist::Dictionary::new();
+    configs.insert(
+      "UIWindowSceneSessionRoleApplication".into(),
+      custom_roles.clone(),
+    );
+    let mut manifest = plist::Dictionary::new();
+    manifest.insert(
+      "UISceneConfigurations".into(),
+      plist::Value::Dictionary(configs),
+    );
+    let mut root = plist::Dictionary::new();
+    root.insert(
+      "UIApplicationSceneManifest".into(),
+      plist::Value::Dictionary(manifest),
+    );
+    let mut info_plist = plist::Value::Dictionary(root);
+
+    ensure_default_scene_configuration(&mut info_plist);
+
+    let configs = info_plist
+      .as_dictionary()
+      .unwrap()
+      .get("UIApplicationSceneManifest")
+      .unwrap()
+      .as_dictionary()
+      .unwrap()
+      .get("UISceneConfigurations")
+      .unwrap()
+      .as_dictionary()
+      .unwrap();
+    assert_eq!(
+      configs.get("UIWindowSceneSessionRoleApplication"),
+      Some(&custom_roles)
+    );
+  }
+
+  #[test]
+  fn scene_configuration_preserves_sibling_roles() {
+    let mut external_scene = plist::Dictionary::new();
+    external_scene.insert("UISceneConfigurationName".into(), "External".into());
+    let external_roles = plist::Value::Array(vec![plist::Value::Dictionary(external_scene)]);
+
+    let mut configs = plist::Dictionary::new();
+    configs.insert(
+      "UIWindowSceneSessionRoleExternalDisplay".into(),
+      external_roles.clone(),
+    );
+    let mut manifest = plist::Dictionary::new();
+    manifest.insert(
+      "UISceneConfigurations".into(),
+      plist::Value::Dictionary(configs),
+    );
+    let mut root = plist::Dictionary::new();
+    root.insert(
+      "UIApplicationSceneManifest".into(),
+      plist::Value::Dictionary(manifest),
+    );
+    let mut info_plist = plist::Value::Dictionary(root);
+
+    ensure_default_scene_configuration(&mut info_plist);
+
+    let configs = info_plist
+      .as_dictionary()
+      .unwrap()
+      .get("UIApplicationSceneManifest")
+      .unwrap()
+      .as_dictionary()
+      .unwrap()
+      .get("UISceneConfigurations")
+      .unwrap()
+      .as_dictionary()
+      .unwrap();
+    assert_eq!(
+      configs.get("UIWindowSceneSessionRoleExternalDisplay"),
+      Some(&external_roles)
+    );
+    assert_eq!(
+      configs.get("UIWindowSceneSessionRoleApplication"),
+      Some(&expected_default_application_scenes())
+    );
+  }
+
+  #[test]
+  fn scene_configuration_xml_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let plist_path = dir.path().join("Info.plist");
+    std::fs::write(
+      &plist_path,
+      r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>UIApplicationSceneManifest</key>
+  <dict>
+    <key>UIApplicationSupportsMultipleScenes</key>
+    <true/>
+    <key>UISceneConfigurations</key>
+    <dict/>
+  </dict>
+</dict>
+</plist>
+"#,
+    )
+    .unwrap();
+
+    let mut merged = crate::helpers::plist::merge_plist(vec![plist_path.clone().into()]).unwrap();
+    ensure_default_scene_configuration(&mut merged);
+    merged.to_file_xml(&plist_path).unwrap();
+
+    let reloaded = plist::Value::from_file(&plist_path).unwrap();
+    let manifest = reloaded
+      .as_dictionary()
+      .unwrap()
+      .get("UIApplicationSceneManifest")
+      .unwrap()
+      .as_dictionary()
+      .unwrap();
+    assert_eq!(
+      manifest
+        .get("UIApplicationSupportsMultipleScenes")
+        .and_then(|v| v.as_boolean()),
+      Some(true)
+    );
+    let configs = manifest
+      .get("UISceneConfigurations")
+      .unwrap()
+      .as_dictionary()
+      .unwrap();
+    assert_eq!(
+      configs.get("UIWindowSceneSessionRoleApplication"),
+      Some(&expected_default_application_scenes())
+    );
   }
 }

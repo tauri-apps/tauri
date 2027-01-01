@@ -503,7 +503,7 @@ fn display_perm_key(prefix: &str) -> &str {
 #[cfg(any(feature = "build", feature = "build-2"))]
 mod build {
   use proc_macro2::TokenStream;
-  use quote::{ToTokens, TokenStreamExt, quote};
+  use quote::{ToTokens, TokenStreamExt, format_ident, quote};
   use std::convert::identity;
 
   use super::*;
@@ -522,13 +522,18 @@ mod build {
 
   impl ToTokens for ResolvedCommand {
     fn to_tokens(&self, tokens: &mut TokenStream) {
+      let context = &self.context;
+      tokens.append_all(self.tokens_with_context(quote!(#context)));
+    }
+  }
+
+  impl ResolvedCommand {
+    fn tokens_with_context(&self, context: TokenStream) -> TokenStream {
       #[cfg(debug_assertions)]
       let referenced_by = &self.referenced_by;
       #[cfg(not(debug_assertions))]
       let referenced_by =
         quote!(::tauri::utils::acl::resolved::ResolvedCommandReference::default());
-
-      let context = &self.context;
 
       let windows = vec_lit(&self.windows, |window| {
         let w = window.as_str();
@@ -540,7 +545,7 @@ mod build {
       });
       let scope_id = opt_lit(self.scope_id.as_ref());
 
-      tokens.append_all(quote! {
+      quote! {
         ::tauri::utils::acl::resolved::ResolvedCommand::new(
           #context,
           #referenced_by,
@@ -548,7 +553,7 @@ mod build {
           #webviews,
           #scope_id
         )
-      })
+      }
     }
   }
 
@@ -569,18 +574,48 @@ mod build {
     fn to_tokens(&self, tokens: &mut TokenStream) {
       let has_app_acl = self.has_app_acl;
 
+      // Share parsed URL patterns across commands without changing the resolved ACL.
+      let mut remote_patterns = BTreeMap::new();
+      for command in self
+        .allowed_commands
+        .values()
+        .chain(self.denied_commands.values())
+        .flatten()
+      {
+        if let ExecutionContext::Remote { url } = &command.context {
+          let index = remote_patterns.len();
+          remote_patterns.entry(url.as_str()).or_insert_with(|| {
+            let ident = format_ident!("__tauri_acl_url_pattern_{index}");
+            let parse = url_pattern_lit(url);
+            (ident, parse)
+          });
+        }
+      }
+      let pattern_declarations = remote_patterns.values().map(|(ident, parse)| {
+        quote! { let #ident: ::tauri::utils::url::UrlPattern = #parse; }
+      });
+      let command_tokens = |command: &ResolvedCommand| match &command.context {
+        ExecutionContext::Local => command.to_token_stream(),
+        ExecutionContext::Remote { url } => {
+          let (ident, _) = &remote_patterns[url.as_str()];
+          command.tokens_with_context(quote! {
+            ::tauri::utils::acl::ExecutionContext::Remote { url: #ident.clone() }
+          })
+        }
+      };
+
       let allowed_commands = map_lit(
         quote! { ::std::collections::BTreeMap },
         &self.allowed_commands,
         str_lit,
-        |v| vec_lit(v, identity),
+        |v| vec_lit(v, command_tokens),
       );
 
       let denied_commands = map_lit(
         quote! { ::std::collections::BTreeMap },
         &self.denied_commands,
         str_lit,
-        |v| vec_lit(v, identity),
+        |v| vec_lit(v, command_tokens),
       );
 
       let command_scope = map_lit(
@@ -597,16 +632,55 @@ mod build {
         identity,
       );
 
+      let mut resolved = TokenStream::new();
       literal_struct!(
-        tokens,
+        resolved,
         ::tauri::utils::acl::resolved::Resolved,
         has_app_acl,
         allowed_commands,
         denied_commands,
         command_scope,
         global_scope
-      )
+      );
+      if remote_patterns.is_empty() {
+        tokens.append_all(resolved);
+      } else {
+        tokens.append_all(quote! {{
+          #(#pattern_declarations)*
+          #resolved
+        }});
+      }
     }
+  }
+
+  #[test]
+  fn resolved_tokens_parse_each_remote_pattern_once() {
+    let remote = |pattern: &str| ResolvedCommand {
+      context: ExecutionContext::Remote {
+        url: pattern.parse().unwrap(),
+      },
+      ..Default::default()
+    };
+    let shared = "https://shared.example.com/*";
+    let denied_only = "https://denied.example.com/*";
+    let resolved = Resolved {
+      allowed_commands: [
+        (
+          "one".into(),
+          vec![ResolvedCommand::default(), remote(shared)],
+        ),
+        ("two".into(), vec![remote(shared)]),
+      ]
+      .into(),
+      denied_commands: [("three".into(), vec![remote(shared), remote(denied_only)])].into(),
+      ..Default::default()
+    };
+
+    let tokens = resolved.to_token_stream().to_string();
+    assert_eq!(tokens.matches(shared).count(), 1);
+    assert_eq!(tokens.matches(denied_only).count(), 1);
+    assert_eq!(tokens.matches("ExecutionContext :: Remote").count(), 4);
+    assert_eq!(tokens.matches("ExecutionContext :: Local").count(), 1);
   }
 }
 

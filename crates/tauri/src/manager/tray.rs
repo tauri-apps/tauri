@@ -41,7 +41,7 @@ impl<R: Runtime> TrayManager<R> {
       .global_event_listeners
       .lock()
       .unwrap()
-      .push(Box::new(handler));
+      .push(Arc::new(handler));
   }
 
   pub fn tray_by_id<'a, I>(&self, app: &AppHandle<R>, id: &'a I) -> Option<TrayIcon<R>>

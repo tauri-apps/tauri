@@ -327,7 +327,7 @@ tauri::Builder::default()
     mut self,
     f: F,
   ) -> Self {
-    self.on_menu_event.replace(Box::new(f));
+    self.on_menu_event.replace(Arc::new(f));
     self
   }
 
@@ -432,7 +432,13 @@ tauri::Builder::default()
 
     #[cfg(desktop)]
     if let Some(handler) = self.on_menu_event {
-      window.on_menu_event(handler);
+      window
+        .manager
+        .menu
+        .event_listeners
+        .lock()
+        .unwrap()
+        .insert(window.label().to_string(), handler);
     }
 
     let app_manager = self.manager.manager_owned();
@@ -1350,7 +1356,7 @@ tauri::Builder::default()
       .event_listeners
       .lock()
       .unwrap()
-      .insert(self.label().to_string(), Box::new(f));
+      .insert(self.label().to_string(), Arc::new(f));
   }
 
   pub(crate) fn menu_lock(&self) -> std::sync::MutexGuard<'_, Option<WindowMenu<R>>> {

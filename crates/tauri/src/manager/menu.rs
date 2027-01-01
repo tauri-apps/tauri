@@ -102,7 +102,7 @@ impl<R: Runtime> MenuManager<R> {
       .global_event_listeners
       .lock()
       .unwrap()
-      .push(Box::new(handler));
+      .push(Arc::new(handler));
   }
 
   pub fn on_menu_item_event<T, F>(&self, id: MenuId, item: &Arc<T>, handler: F)

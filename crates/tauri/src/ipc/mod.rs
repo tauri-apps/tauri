@@ -163,8 +163,20 @@ impl Request<'_> {
 
 #[cfg(feature = "specta")]
 const _: () = {
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+  struct RequestOpaque(std::marker::PhantomData<()>);
+
+  const REQUEST_OPAQUE: RequestOpaque = RequestOpaque(std::marker::PhantomData);
+
+  impl specta::Type for RequestOpaque {
+    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
+      specta::datatype::Reference::opaque(REQUEST_OPAQUE).into()
+    }
+  }
+
   #[derive(specta::Type)]
   #[specta(remote = Request)]
+  #[specta(type = RequestOpaque)]
   #[allow(dead_code, non_camel_case_types)]
   struct TAURI_REQUEST<'a>(std::marker::PhantomData<&'a ()>);
 };
@@ -213,8 +225,20 @@ impl Response {
 
 #[cfg(feature = "specta")]
 const _: () = {
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+  struct ResponseOpaque(std::marker::PhantomData<()>);
+
+  const RESPONSE_OPAQUE: ResponseOpaque = ResponseOpaque(std::marker::PhantomData);
+
+  impl specta::Type for ResponseOpaque {
+    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
+      specta::datatype::Reference::opaque(RESPONSE_OPAQUE).into()
+    }
+  }
+
   #[derive(specta::Type)]
   #[specta(remote = Response)]
+  #[specta(type = ResponseOpaque)]
   #[allow(dead_code, non_camel_case_types)]
   struct TAURI_RESPONSE(std::marker::PhantomData<()>);
 };

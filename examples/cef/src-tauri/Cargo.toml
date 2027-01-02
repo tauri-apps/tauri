@@ -3,7 +3,7 @@ name = "cef-example"
 version = "0.1.0"
 description = "A Tauri application showcasing the CEF runtime"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.100"
 license = "Apache-2.0 OR MIT"
 publish = false
 

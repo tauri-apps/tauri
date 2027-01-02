@@ -2,7 +2,7 @@
 "tauri": "major:breaking"
 ---
 
-Represent the synthetic `TAURI_CHANNEL`, `TAURI_REQUEST` and `TAURI_RESPONSE` Specta types with sealed, opaque bodies instead of structs. Each body is a distinct private opaque marker that cannot be named or constructed outside Tauri. `TAURI_CHANNEL` still carries `TSend` as a generic so binding generators can render `Channel<TSend>`.
+Represent the synthetic `TAURI_CHANNEL`, `TAURI_REQUEST` and `TAURI_RESPONSE` Specta types with sealed, opaque bodies instead of structs. Each body is a distinct private opaque marker that cannot be named or constructed outside Tauri.
 
 The `specta` feature now requires `specta` 2. Exporters can't render these opaque bodies, so integrations that export Specta types themselves must recognize the three stand-ins by name and drop their bodies, as `tauri-specta` 2 does.
 

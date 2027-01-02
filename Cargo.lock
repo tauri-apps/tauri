@@ -1734,7 +1734,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.9",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -8366,9 +8366,9 @@ dependencies = [
 
 [[package]]
 name = "specta"
-version = "2.0.0"
+version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7cb57d61f80110ade88b7d59744684d51ffa01689a6192c5282b8ed6ad79924b"
+checksum = "2a0c491fa2f08242a47decce8391935a111fa657eff61a7145947ce522df2304"
 dependencies = [
  "rustc_version",
  "specta-macros",
@@ -8376,9 +8376,9 @@ dependencies = [
 
 [[package]]
 name = "specta-macros"
-version = "2.0.0"
+version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6ec1456d3962707ee94df10d89a5b4e8464a4649959acebd79f36e369ddbd38"
+checksum = "ce528ce187d4a2211ddc22574b018880af3cc5fe7539053f8024fbbd1ca74c46"
 dependencies = [
  "proc-macro2",
  "quote",

@@ -53,7 +53,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: install Rust 1.90
+      - name: install Rust 1.100
         # the MSRV, so this job restores the `tauri-cli` cache entry saved by test-cli-rs
         uses: dtolnay/rust-toolchain@1.100
 

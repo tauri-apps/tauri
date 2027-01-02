@@ -10,15 +10,8 @@ fn init_non_interactive_works() {
   let temp_dir = tempfile::tempdir().unwrap();
   let dir = temp_dir.path();
 
-  // Determine the path to the cargo-tauri binary.
-  // The test binary is in target/debug/deps/, so we navigate up to target/debug/
-  let current_exe = std::env::current_exe().unwrap();
-  let target_debug = current_exe.parent().unwrap().parent().unwrap();
-  let cargo_tauri = if cfg!(windows) {
-    target_debug.join("cargo-tauri.exe")
-  } else {
-    target_debug.join("cargo-tauri")
-  };
+  // Cargo builds the cargo-tauri binary alongside the tests and provides its path.
+  let cargo_tauri = std::path::PathBuf::from(env!("CARGO_BIN_EXE_cargo-tauri"));
 
   assert!(
     cargo_tauri.exists(),

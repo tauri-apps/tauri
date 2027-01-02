@@ -277,6 +277,24 @@ impl FromStr for JavaScriptChannelId {
   }
 }
 
+fn format_channel_message(callback_id: u32, index: usize, payload: &str, raw: bool) -> String {
+  use std::fmt::Write;
+
+  let (prefix, suffix) = if raw {
+    ("new Uint8Array(", ").buffer")
+  } else {
+    ("", "")
+  };
+  // Allow room for the callback, both decimal IDs and the optional typed array wrapper.
+  let mut script = String::with_capacity(payload.len() + 128);
+  write!(
+    script,
+    "window.__TAURI_INTERNALS__.runCallback({callback_id}, {{ message: {prefix}{payload}{suffix}, index: {index} }})"
+  )
+  .unwrap();
+  script
+}
+
 impl JavaScriptChannelId {
   /// Gets a [`Channel`] for this channel ID on the given [`Webview`].
   pub fn channel_on<R: Runtime, TSend>(&self, webview: Webview<R>) -> Channel<TSend> {
@@ -303,14 +321,21 @@ impl JavaScriptChannelId {
           InvokeResponseBody::Json(json_string)
             if json_string.len() < MAX_JSON_DIRECT_EXECUTE_THRESHOLD =>
           {
-            webview.eval(format_raw_js(
+            webview.eval(format_channel_message(
               callback_id,
-              format!("{{ message: {json_string}, index: {current_index} }}"),
+              current_index,
+              &json_string,
+              false,
             ))?;
           }
           InvokeResponseBody::Raw(bytes) if bytes.len() < MAX_RAW_DIRECT_EXECUTE_THRESHOLD => {
             let bytes_as_json_array = serde_json::to_string(&bytes)?;
-            webview.eval(format_raw_js(callback_id, format!("{{ message: new Uint8Array({bytes_as_json_array}).buffer, index: {current_index} }}")))?;
+            webview.eval(format_channel_message(
+              callback_id,
+              current_index,
+              &bytes_as_json_array,
+              true,
+            ))?;
           }
           // use the fetch API to speed up larger response payloads
           _ => {
@@ -527,6 +552,38 @@ mod tests {
 
   fn json_body(s: &str) -> InvokeResponseBody {
     InvokeResponseBody::Json(s.to_string())
+  }
+
+  #[test]
+  fn direct_messages_preserve_payload_and_index() {
+    let app = crate::test::mock_app();
+    let window = crate::WebviewWindowBuilder::new(&app, "main", crate::WebviewUrl::default())
+      .build()
+      .unwrap();
+    let channel = JavaScriptChannelId::from_str("__CHANNEL__:73")
+      .unwrap()
+      .channel_on::<_, InvokeResponseBody>(window.webview.clone());
+    let dispatcher = &window.webview.webview.dispatcher;
+    let script = || dispatcher.last_evaluated_script().unwrap();
+    channel.send(json_body(r#"{"text":"café\"\\\n"}"#)).unwrap();
+    assert_eq!(
+      script(),
+      r#"window.__TAURI_INTERNALS__.runCallback(73, { message: {"text":"café\"\\\n"}, index: 0 })"#
+    );
+    channel.send(InvokeResponseBody::Raw(vec![0, 255])).unwrap();
+    assert_eq!(
+      script(),
+      "window.__TAURI_INTERNALS__.runCallback(73, { message: new Uint8Array([0,255]).buffer, index: 1 })"
+    );
+    // The mobile plugin registry keeps another reference to the channel.
+    #[cfg(desktop)]
+    {
+      drop(channel);
+      assert_eq!(
+        script(),
+        "window.__TAURI_INTERNALS__.runCallback(73, { end: true, index: 2 })"
+      );
+    }
   }
 
   #[test]
